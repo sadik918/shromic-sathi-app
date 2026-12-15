@@ -10,6 +10,7 @@ import {
   Save,
   Search,
   Settings,
+  Share2,
   ShieldCheck,
   Sliders,
   Smartphone,
@@ -34,6 +35,7 @@ import {
   type AnnouncementStatus,
 } from '../utils/adminSystemHelpers';
 import { AdminCalculatorGovernanceSection } from './AdminCalculatorGovernanceSection';
+import { AdminSocialLinksCard } from './AdminSocialLinksCard';
 
 interface AdminSettingsSectionProps {
   store: AdminStoreState;
@@ -190,6 +192,12 @@ export const AdminSettingsSection: React.FC<AdminSettingsSectionProps> = ({
       labelBn: 'বেতন ও ক্যালকুলেটর নীতি',
       labelEn: 'Wage & Calculator Policy',
       icon: <Settings className="w-4 h-4 shrink-0" />,
+    },
+    {
+      id: 'social',
+      labelBn: 'সোশ্যাল লিংক',
+      labelEn: 'Social Links',
+      icon: <Share2 className="w-4 h-4 shrink-0" />,
     },
   ];
 
@@ -706,8 +714,9 @@ export const AdminSettingsSection: React.FC<AdminSettingsSectionProps> = ({
             </div>
           </div>
 
-          {/* Support Contact & Maintenance Banner Message Editor */}
-          <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
+          {/* Right Column: Support Contact + Social Links */}
+          <div className="lg:col-span-5 space-y-5">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
             <div className="flex items-center gap-2">
               <PhoneCall className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
               <h3 className="text-sm font-bold text-slate-900 dark:text-white">
@@ -784,6 +793,7 @@ export const AdminSettingsSection: React.FC<AdminSettingsSectionProps> = ({
                 <span>{lang === 'bn' ? 'সেটিংস সংরক্ষণ করুন' : 'Save Settings'}</span>
               </button>
             </form>
+            </div>
           </div>
         </div>
       )}
@@ -944,6 +954,15 @@ export const AdminSettingsSection: React.FC<AdminSettingsSectionProps> = ({
             showError={showError}
             recordAudit={recordAudit}
           />
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 4: সোশ্যাল লিংক (SOCIAL LINKS) */}
+      {/* ================================================================= */}
+      {subTab === 'social' && (
+        <div className="max-w-xl">
+          <AdminSocialLinksCard lang={lang} />
         </div>
       )}
     </div>

@@ -565,6 +565,22 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidOptionalSocialUrl(val) {
+      return val is string && val.size() <= 500 && (
+        val == '' || val.matches('^https?://.*$')
+      );
+    }
+
+    function isValidSocialLinks(data) {
+      return data.keys().hasAll(['facebook', 'youtube', 'tiktok', 'whatsapp', 'updatedAt']) &&
+        data.keys().hasOnly(['facebook', 'youtube', 'tiktok', 'whatsapp', 'updatedAt']) &&
+        isValidOptionalSocialUrl(data.facebook) &&
+        isValidOptionalSocialUrl(data.youtube) &&
+        isValidOptionalSocialUrl(data.tiktok) &&
+        isValidOptionalSocialUrl(data.whatsapp) &&
+        data.updatedAt is timestamp;
+    }
+
     // 4. Collection Rules
     match /admins/{adminId} {
       allow get: if isOwner(adminId) && isValidId(adminId);
@@ -1044,6 +1060,20 @@ service cloud.firestore {
         )
       );
       allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // Publicly Readable, Admin-Writable Social Links for Login Footer
+    match /settings/socialLinks {
+      allow get: if true;
+      allow list: if false;
+      allow create: if isAdmin() && isValidSocialLinks(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidSocialLinks(incoming()) && isAdmin() &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'facebook', 'youtube', 'tiktok', 'whatsapp', 'updatedAt'
+        ]);
+      allow delete: if false;
     }
   }
 }

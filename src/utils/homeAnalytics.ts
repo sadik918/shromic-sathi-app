@@ -12,9 +12,7 @@ import type {
   WorkerProfile,
 } from '../types';
 import {
-  calculateAttendanceBonusEligibility,
-  calculateSalaryTotals,
-  computeDailyEarnedSalary,
+  computeMonthlySalarySummary,
   computeWorkplaceTenureAnalytics,
   formatNumber,
   getSalaryStructure,
@@ -32,7 +30,7 @@ import {
   summarizePersonalLoans,
 } from './calculations';
 import { stepMonthISO } from './calendarReminders';
-import { formatMonthLabel, formatShortMonthName } from './i18n';
+import { formatMonthLabel, formatShortMonthName, normalizeMonthISO } from './i18n';
 
 export interface AnalyticsPieSlice {
   key: string;
@@ -126,56 +124,21 @@ function computeMonthSnapshot(params: {
   const otSum = summarizeOvertimeRecords(overtime, month);
   const savedSal = salaryRecords.find((s) => s.month === month);
 
-  const salaryStruct = getSalaryStructure(profile, savedSal);
-  const basic = salaryStruct.basicSalary;
-  const houseRent = salaryStruct.houseRentAllowance;
-  const medical = salaryStruct.medicalAllowance;
-  const transport = salaryStruct.transportAllowance;
-  const food = salaryStruct.foodAllowance;
-  const attBonusAmount =
-    profile.hasAttendanceBonus === false
-      ? 0
-      : savedSal
-      ? savedSal.attendanceBonus
-      : profile.attendanceBonusAmount ?? profile.attendanceBonus ?? 0;
-  const festivalBonus = savedSal ? savedSal.festivalBonus || 0 : 0;
-  const otherAllowances = savedSal ? savedSal.otherAllowances || 0 : 0;
-
-  calculateSalaryTotals({
-    basicSalary: basic,
-    houseRentAllowance: houseRent,
-    medicalAllowance: medical,
-    transportAllowance: transport,
-    foodAllowance: food,
-    attendanceBonus: attBonusAmount,
-    overtimeEarnings: otSum.monthlyEarnings,
-    festivalBonus,
-    otherAllowances,
-    advanceDeduction: savedSal ? savedSal.advanceDeduction : 0,
-    absenceDeduction: savedSal ? savedSal.absenceDeduction : 0,
-    otherDeductions: savedSal ? savedSal.otherDeductions : 0,
-    adjustments: savedSal ? savedSal.adjustments : 0,
-  });
-
-  const attBonusEval = calculateAttendanceBonusEligibility({
-    recordsForMonth: monthAtt,
+  const summary = computeMonthlySalarySummary({
     profile,
+    salaryRecord: savedSal,
+    monthAttendance: monthAtt,
+    otSummary: otSum,
   });
 
-  const monthlyWageBase = salaryStruct.grossSalary;
-
-  const earnedBreakdown = computeDailyEarnedSalary({
-    monthlyWage: monthlyWageBase,
-    attendanceRecords: monthAtt,
-    overtimeEarnings: otSum.monthlyEarnings,
-    attendanceBonus: attBonusAmount,
-    isAttendanceBonusEligible: attBonusEval.isEligible,
-    otherAllowances: festivalBonus + otherAllowances,
-    deductions: savedSal
-      ? savedSal.advanceDeduction + savedSal.absenceDeduction + savedSal.otherDeductions
-      : 0,
-    adjustments: savedSal ? savedSal.adjustments : 0,
-  });
+  const basic = summary.basicSalary;
+  const houseRent = summary.houseRentAllowance;
+  const medical = summary.medicalAllowance;
+  const transport = summary.transportAllowance;
+  const food = summary.foodAllowance;
+  const festivalBonus = summary.festivalBonus;
+  const otherAllowances = summary.otherAllowances;
+  const earnedBreakdown = summary.earnedSalaryBreakdown;
 
   const attSummary = summarizeAttendanceForMonth(monthAtt);
   const paySummary = summarizeMonthlyPayments(earnedBreakdown.totalEarnedSalary, monthPayments);
@@ -192,8 +155,8 @@ function computeMonthSnapshot(params: {
   if (monthAtt.length === 0) {
     if (savedSal) {
       resolvedEarnedSalary = savedSal.estimatedNetPayable;
-    } else if (paySummary.totalReceived > 0 || otSum.monthlyEarnings > 0) {
-      resolvedEarnedSalary = Math.max(paySummary.totalReceived, otSum.monthlyEarnings);
+    } else if (paySummary.totalReceived > 0 || summary.overtimeEarnings > 0) {
+      resolvedEarnedSalary = Math.max(paySummary.totalReceived, summary.overtimeEarnings);
     } else {
       resolvedEarnedSalary = 0;
     }
@@ -204,10 +167,10 @@ function computeMonthSnapshot(params: {
     houseRent,
     otherFixedAllowances: roundCurrency(medical + transport + food),
     bonusesTotal: roundCurrency(
-      (attBonusEval.isEligible ? attBonusAmount : 0) + festivalBonus + otherAllowances
+      summary.effectiveAttendanceBonus + festivalBonus + otherAllowances
     ),
-    otHours: otSum.monthlyHours,
-    otEarnings: otSum.monthlyEarnings,
+    otHours: summary.overtimeHours,
+    otEarnings: summary.overtimeEarnings,
     earnedSalary: resolvedEarnedSalary,
     fullExpectedSalary: earnedBreakdown.fullExpectedMonthlySalary,
     receivedSalary: paySummary.totalReceived,
@@ -219,15 +182,44 @@ function computeMonthSnapshot(params: {
   };
 }
 
+/**
+ * Computes integer percentages strictly as (value / total) * 100 using the Largest Remainder
+ * (Hamilton) method so rounded percentages always match legend numbers and sum to 100%.
+ */
+export function computeExactPiePercentages(values: number[]): number[] {
+  const safeValues = values.map((v) => Math.max(0, Number(v) || 0));
+  const total = safeValues.reduce((sum, v) => sum + v, 0);
+  if (total <= 0) return safeValues.map(() => 0);
+
+  const exact = safeValues.map((v) => (v / total) * 100);
+  const floors = exact.map((e) => Math.floor(e));
+  let remainder = 100 - floors.reduce((sum, f) => sum + f, 0);
+
+  const ranked = exact
+    .map((e, idx) => ({ idx, frac: e - Math.floor(e), val: safeValues[idx] }))
+    .sort((a, b) => {
+      if (b.frac !== a.frac) return b.frac - a.frac;
+      return b.val - a.val;
+    });
+
+  for (let i = 0; i < ranked.length && remainder > 0; i += 1) {
+    if (ranked[i].val > 0) {
+      floors[ranked[i].idx] += 1;
+      remainder -= 1;
+    }
+  }
+  return floors;
+}
+
 function attachPercents(
   raw: Array<Omit<AnalyticsPieSlice, 'percent'>>
 ): AnalyticsPieSlice[] {
   const positive = raw.filter((s) => s.value > 0);
-  const total = positive.reduce((sum, s) => sum + s.value, 0);
-  if (total <= 0) return [];
-  return positive.map((s) => ({
+  if (positive.length === 0) return [];
+  const percentages = computeExactPiePercentages(positive.map((s) => s.value));
+  return positive.map((s, idx) => ({
     ...s,
-    percent: Math.round((s.value / total) * 100),
+    percent: percentages[idx] ?? 0,
   }));
 }
 
@@ -740,12 +732,10 @@ export function buildFactoryComparisonAnalytics(params: {
       ? Math.round(currentTenure.totalReceivedSalary / currentTenure.monthsWorked)
       : currGross;
 
-  const prevGross = latestPast
-    ? latestPast.grossSalary || 10500
-    : 12500;
+  const prevGross = latestPast ? Math.max(0, Number(latestPast.grossSalary) || 0) : 0;
   const prevBasic = latestPast
-    ? latestPast.basicSalary || Math.round(prevGross * 0.52)
-    : 6700;
+    ? Math.max(0, Number(latestPast.basicSalary) || (prevGross > 0 ? Math.round(prevGross * 0.52) : 0))
+    : 0;
   const prevTenure = latestPast
     ? computeWorkplaceTenureAnalytics({
         workplace: latestPast,
@@ -761,7 +751,7 @@ export function buildFactoryComparisonAnalytics(params: {
     ? prevTenure.monthsWorked > 0 && prevTenure.totalReceivedSalary > 0
       ? Math.round(prevTenure.totalReceivedSalary / prevTenure.monthsWorked)
       : prevGross
-    : 12500;
+    : 0;
 
   const currTotalWorkOpp =
     currentTenure.totalPresentDays + currentTenure.totalAbsentDays;
@@ -779,9 +769,9 @@ export function buildFactoryComparisonAnalytics(params: {
       : 0
     : 0;
 
-  const grossDeltaAmount = Math.round(currGross - prevGross);
+  const grossDeltaAmount = latestPast && prevGross > 0 ? Math.round(currGross - prevGross) : 0;
   const grossGrowthPct =
-    prevGross > 0 ? Math.round(((currGross - prevGross) / prevGross) * 100) : 0;
+    latestPast && prevGross > 0 ? Math.round(((currGross - prevGross) / prevGross) * 100) : 0;
 
   const otherFixed = roundCurrency(
     canonicalSalary.medicalAllowance +
@@ -828,7 +818,7 @@ export function buildFactoryComparisonAnalytics(params: {
       key: 'curr_present',
       nameBn: 'উপস্থিত কর্মদিবস',
       nameEn: 'Present Days',
-      value: currentTenure.totalPresentDays || 1,
+      value: currentTenure.totalPresentDays,
       color: '#059669',
     },
     {
@@ -1381,4 +1371,130 @@ export function buildRecentActivityPieAnalytics(params: {
     latestPopulatedActivityMonth,
   };
 }
+
+export interface BestPerformanceMonthResult {
+  monthISO: string;
+  netSalary: number;
+  otHours: number;
+  otEarnings: number;
+  presentDays: number;
+  qualifiedMonthsCount: number;
+}
+
+/**
+ * Computes the worker's Best Performance Month ("সেরা পারফরম্যান্স মাস") strictly
+ * from real entered/recorded data. Returns null unless there is real data for
+ * at least 2 full months (never fabricates or projects missing months).
+ */
+export function computeBestPerformanceMonth(params: {
+  profile: WorkerProfile;
+  attendance: AttendanceRecord[];
+  overtime: OvertimeRecord[];
+  salaryRecords: SalaryRecord[];
+  payments: SalaryPayment[];
+  expenses: ExpenseRecord[];
+  currentMonthISO?: string;
+}): BestPerformanceMonthResult | null {
+  const {
+    profile,
+    attendance,
+    overtime,
+    salaryRecords,
+    payments,
+    expenses,
+    currentMonthISO = '',
+  } = params;
+
+  const candidateMonths = new Set<string>();
+  for (const s of salaryRecords) {
+    const m = normalizeMonthISO(s.month);
+    if (m) candidateMonths.add(m);
+  }
+  for (const a of attendance) {
+    const m = normalizeMonthISO(a.month || a.date?.slice(0, 7));
+    if (m) candidateMonths.add(m);
+  }
+  for (const p of payments) {
+    const m = normalizeMonthISO(p.month || p.paymentDate?.slice(0, 7));
+    if (m) candidateMonths.add(m);
+  }
+  for (const o of overtime) {
+    const m = normalizeMonthISO(o.month || o.date?.slice(0, 7));
+    if (m) candidateMonths.add(m);
+  }
+
+  const qualified: Array<{
+    monthISO: string;
+    netSalary: number;
+    otHours: number;
+    otEarnings: number;
+    presentDays: number;
+  }> = [];
+
+  for (const month of Array.from(candidateMonths).sort()) {
+    const savedSal = salaryRecords.find((s) => normalizeMonthISO(s.month) === month);
+    const monthAtt = attendance.filter((a) => normalizeMonthISO(a.month || a.date?.slice(0, 7)) === month);
+    const monthPays = payments.filter((p) => normalizeMonthISO(p.month || p.paymentDate?.slice(0, 7)) === month);
+    const otSum = summarizeOvertimeRecords(overtime, month);
+
+    const hasSavedFullStatement = Boolean(
+      savedSal &&
+        ((Number(savedSal.estimatedNetPayable) || 0) > 0 ||
+          (Number(savedSal.estimatedGross) || 0) > 0 ||
+          (Number(savedSal.basicSalary) || 0) > 0)
+    );
+    const hasFullMonthAttendance = monthAtt.length >= 20;
+    const isCompletedPastMonthWithPay = Boolean(
+      currentMonthISO &&
+        month < currentMonthISO &&
+        monthPays.some((p) => (Number(p.amountReceived) || 0) > 0)
+    );
+
+    if (!hasSavedFullStatement && !hasFullMonthAttendance && !isCompletedPastMonthWithPay) {
+      continue;
+    }
+
+    const snap = computeMonthSnapshot({
+      month,
+      profile,
+      attendance,
+      overtime,
+      salaryRecords,
+      payments,
+      expenses,
+    });
+
+    const resolvedNet =
+      savedSal && (Number(savedSal.estimatedNetPayable) || 0) > 0 && monthAtt.length === 0
+        ? roundCurrency(Number(savedSal.estimatedNetPayable))
+        : roundCurrency(snap.earnedSalary);
+
+    if (resolvedNet <= 0) continue;
+
+    qualified.push({
+      monthISO: month,
+      netSalary: resolvedNet,
+      otHours: snap.otHours > 0 ? snap.otHours : otSum.monthlyHours,
+      otEarnings: snap.otEarnings > 0 ? snap.otEarnings : otSum.monthlyEarnings,
+      presentDays: snap.attSummary.workingDays,
+    });
+  }
+
+  if (qualified.length < 2) {
+    return null;
+  }
+
+  qualified.sort((a, b) => {
+    if (b.netSalary !== a.netSalary) return b.netSalary - a.netSalary;
+    if (b.otHours !== a.otHours) return b.otHours - a.otHours;
+    return b.monthISO.localeCompare(a.monthISO);
+  });
+
+  const best = qualified[0];
+  return {
+    ...best,
+    qualifiedMonthsCount: qualified.length,
+  };
+}
+
 

@@ -339,12 +339,21 @@ function computePayloadSignature(action: string, payload?: Record<string, unknow
   }
 }
 
+function hasLiveAuthForUid(uid?: string | null): boolean {
+  return Boolean(uid && auth.currentUser && auth.currentUser.uid === uid);
+}
+
 function reportFirestoreFailure(
   err: unknown,
   operationType: OperationType,
   path: string,
   onSyncError?: (msg: string) => void
 ) {
+  // Ignore permission-denied rejections that happen purely because no live Firebase Auth session
+  // is attached (e.g., offline cached session or an in-flight request completing right after signOut).
+  if (isPermissionDeniedError(err) && !auth.currentUser) {
+    return;
+  }
   const errInfo: FirestoreErrorInfo = {
     error: err instanceof Error ? err.message : String(err),
     operationType,
@@ -1243,7 +1252,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         offlineSyncState?: 'synced' | 'pending' | 'error';
       }
     ) => {
-      if (!currentUser?.uid) return;
+      if (!hasLiveAuthForUid(currentUser?.uid)) return;
       const language = opts?.language || langStateRef.current || 'bn';
       const displayName = resolveBestUserDisplayName(
         [
@@ -1334,9 +1343,16 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       rawProfile: WorkerProfile | Record<string, unknown>,
       fallbackDisplayName?: string | null,
       remoteExistsHint?: boolean
-    ) => {
+    ): Promise<boolean> => {
+      if (!hasLiveAuthForUid(uid)) {
+        return false;
+      }
       const priorFlight = persistProfileFlightRef.current.get(uid);
+      let wroteToCloud = false;
       const execute = async () => {
+        if (!hasLiveAuthForUid(uid)) {
+          return;
+        }
         const userDocRef = doc(db, 'users', uid);
         const normalized = normalizeWorkerProfileForFirestore(
           rawProfile as Record<string, unknown>,
@@ -1531,8 +1547,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
 
         try {
+          if (!hasLiveAuthForUid(uid)) return;
           await runPrimaryWrite();
+          wroteToCloud = true;
         } catch (err: any) {
+          if (!hasLiveAuthForUid(uid)) return;
           const code = String(err?.code || '').toLowerCase();
           if (code.includes('not-found')) {
             await setDoc(userDocRef, {
@@ -1542,21 +1561,26 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
               updatedAt: serverTimestamp(),
             });
             profileEnsuredRef.current = uid;
+            wroteToCloud = true;
             return;
           }
           if (isPermissionDeniedError(err)) {
             const refreshed = await refreshAuthTokenIfNeeded();
+            if (!hasLiveAuthForUid(uid)) return;
             if (refreshed) {
               try {
                 await runPrimaryWrite();
+                wroteToCloud = true;
                 return;
               } catch (retryErr: any) {
+                if (!hasLiveAuthForUid(uid)) return;
                 if (!isPermissionDeniedError(retryErr)) {
                   throw retryErr;
                 }
               }
             }
             await recoverLegacyProfileWrite();
+            wroteToCloud = true;
             return;
           }
           throw err;
@@ -1569,10 +1593,13 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       persistProfileFlightRef.current.set(uid, chained);
       try {
         await chained;
-        nonRetryableFailedMutationsRef.current.delete('profile:profile');
-        if (nonRetryableFailedMutationsRef.current.size === 0) {
-          setCloudSyncError('');
+        if (wroteToCloud) {
+          nonRetryableFailedMutationsRef.current.delete('profile:profile');
+          if (nonRetryableFailedMutationsRef.current.size === 0) {
+            setCloudSyncError('');
+          }
         }
+        return wroteToCloud;
       } finally {
         if (persistProfileFlightRef.current.get(uid) === chained) {
           persistProfileFlightRef.current.delete(uid);
@@ -1589,6 +1616,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       currentUser: User,
       fallbackProfile?: WorkerProfile
     ): Promise<'created' | 'already_exists' | 'skipped'> => {
+      if (!hasLiveAuthForUid(currentUser?.uid)) {
+        return 'skipped';
+      }
       if (profileEnsuredRef.current === currentUser.uid) {
         return 'already_exists';
       }
@@ -1598,13 +1628,22 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       const runner = (async (): Promise<'created' | 'already_exists' | 'skipped'> => {
+        if (!hasLiveAuthForUid(currentUser.uid)) {
+          return 'skipped';
+        }
         const userDocRef = doc(db, 'users', currentUser.uid);
         try {
           let snap;
           try {
             snap = await getDocFromServer(userDocRef);
           } catch {
+            if (!hasLiveAuthForUid(currentUser.uid)) {
+              return 'skipped';
+            }
             snap = await getDoc(userDocRef);
+          }
+          if (!hasLiveAuthForUid(currentUser.uid)) {
+            return 'skipped';
           }
           const exists = snap.exists();
           const hasMatchingUid = exists && snap.data()?.userId === currentUser.uid;
@@ -1618,13 +1657,21 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
                   ...(fallbackProfile || {}),
                 } as WorkerProfile)
               : fallbackProfile || defaultWorkerProfile(currentUser.uid, currentUser.displayName);
-            await persistWorkerProfileDoc(currentUser.uid, base, currentUser.displayName, exists);
-            return 'created';
+            const wrote = await persistWorkerProfileDoc(
+              currentUser.uid,
+              base,
+              currentUser.displayName,
+              exists
+            );
+            return wrote ? 'created' : 'skipped';
           } else {
             profileEnsuredRef.current = currentUser.uid;
             return 'already_exists';
           }
         } catch (err) {
+          if (isPermissionDeniedError(err) && !hasLiveAuthForUid(currentUser.uid)) {
+            return 'skipped';
+          }
           reportFirestoreFailure(
             err,
             OperationType.CREATE,
@@ -1653,7 +1700,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       colName: SubcollectionName,
       docId: string,
       rawPayload: Record<string, any>
-    ) => {
+    ): Promise<boolean> => {
+      if (!hasLiveAuthForUid(uid)) {
+        return false;
+      }
       const cleanFields = normalizeSubcollectionPayloadForFirestore(colName, rawPayload);
       const docRef = doc(db, 'users', uid, colName, docId);
       const knownSet = remoteKnownDocIdsRef.current[colName];
@@ -1723,6 +1773,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (nonRetryableFailedMutationsRef.current.size === 0) {
         setCloudSyncError('');
       }
+      return true;
     },
     [ensureParentProfileInFirestore, refreshAuthTokenIfNeeded]
   );
@@ -2640,24 +2691,33 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     : langStateRef.current,
               });
             } else if (mut.collection === 'profile' && mut.action === 'upsert') {
+              if (!hasLiveAuthForUid(uid)) break;
               const profToUpload = mirror.profile || (mut.payload as WorkerProfile | undefined);
+              let wrote = true;
               if (profToUpload) {
-                await persistWorkerProfileDoc(uid, profToUpload, currentUser.displayName);
+                wrote = await persistWorkerProfileDoc(uid, profToUpload, currentUser.displayName);
               }
-              clearOfflineMutation(uid, 'profile', mut.docId);
+              if (wrote) {
+                clearOfflineMutation(uid, 'profile', mut.docId);
+              }
             } else if (mut.action === 'upsert' && mut.collection !== 'profile') {
+              if (!hasLiveAuthForUid(uid)) break;
               const list = (mirror[mut.collection] as Array<Record<string, any>>) || [];
               const itemToUpload = list.find((x) => x.id === mut.docId) || mut.payload;
+              let wrote = true;
               if (itemToUpload && mut.docId) {
-                await upsertSubcollectionDoc(
+                wrote = await upsertSubcollectionDoc(
                   uid,
                   mut.collection,
                   mut.docId,
                   itemToUpload as Record<string, any>
                 );
               }
-              clearOfflineMutation(uid, mut.collection, mut.docId);
+              if (wrote) {
+                clearOfflineMutation(uid, mut.collection, mut.docId);
+              }
             } else if (mut.action === 'delete' && mut.collection !== 'profile') {
+              if (!hasLiveAuthForUid(uid)) break;
               await deleteDoc(doc(db, 'users', uid, mut.collection, mut.docId));
               remoteKnownDocIdsRef.current[mut.collection]?.delete(mut.docId);
               clearOfflineMutation(uid, mut.collection, mut.docId);
@@ -2896,8 +2956,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [syncOfflineDataToCloud]);
 
-  // Subscription Firestore synchronization
+  // Subscription Firestore synchronization (only attach listeners when authenticated)
   useEffect(() => {
+    if (!user?.uid || !auth.currentUser) return;
     const unsubConfig = onSnapshot(
       doc(db, 'subscriptionConfig', 'global'),
       (snap) => {
@@ -2985,7 +3046,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       unsubPlans();
       unsubCoupons();
     };
-  }, []);
+  }, [user?.uid]);
 
   // Listen to user's subscription record (without forcing any fake 5-day remaining subscription)
   useEffect(() => {
@@ -3692,17 +3753,20 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await withPendingTracking(async () => {
         const ensuredStatus = await ensureParentProfileInFirestore(user, merged);
         try {
+          let persisted = ensuredStatus === 'created';
           if (ensuredStatus !== 'created') {
-            await persistWorkerProfileDoc(
+            persisted = await persistWorkerProfileDoc(
               user.uid,
               merged,
               user.displayName,
               profileEnsuredRef.current === user.uid ? true : undefined
             );
           }
-          clearOfflineMutation(user.uid, 'profile', 'profile');
-          nonRetryableFailedMutationsRef.current.delete('profile:profile');
-          setCloudSyncError('');
+          if (persisted) {
+            clearOfflineMutation(user.uid, 'profile', 'profile');
+            nonRetryableFailedMutationsRef.current.delete('profile:profile');
+            setCloudSyncError('');
+          }
           refreshOfflinePendingCount();
         } catch (err: any) {
           if (isPermissionDeniedError(err)) {
@@ -3847,6 +3911,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     // Fetch existing Firestore profile and sync all collections in the background without blocking navigation
     void (async () => {
+      if (!hasLiveAuthForUid(uid)) return;
       const userDocRef = doc(db, 'users', uid);
       let serverCheckSucceeded = false;
       let snap;
@@ -3854,12 +3919,14 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         snap = await getDocFromServer(userDocRef);
         serverCheckSucceeded = true;
       } catch {
+        if (!hasLiveAuthForUid(uid)) return;
         try {
           snap = await getDoc(userDocRef);
         } catch {
           snap = undefined;
         }
       }
+      if (!hasLiveAuthForUid(uid)) return;
       if (snap?.exists()) {
         const remoteProf = snap.data() as WorkerProfile;
         const localHasSetup = Boolean(mirror.profile && isWorkerSetupCompleted(mirror.profile));
@@ -3898,6 +3965,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         saveUserMirror(uid, { profile: fallbackProf }, { fromRemoteSnapshot: true });
         await ensureParentProfileInFirestore(cred.user, fallbackProf);
       }
+      if (!hasLiveAuthForUid(uid)) return;
       await syncUserDirectoryEntry(cred.user, {
         displayName: cred.user.displayName || googleResolvedName || undefined,
         language: lang,
@@ -4356,6 +4424,12 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const uid = user.uid;
     clearAuthSessionCache();
     localStorage.removeItem(`shromik_sathi_cloud_mirror_${uid}`);
+    if (!hasLiveAuthForUid(uid) || !auth.currentUser) {
+      setLiveAuthUid(null);
+      setUser(null);
+      return;
+    }
+    const liveAuthUser = auth.currentUser;
     const subs = [
       'overtime',
       'salaryRecords',
@@ -4384,7 +4458,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     try {
       await deleteDoc(doc(db, 'users', uid));
-      await deleteUser(user);
+      await deleteUser(liveAuthUser);
     } catch (err) {
       logFirestoreWarning(err, OperationType.DELETE, `users/${uid}`);
     }
@@ -7017,7 +7091,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     const uid = user.uid;
-    await ensureParentProfileInFirestore(user);
+    const canSyncCloud =
+      (typeof navigator === 'undefined' || navigator.onLine) && hasLiveAuthForUid(uid);
+    if (canSyncCloud) {
+      await ensureParentProfileInFirestore(user);
+    }
 
     const mergeAndSync = async <T extends { id: string }>(
       colName: Exclude<OfflineSyncCollection, 'profile' | 'userDirectory'>,
@@ -7034,10 +7112,19 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const merged = [...current, ...toAdd];
       setter(merged);
       saveUserMirror(uid, { [colName]: merged });
+      if (!canSyncCloud || !hasLiveAuthForUid(uid)) return;
       for (const item of toAdd) {
+        if (!hasLiveAuthForUid(uid)) break;
         try {
-          await upsertSubcollectionDoc(uid, colName, item.id, item as Record<string, any>);
-          clearOfflineMutation(uid, colName, item.id);
+          const wrote = await upsertSubcollectionDoc(
+            uid,
+            colName,
+            item.id,
+            item as Record<string, any>
+          );
+          if (wrote) {
+            clearOfflineMutation(uid, colName, item.id);
+          }
         } catch (err) {
           reportFirestoreFailure(
             err,
@@ -7065,11 +7152,15 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
       setFbProfile(enrichedProfile);
       saveUserMirror(uid, { profile: enrichedProfile });
-      try {
-        await persistWorkerProfileDoc(uid, enrichedProfile, user.displayName, true);
-        clearOfflineMutation(uid, 'profile', 'profile');
-      } catch (err) {
-        reportFirestoreFailure(err, OperationType.UPDATE, `users/${uid}`, setCloudSyncError);
+      if (canSyncCloud && hasLiveAuthForUid(uid)) {
+        try {
+          const wrote = await persistWorkerProfileDoc(uid, enrichedProfile, user.displayName, true);
+          if (wrote) {
+            clearOfflineMutation(uid, 'profile', 'profile');
+          }
+        } catch (err) {
+          reportFirestoreFailure(err, OperationType.UPDATE, `users/${uid}`, setCloudSyncError);
+        }
       }
     }
 

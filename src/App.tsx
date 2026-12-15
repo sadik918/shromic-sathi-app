@@ -71,7 +71,7 @@ import {
 } from './utils/alarmKeepAlive';
 import { getAccurateBstNow, syncOnlineAccurateTime } from './utils/networkTime';
 import type { AlarmItem, MoreSubView, NavTab } from './types';
-import { formatDateReadable, formatMonthLabel, T } from './utils/i18n';
+import { buildUniqueSortedMonthOptions, formatDateReadable, formatMonthLabel, T } from './utils/i18n';
 import { parseCalendarReminderMeta } from './utils/calendarReminders';
 import { toBengaliDigits } from './utils/subscriptionLogic';
 import { resolveHeaderSyncStatus } from './utils/syncStatusDisplay';
@@ -105,19 +105,19 @@ const VALID_MORE_SUBVIEWS: MoreSubView[] = [
   'admin_panel',
 ];
 
-function buildRecentMonthsList(anchorMonthISO: string, count = 12): string[] {
-  const [yStr, mStr] = (anchorMonthISO || '2026-11').split('-');
-  const baseYear = Number(yStr) || 2026;
-  const baseMonth = Number(mStr) || 11;
-  const list: string[] = [];
-  for (let i = 0; i < count; i += 1) {
-    const d = new Date(baseYear, baseMonth - 1 - i, 1);
-    list.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
-  }
-  return list;
+interface WorkspaceShellProps {
+  openForgotPasswordOnAuth: boolean;
+  onForgotPasswordHandled: () => void;
+  signOutAfterReset: boolean;
+  onSignOutAfterResetHandled: () => void;
 }
 
-const WorkspaceShell: React.FC = () => {
+const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
+  openForgotPasswordOnAuth,
+  onForgotPasswordHandled,
+  signOutAfterReset,
+  onSignOutAfterResetHandled,
+}) => {
   const {
     user,
     authReady,
@@ -148,7 +148,16 @@ const WorkspaceShell: React.FC = () => {
     publishedAnnouncements,
     isAdminUser,
     subscriptionRenewalNotice,
+    logout,
   } = useData();
+
+  useEffect(() => {
+    if (!signOutAfterReset || !authReady) return;
+    if (user) {
+      void logout();
+    }
+    onSignOutAfterResetHandled();
+  }, [signOutAfterReset, authReady, user, logout, onSignOutAfterResetHandled]);
 
   const totalPendingSyncCount = pendingWritesCount + offlinePendingCount;
   const syncStatusUI = resolveHeaderSyncStatus({
@@ -157,25 +166,30 @@ const WorkspaceShell: React.FC = () => {
     lang,
   });
 
-  const monthOptions = React.useMemo(() => {
-    const set = new Set<string>(buildRecentMonthsList(currentMonthISO, 12));
-    if (currentMonthISO) set.add(currentMonthISO);
-    if (selectedMonth) set.add(selectedMonth);
-    for (const o of overtime) if (o.month) set.add(o.month);
-    for (const a of attendance) if (a.month) set.add(a.month);
-    for (const s of salaryRecords) if (s.month) set.add(s.month);
-    for (const p of payments) if (p.month) set.add(p.month);
-    for (const e of expenses) if (e.month) set.add(e.month);
-    return Array.from(set).sort().reverse();
-  }, [
-    currentMonthISO,
-    selectedMonth,
-    overtime,
-    attendance,
-    salaryRecords,
-    payments,
-    expenses,
-  ]);
+  const monthOptions = React.useMemo(
+    () =>
+      buildUniqueSortedMonthOptions({
+        anchorMonthISO: currentMonthISO,
+        selectedMonth,
+        recentCount: 12,
+        extraMonths: [
+          ...overtime.map((o) => o.month || o.date?.slice(0, 7)),
+          ...attendance.map((a) => a.month || a.date?.slice(0, 7)),
+          ...salaryRecords.map((s) => s.month),
+          ...payments.map((p) => p.month || p.paymentDate?.slice(0, 7)),
+          ...expenses.map((e) => e.month || e.date?.slice(0, 7)),
+        ],
+      }),
+    [
+      currentMonthISO,
+      selectedMonth,
+      overtime,
+      attendance,
+      salaryRecords,
+      payments,
+      expenses,
+    ]
+  );
   const [activeTab, setActiveTab] = useState<NavTab>(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
@@ -571,7 +585,12 @@ const WorkspaceShell: React.FC = () => {
   }
 
   if (!user && !isDemoMode) {
-    return <AuthWelcomeView />;
+    return (
+      <AuthWelcomeView
+        openForgotPasswordOnMount={openForgotPasswordOnAuth}
+        onForgotPasswordOpened={onForgotPasswordHandled}
+      />
+    );
   }
 
   if (needsOnboarding) {
@@ -1144,11 +1163,30 @@ const WorkspaceShell: React.FC = () => {
   );
 };
 
-export default function App() {
+export interface AppProps {
+  openForgotPasswordOnAuth?: boolean;
+  onForgotPasswordHandled?: () => void;
+  signOutAfterReset?: boolean;
+  onSignOutAfterResetHandled?: () => void;
+}
+
+const NOOP = () => {};
+
+export default function App({
+  openForgotPasswordOnAuth = false,
+  onForgotPasswordHandled = NOOP,
+  signOutAfterReset = false,
+  onSignOutAfterResetHandled = NOOP,
+}: AppProps = {}) {
   return (
     <ErrorBoundary>
       <DataProvider>
-        <WorkspaceShell />
+        <WorkspaceShell
+          openForgotPasswordOnAuth={openForgotPasswordOnAuth}
+          onForgotPasswordHandled={onForgotPasswordHandled}
+          signOutAfterReset={signOutAfterReset}
+          onSignOutAfterResetHandled={onSignOutAfterResetHandled}
+        />
       </DataProvider>
     </ErrorBoundary>
   );

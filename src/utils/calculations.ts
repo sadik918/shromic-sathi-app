@@ -4020,4 +4020,161 @@ export function computeDailyEarnedSalary(params: {
   };
 }
 
+export interface SharedMonthlySalarySummary {
+  basicSalary: number;
+  houseRentAllowance: number;
+  medicalAllowance: number;
+  transportAllowance: number;
+  foodAllowance: number;
+  attendanceBonusConfigured: number;
+  effectiveAttendanceBonus: number;
+  overtimeHours: number;
+  overtimeEarnings: number;
+  festivalBonus: number;
+  otherAllowances: number;
+  deductionsTotal: number;
+  adjustments: number;
+  wageBase: number;
+  dailyWageRate: number;
+  totals: ReturnType<typeof calculateSalaryTotals>;
+  attBonusEval: AttendanceBonusEvaluationResult;
+  earnedSalaryBreakdown: DailyEarnedSalaryResult;
+}
+
+/**
+ * Single shared source of truth for a month's salary structure, daily rate,
+ * attendance bonus eligibility, and earned salary — matching the Salary tab's
+ * exact calculation for the same profile, saved salary record, attendance, and OT.
+ */
+export function computeMonthlySalarySummary(params: {
+  profile: WorkerProfile;
+  salaryRecord?: SalaryRecord | null;
+  monthAttendance: AttendanceRecord[];
+  otSummary: { monthlyHours: number; monthlyEarnings: number };
+}): SharedMonthlySalarySummary {
+  const { profile, salaryRecord, monthAttendance, otSummary } = params;
+
+  let basicSalary: number;
+  let houseRentAllowance: number;
+  let medicalAllowance: number;
+  let transportAllowance: number;
+  let foodAllowance: number;
+  let attendanceBonusConfigured: number;
+  let overtimeHours: number;
+  let overtimeEarnings: number;
+  let festivalBonus: number;
+  let otherAllowances: number;
+  let advanceDeduction: number;
+  let absenceDeduction: number;
+  let otherDeductions: number;
+  let adjustments: number;
+
+  if (salaryRecord) {
+    basicSalary = salaryRecord.basicSalary || profile.basicSalary;
+    houseRentAllowance = salaryRecord.houseRentAllowance ?? profile.houseRentAllowance ?? 0;
+    medicalAllowance = salaryRecord.medicalAllowance || profile.medicalAllowance;
+    transportAllowance = salaryRecord.transportAllowance || profile.transportAllowance;
+    foodAllowance = salaryRecord.foodAllowance || profile.foodAllowance;
+    attendanceBonusConfigured = salaryRecord.attendanceBonus ?? profile.attendanceBonus;
+    overtimeHours =
+      otSummary.monthlyHours > 0 ? otSummary.monthlyHours : salaryRecord.overtimeHours;
+    overtimeEarnings =
+      otSummary.monthlyEarnings > 0 ? otSummary.monthlyEarnings : salaryRecord.overtimeEarnings;
+    festivalBonus = salaryRecord.festivalBonus || 0;
+    otherAllowances = salaryRecord.otherAllowances || 0;
+    advanceDeduction = salaryRecord.advanceDeduction || 0;
+    absenceDeduction = salaryRecord.absenceDeduction || 0;
+    otherDeductions = salaryRecord.otherDeductions || 0;
+    adjustments = salaryRecord.adjustments || 0;
+  } else {
+    const canonical = getSalaryStructure(profile);
+    basicSalary = canonical.basicSalary;
+    houseRentAllowance = canonical.houseRentAllowance;
+    medicalAllowance = canonical.medicalAllowance;
+    transportAllowance = canonical.transportAllowance;
+    foodAllowance = canonical.foodAllowance;
+    attendanceBonusConfigured =
+      profile.hasAttendanceBonus !== false
+        ? Number(profile.attendanceBonus) || Number(profile.attendanceBonusAmount) || 0
+        : 0;
+    overtimeHours = otSummary.monthlyHours;
+    overtimeEarnings = otSummary.monthlyEarnings;
+    festivalBonus = 0;
+    otherAllowances = 0;
+    advanceDeduction = 0;
+    absenceDeduction = 0;
+    otherDeductions = 0;
+    adjustments = 0;
+  }
+
+  const totals = calculateSalaryTotals({
+    basicSalary,
+    houseRentAllowance,
+    medicalAllowance,
+    transportAllowance,
+    foodAllowance,
+    attendanceBonus: attendanceBonusConfigured,
+    overtimeEarnings,
+    festivalBonus,
+    otherAllowances,
+    advanceDeduction,
+    absenceDeduction,
+    otherDeductions,
+    adjustments,
+  });
+
+  const attBonusEval = calculateAttendanceBonusEligibility({
+    recordsForMonth: monthAttendance,
+    profile: {
+      ...profile,
+      hasAttendanceBonus:
+        (attendanceBonusConfigured || 0) > 0 && profile.hasAttendanceBonus !== false,
+      attendanceBonus: attendanceBonusConfigured || 0,
+      attendanceBonusAmount: attendanceBonusConfigured || 0,
+    },
+  });
+
+  const effectiveAttendanceBonus = attBonusEval.isEligible
+    ? attendanceBonusConfigured || 0
+    : 0;
+
+  const wageBase =
+    totals.baseGross > 0
+      ? totals.baseGross
+      : profile.grossSalary || profile.basicSalary || 12500;
+
+  const earnedSalaryBreakdown = computeDailyEarnedSalary({
+    monthlyWage: wageBase,
+    attendanceRecords: monthAttendance,
+    overtimeEarnings: overtimeEarnings || otSummary.monthlyEarnings,
+    attendanceBonus: effectiveAttendanceBonus,
+    isAttendanceBonusEligible: attBonusEval.isEligible,
+    otherAllowances: festivalBonus + otherAllowances,
+    deductions: totals.totalDeductions,
+    adjustments,
+  });
+
+  return {
+    basicSalary,
+    houseRentAllowance,
+    medicalAllowance,
+    transportAllowance,
+    foodAllowance,
+    attendanceBonusConfigured,
+    effectiveAttendanceBonus,
+    overtimeHours,
+    overtimeEarnings: overtimeEarnings || otSummary.monthlyEarnings,
+    festivalBonus,
+    otherAllowances,
+    deductionsTotal: totals.totalDeductions,
+    adjustments,
+    wageBase,
+    dailyWageRate: earnedSalaryBreakdown.dailyWageRate,
+    totals,
+    attBonusEval,
+    earnedSalaryBreakdown,
+  };
+}
+
+
 

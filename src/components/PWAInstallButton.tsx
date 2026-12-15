@@ -14,7 +14,7 @@ import type { Language } from '../types';
 
 export interface PWAInstallButtonProps {
   lang?: Language;
-  variant?: 'header' | 'menu-item' | 'compact';
+  variant?: 'header' | 'menu-item' | 'compact' | 'hero-secondary';
   onActionComplete?: () => void;
 }
 
@@ -253,6 +253,37 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
             <Download className="w-3.5 h-3.5 shrink-0" />
           )}
           <span>{lang === 'bn' ? 'ইনস্টল' : 'Install'}</span>
+        </button>
+        {renderGuideModal()}
+      </>
+    );
+  }
+
+  if (variant === 'hero-secondary') {
+    return (
+      <>
+        <button
+          type="button"
+          data-testid="hero-pwa-install-btn"
+          disabled={isInstalling}
+          onClick={handleInstallClick}
+          aria-label={lang === 'bn' ? 'অ্যাপ ইনস্টল করুন' : 'Install App'}
+          className="w-full min-h-[46px] px-5 py-2.5 rounded-2xl border border-white/35 hover:border-white/60 bg-white/10 hover:bg-white/18 active:scale-[0.99] text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-all whitespace-nowrap cursor-pointer backdrop-blur-xs disabled:opacity-60"
+        >
+          {isInstalling ? (
+            <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+          ) : (
+            <Download className="w-4 h-4 shrink-0" />
+          )}
+          <span>
+            {isInstalling
+              ? lang === 'bn'
+                ? 'ইনস্টল হচ্ছে...'
+                : 'Installing...'
+              : lang === 'bn'
+              ? 'অ্যাপ ইনস্টল করুন'
+              : 'Install App'}
+          </span>
         </button>
         {renderGuideModal()}
       </>

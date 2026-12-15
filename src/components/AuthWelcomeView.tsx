@@ -1,22 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Banknote,
-  Calculator,
   CalendarCheck2,
-  CheckCircle2,
   Eye,
   EyeOff,
   Globe,
   KeyRound,
   Lock,
   LogIn,
-  Mail,
   Moon,
-  ShieldCheck,
+  ReceiptText,
   Sun,
   User,
   UserPlus,
-  Wallet,
   X,
 } from 'lucide-react';
 import { useData } from '../context/DataContext';
@@ -24,8 +20,19 @@ import { PWAInstallButton } from './PWAInstallButton';
 import { BrandWordmark } from './BrandWordmark';
 import { TermsPrivacyModal } from './TermsPrivacyModal';
 import { validateSignupTermsAcceptance } from '../utils/termsContent';
+import { LoginFeaturesSection } from './LoginFeaturesSection';
+import { LoginFooter } from './LoginFooter';
+import { LoginPhoneShowcase } from './LoginPhoneShowcase';
 
-export const AuthWelcomeView: React.FC = () => {
+export interface AuthWelcomeViewProps {
+  openForgotPasswordOnMount?: boolean;
+  onForgotPasswordOpened?: () => void;
+}
+
+export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
+  openForgotPasswordOnMount = false,
+  onForgotPasswordOpened,
+}) => {
   const {
     loginWithGoogle,
     loginWithCredentials,
@@ -63,6 +70,18 @@ export const AuthWelcomeView: React.FC = () => {
   const [resetSuccess, setResetSuccess] = useState('');
 
   const googleAttemptIdRef = useRef(0);
+  const authCardRef = useRef<HTMLDivElement | null>(null);
+  const fullNameInputRef = useRef<HTMLInputElement | null>(null);
+  const identifierInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleJumpToLogin = () => {
+    authCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    window.setTimeout(() => {
+      const target =
+        authMode === 'signup' ? fullNameInputRef.current : identifierInputRef.current;
+      target?.focus({ preventScroll: true });
+    }, 320);
+  };
 
   useEffect(() => {
     if (initialAuthMode) {
@@ -70,6 +89,16 @@ export const AuthWelcomeView: React.FC = () => {
       clearInitialAuthMode();
     }
   }, [initialAuthMode, clearInitialAuthMode]);
+
+  useEffect(() => {
+    if (openForgotPasswordOnMount) {
+      setAuthMode('signin');
+      setResetError('');
+      setResetSuccess('');
+      setShowResetModal(true);
+      onForgotPasswordOpened?.();
+    }
+  }, [openForgotPasswordOnMount, onForgotPasswordOpened]);
 
   // Recover automatically if Google popup is closed or blocked without rejecting promptly
   useEffect(() => {
@@ -233,73 +262,52 @@ export const AuthWelcomeView: React.FC = () => {
     }
   };
 
-  const featureHighlights = [
+  const [hasEntered, setHasEntered] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      setHasEntered(true);
+      return;
+    }
+    const raf = window.requestAnimationFrame(() => setHasEntered(true));
+    return () => window.cancelAnimationFrame(raf);
+  }, []);
+
+  const showcaseFeatures = [
     {
       icon: Banknote,
-      titleBn: 'বেতন ও ওভারটাইম হিসাব',
-      titleEn: 'Salary & Overtime Tracking',
-      descBn: 'দৈনিক ওভারটাইম, বোনাস, পে-স্লিপ ও শ্রম আইন অনুযায়ী সঠিক হিসাব।',
-      descEn: 'Daily OT, attendance bonus, printable payslips, and labour law accuracy.',
+      textBn: 'বেতন ও শ্রম আইন অনুযায়ী ওভারটাইম হিসাব',
+      textEn: 'Salary & labour-law overtime calculation',
     },
     {
       icon: CalendarCheck2,
-      titleBn: 'হাজিরা ও ছুটির আবেদন',
-      titleEn: 'Attendance & Leave Tracker',
-      descBn: 'মাসিক হাজিরা ক্যালেন্ডার, ছুটির আবেদন ও সাপ্তাহিক ছুটির দ্বিগুণ রেট।',
-      descEn: 'Monthly calendar, leave requests, and automatic holiday rate detection.',
+      textBn: 'মাসিক হাজিরা ক্যালেন্ডার ও বোনাস ট্র্যাকিং',
+      textEn: 'Monthly attendance calendar & bonus tracking',
     },
     {
-      icon: Wallet,
-      titleBn: 'খরচ, সঞ্চয় ও ব্যক্তিগত ঋণ',
-      titleEn: 'Expenses, Savings & Loans',
-      descBn: 'মাসিক আয়-ব্যয়ের ভারসাম্য, বাজেট সতর্কতা এবং নিরাপদ অফলাইন ডাটা।',
-      descEn: 'Monthly budget balance, alerts, and reliable offline-first storage.',
-    },
-    {
-      icon: Calculator,
-      titleBn: '২১+ শ্রম আইন ক্যালকুলেটর',
-      titleEn: '21+ Labour Law Calculators',
-      descBn: 'ইনক্রিমেন্ট, অর্জিত ছুটি, সার্ভিস বেনিফিট ও ওভারটাইম সহায়িকা।',
-      descEn: 'Increment, earned leave, service benefit, and instant law helper.',
+      icon: ReceiptText,
+      textBn: 'পে-স্লিপ যাচাই ও ব্যক্তিগত খরচের হিসাব',
+      textEn: 'Payslip verification & personal expense tracking',
     },
   ];
 
   return (
     <div
       data-testid="auth-welcome-view"
-      className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col justify-between"
+      className="min-h-screen w-full overflow-x-clip bg-[#f8fafc] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col"
     >
-      {/* Clean Minimal Top Bar */}
-      <header className="w-full max-w-5xl mx-auto flex items-center justify-between gap-3 px-4 sm:px-6 py-3.5 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/85 dark:bg-slate-900/85 backdrop-blur-md sticky top-0 z-20">
-        <a
-          href="#top"
-          aria-label="শ্রমিক সাথী"
-          className="inline-flex items-center gap-2 text-lg font-bold text-slate-900 dark:text-white whitespace-nowrap shrink-0"
-        >
-          <span className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-emerald-50 dark:bg-emerald-950/80 p-0.5 border border-emerald-200/80 dark:border-emerald-800/80 shadow-2xs flex items-center justify-center shrink-0 overflow-hidden">
-            <img
-              src="/logo-128.png"
-              alt="শ্রমিক সাথী লোগো"
-              data-testid="auth-header-logo"
-              width={32}
-              height={32}
-              decoding="async"
-              className="w-full h-full object-contain rounded-full"
-            />
-          </span>
-          <BrandWordmark size="header" dataTestId="auth-header-wordmark" />
-        </a>
-
-        <div className="flex items-center gap-2 shrink-0">
-          <PWAInstallButton lang={lang} variant="header" />
+      {/* HERO: Product Showcase + Login Workspace */}
+      <section className="relative min-h-screen w-full flex flex-col lg:grid lg:grid-cols-12">
+        {/* Top-Right Utility Controls (Language & Dark Mode) */}
+        <div className="absolute top-3.5 right-4 sm:top-5 sm:right-6 lg:top-6 lg:right-8 z-20 flex items-center gap-2 shrink-0">
           <button
             type="button"
             data-testid="auth-lang-toggle-btn"
             onClick={() => setLang(lang === 'bn' ? 'en' : 'bn')}
             aria-label="Switch Language"
-            className="min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            className="min-h-[38px] px-3 py-1.5 rounded-xl border border-white/25 bg-white/12 hover:bg-white/20 text-white lg:border-slate-200 lg:dark:border-slate-800 lg:bg-white lg:dark:bg-slate-900 lg:text-slate-700 lg:dark:text-slate-200 lg:hover:bg-slate-100 lg:dark:hover:bg-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer backdrop-blur-xs lg:shadow-2xs transition-colors"
           >
-            <Globe className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+            <Globe className="w-3.5 h-3.5 text-emerald-100 lg:text-[#047857] lg:dark:text-emerald-400" />
             <span>{lang === 'bn' ? 'English' : 'বাংলা'}</span>
           </button>
           <button
@@ -307,55 +315,162 @@ export const AuthWelcomeView: React.FC = () => {
             data-testid="auth-theme-toggle-btn"
             onClick={toggleDarkMode}
             aria-label="Toggle Dark Mode"
-            className="min-h-[38px] min-w-[38px] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center shrink-0 cursor-pointer"
+            className="min-h-[38px] min-w-[38px] rounded-xl border border-white/25 bg-white/12 hover:bg-white/20 text-white lg:border-slate-200 lg:dark:border-slate-800 lg:bg-white lg:dark:bg-slate-900 lg:text-slate-700 lg:dark:text-slate-200 lg:hover:bg-slate-100 lg:dark:hover:bg-slate-800 flex items-center justify-center shrink-0 cursor-pointer backdrop-blur-xs lg:shadow-2xs transition-colors"
           >
-            {darkMode ? <Sun className="w-4 h-4 text-amber-500" /> : <Moon className="w-4 h-4" />}
+            {darkMode ? (
+              <Sun className="w-4 h-4 text-amber-300 lg:text-amber-500" />
+            ) : (
+              <Moon className="w-4 h-4" />
+            )}
           </button>
         </div>
-      </header>
 
-      {/* Main Public Overview + Auth Card */}
-      <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 py-6 sm:py-10 flex items-center">
-        <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-center">
-          {/* Auth Card (First on mobile for instant access, right side on desktop) */}
-          <div className="lg:col-span-6 lg:order-2 flex justify-center">
+        {/* LEFT (Desktop) / TOP (Mobile & Tablet): Emerald Brand Showcase Panel */}
+        <aside
+          data-testid="auth-public-overview"
+          className="relative lg:col-span-6 bg-gradient-to-br from-[#033e30] via-[#064e3b] to-[#0a5f55] dark:from-[#02241c] dark:via-[#043a2c] dark:to-[#08453e] text-white flex flex-col justify-center overflow-hidden"
+        >
+          {/* Subtle ambient depth without heavy GPU blur */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_15%_12%,rgba(255,255,255,0.09),transparent_42%),radial-gradient(circle_at_88%_88%,rgba(94,234,212,0.12),transparent_45%)]"
+          />
+
+          {/* Showcase Inner Content — even 16px mobile padding, balanced vertical rhythm */}
+          <div
+            className={`relative z-10 w-full flex flex-col items-center justify-center px-4 pt-16 pb-8 sm:px-6 sm:pt-18 sm:pb-10 lg:px-10 lg:py-10 gap-5 lg:gap-6 transition-[opacity,transform] duration-500 ease-out motion-reduce:transition-none ${
+              hasEntered ? 'opacity-100' : 'opacity-0 translate-y-2.5'
+            }`}
+          >
+            {/* Logo + Name + Tagline */}
+            <div className="flex flex-col items-center text-center w-full max-w-sm px-1">
+              <div className="flex items-center gap-2.5 mb-2">
+                <span className="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-white/95 p-0.5 shadow-sm ring-2 ring-white/25 flex items-center justify-center shrink-0 overflow-hidden">
+                  <img
+                    src="/logo-128.png"
+                    alt="শ্রমিক সাথী লোগো"
+                    data-testid="auth-header-logo"
+                    width={40}
+                    height={40}
+                    decoding="async"
+                    className="w-full h-full object-cover scale-105 rounded-full"
+                  />
+                </span>
+                <span
+                  data-testid="auth-header-wordmark"
+                  className="text-2xl lg:text-[28px] font-extrabold tracking-tight text-white leading-[1.3] whitespace-nowrap"
+                >
+                  {lang === 'bn' ? 'শ্রমিক সাথী' : 'Shromik Sathi'}
+                </span>
+              </div>
+              <p
+                data-testid="auth-showcase-tagline"
+                className="text-[13px] sm:text-sm font-medium text-emerald-50/90 leading-relaxed max-w-[320px] sm:max-w-sm text-balance"
+              >
+                {lang === 'bn'
+                  ? 'গার্মেন্টস শ্রমিকদের বেতন, ওভারটাইম ও হাজিরার নির্ভরযোগ্য হিসাব'
+                  : 'Reliable salary, overtime & attendance tracker for garment workers'}
+              </p>
+            </div>
+
+            {/* Stacked Top Action Buttons: Primary Login directly above Secondary Install */}
             <div
-              data-testid="auth-card"
-              className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-3xl p-5 sm:p-7 shadow-sm space-y-5"
+              data-testid="hero-top-actions"
+              className="w-full sm:max-w-[320px] flex flex-col gap-2.5"
             >
-              {/* Brand Header inside Card */}
+              <button
+                type="button"
+                data-testid="hero-login-jump-btn"
+                onClick={handleJumpToLogin}
+                className="w-full min-h-[46px] px-5 py-2.5 rounded-2xl bg-[#047857] hover:bg-[#058a65] active:scale-[0.99] text-white border border-emerald-300/50 shadow-[0_10px_24px_-8px_rgba(2,28,22,0.58),inset_0_1px_0_rgba(255,255,255,0.2)] text-sm font-bold inline-flex items-center justify-center gap-2 transition-all whitespace-nowrap cursor-pointer"
+              >
+                <LogIn className="w-4 h-4 shrink-0" />
+                <span>{lang === 'bn' ? 'লগইন' : 'Login'}</span>
+              </button>
+              <PWAInstallButton lang={lang} variant="hero-secondary" />
+            </div>
+
+            {/* Medium Real-Phone 3-Slide Crossfade Showcase */}
+            <LoginPhoneShowcase lang={lang} />
+
+            {/* Desktop 3 Short Factual Feature Points */}
+            <ul
+              data-testid="auth-showcase-features"
+              className="hidden lg:flex flex-col gap-2.5 w-full max-w-sm pt-0.5"
+            >
+              {showcaseFeatures.map((item, idx) => {
+                const Icon = item.icon;
+                return (
+                  <li
+                    key={idx}
+                    className="flex items-center gap-3 text-[13px] font-medium text-emerald-50/95 leading-snug"
+                  >
+                    <span className="w-7 h-7 rounded-lg bg-white/12 ring-1 ring-white/15 flex items-center justify-center shrink-0">
+                      <Icon className="w-3.5 h-3.5 text-emerald-100" />
+                    </span>
+                    <span>{lang === 'bn' ? item.textBn : item.textEn}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        </aside>
+
+        {/* RIGHT (Desktop) / BOTTOM (Mobile & Tablet): Clean Login Workspace */}
+        <div className="lg:col-span-6 flex-1 flex flex-col justify-center bg-[#f8fafc] dark:bg-slate-950">
+          {/* Centered Login Card */}
+          <main className="flex-1 flex items-center justify-center px-4 py-8 sm:px-6 sm:py-10 lg:pt-20 lg:pb-10 lg:px-10">
+            <div
+              ref={authCardRef}
+              data-testid="auth-card"
+              className={`w-full max-w-[452px] bg-white dark:bg-slate-900 border border-slate-200/85 dark:border-slate-800/90 rounded-3xl p-7 sm:p-9 shadow-[0_24px_60px_-24px_rgba(15,23,42,0.16),0_6px_20px_-8px_rgba(4,120,87,0.09)] dark:shadow-[0_24px_60px_-20px_rgba(0,0,0,0.65)] space-y-5 transition-[opacity,transform] duration-500 ease-out motion-reduce:transition-none ${
+                hasEntered ? 'opacity-100' : 'opacity-0 translate-y-3'
+              }`}
+            >
+              {/* Card Header: Small Logo + Welcome Back Heading */}
               <div className="flex flex-col items-center text-center">
-                <div className="w-14 h-14 rounded-full bg-emerald-50 dark:bg-emerald-950/80 p-0.5 border border-emerald-200/80 dark:border-emerald-800/80 shadow-2xs flex items-center justify-center mb-1.5 overflow-hidden">
+                <div className="w-12 h-12 rounded-full bg-emerald-50 dark:bg-emerald-950/80 p-0.5 border border-emerald-200/80 dark:border-emerald-800/80 shadow-xs flex items-center justify-center mb-3 overflow-hidden">
                   <img
                     src="/logo-128.png"
                     alt="শ্রমিক সাথী লোগো"
                     data-testid="auth-card-logo"
-                    width={52}
-                    height={52}
+                    width={46}
+                    height={46}
                     decoding="async"
                     className="w-full h-full object-cover scale-105 rounded-full"
                   />
                 </div>
-                <BrandWordmark size="lg" dataTestId="auth-card-wordmark" className="mb-1" />
+                <span className="sr-only">
+                  <BrandWordmark size="lg" dataTestId="auth-card-wordmark" />
+                </span>
                 <h1
                   data-testid="auth-heading"
-                  className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white"
+                  className="text-2xl sm:text-[26px] font-extrabold text-slate-900 dark:text-white tracking-tight"
                 >
                   {authMode === 'signin'
                     ? lang === 'bn'
-                      ? 'শ্রমিক সাথী-তে লগইন করুন'
-                      : 'Sign in to Shromik Sathi'
+                      ? 'আবার স্বাগতম'
+                      : 'Welcome back'
                     : lang === 'bn'
                     ? 'নতুন অ্যাকাউন্ট তৈরি করুন'
                     : 'Create your account'}
                 </h1>
+                <p className="mt-1.5 text-xs sm:text-[13px] text-slate-500 dark:text-slate-400">
+                  {authMode === 'signin'
+                    ? lang === 'bn'
+                      ? 'আপনার শ্রমিক সাথী অ্যাকাউন্টে লগইন করুন'
+                      : 'Sign in to your Shromik Sathi account'
+                    : lang === 'bn'
+                    ? 'আপনার বেতন ও হাজিরার হিসাব নিরাপদে সংরক্ষণ করুন'
+                    : 'Keep your salary and attendance records safely synced'}
+                </p>
               </div>
 
               {authError && (
                 <div
                   role="alert"
                   data-testid="auth-error-banner"
-                  className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs font-medium text-rose-800 dark:text-rose-200"
+                  className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs font-medium text-rose-800 dark:text-rose-200"
                 >
                   {authError}
                 </div>
@@ -368,7 +483,7 @@ export const AuthWelcomeView: React.FC = () => {
                   data-testid="google-signin-btn"
                   onClick={handleGoogleSignIn}
                   disabled={isSubmitting}
-                  className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2.5 shadow-2xs transition-colors cursor-pointer disabled:opacity-60"
+                  className="w-full min-h-[50px] px-4 py-2.5 rounded-2xl bg-white hover:bg-slate-50/90 dark:bg-slate-800/90 dark:hover:bg-slate-800 border border-slate-200/90 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 text-slate-800 dark:text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2.5 shadow-[0_2px_10px_-3px_rgba(15,23,42,0.07)] active:scale-[0.99] transition-all cursor-pointer disabled:opacity-60"
                 >
                   <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                     <path
@@ -417,17 +532,17 @@ export const AuthWelcomeView: React.FC = () => {
 
               {/* Divider */}
               <div className="relative flex items-center justify-center">
-                <div className="border-t border-slate-200 dark:border-slate-800 w-full" />
-                <span className="bg-white dark:bg-slate-900 px-3 text-[11px] font-semibold text-slate-400 whitespace-nowrap">
+                <div className="border-t border-slate-200/85 dark:border-slate-800 w-full" />
+                <span className="bg-white dark:bg-slate-900 px-3 text-[11px] font-medium text-slate-400 dark:text-slate-500 whitespace-nowrap">
                   {authMode === 'signup'
                     ? lang === 'bn'
                       ? 'অথবা গুগল ছাড়া সাইন আপ'
-                      : 'OR SIGN UP WITHOUT GOOGLE'
+                      : 'or sign up with email'
                     : lang === 'bn'
                     ? 'অথবা গুগল ছাড়া লগইন'
-                    : 'OR WITHOUT GOOGLE'}
+                    : 'or sign in with email'}
                 </span>
-                <div className="border-t border-slate-200 dark:border-slate-800 w-full" />
+                <div className="border-t border-slate-200/85 dark:border-slate-800 w-full" />
               </div>
 
               {/* 2. Non-Google Sign In / Sign Up Form (noValidate for localized inline Bengali/English errors) */}
@@ -435,20 +550,21 @@ export const AuthWelcomeView: React.FC = () => {
                 data-testid="credentials-auth-form"
                 noValidate
                 onSubmit={handleCredentialsSubmit}
-                className="space-y-3.5"
+                className="space-y-4"
               >
                 {authMode === 'signup' && (
                   <div>
                     <label
                       htmlFor="auth-fullname"
-                      className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1"
+                      className="block text-[13px] font-bold text-slate-800 dark:text-slate-200 mb-1.5"
                     >
                       {lang === 'bn' ? 'আপনার নাম' : 'Full Name'}
                       <span className="text-rose-600 ml-0.5">*</span>
                     </label>
-                    <div className="relative">
-                      <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <div className="relative group">
+                      <User className="w-4 h-4 text-slate-400 group-focus-within:text-[#047857] dark:group-focus-within:text-emerald-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none transition-colors" />
                       <input
+                        ref={fullNameInputRef}
                         id="auth-fullname"
                         data-testid="auth-fullname-input"
                         type="text"
@@ -459,15 +575,15 @@ export const AuthWelcomeView: React.FC = () => {
                         }}
                         aria-invalid={Boolean(fieldErrors.fullName)}
                         placeholder={lang === 'bn' ? 'যেমন: মো: রফিকুল ইসলাম' : 'e.g., Rafiqul Islam'}
-                        className={`w-full min-h-[44px] pl-9 pr-3 py-2 rounded-xl border bg-slate-50 dark:bg-slate-800/80 text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 ${
+                        className={`w-full min-h-[48px] pl-11 pr-4 py-2.5 rounded-2xl border bg-[#f7f8f6] dark:bg-slate-800/75 text-xs sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 transition-all focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:ring-4 ${
                           fieldErrors.fullName
-                            ? 'border-rose-500 focus:ring-rose-500'
-                            : 'border-slate-300 dark:border-slate-700 focus:ring-emerald-600'
+                            ? 'border-rose-500 focus:ring-rose-500/15'
+                            : 'border-slate-200/90 dark:border-slate-700 focus:border-[#047857] focus:ring-[#047857]/15 dark:focus:ring-emerald-500/20'
                         }`}
                       />
                     </div>
                     {fieldErrors.fullName && (
-                      <p className="mt-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                      <p className="mt-1.5 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
                         {fieldErrors.fullName}
                       </p>
                     )}
@@ -477,16 +593,17 @@ export const AuthWelcomeView: React.FC = () => {
                 <div>
                   <label
                     htmlFor="auth-identifier"
-                    className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1"
+                    className="block text-[13px] font-bold text-slate-800 dark:text-slate-200 mb-1.5"
                   >
                     {lang === 'bn'
                       ? 'ইমেইল, মোবাইল নম্বর বা ইউজারনেম'
                       : 'Email, Phone or Username'}
                     <span className="text-rose-600 ml-0.5">*</span>
                   </label>
-                  <div className="relative">
-                    <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <div className="relative group">
+                    <User className="w-4 h-4 text-slate-400 group-focus-within:text-[#047857] dark:group-focus-within:text-emerald-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none transition-colors" />
                     <input
+                      ref={identifierInputRef}
                       id="auth-identifier"
                       data-testid="auth-identifier-input"
                       type="text"
@@ -501,25 +618,25 @@ export const AuthWelcomeView: React.FC = () => {
                           ? 'যেমন: rahim01, ইমেইল বা 017XXXXXXXX'
                           : 'e.g., worker01, email, or 017XXXXXXXX'
                       }
-                      className={`w-full min-h-[44px] pl-9 pr-3 py-2 rounded-xl border bg-slate-50 dark:bg-slate-800/80 text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 ${
+                      className={`w-full min-h-[48px] pl-11 pr-4 py-2.5 rounded-2xl border bg-[#f7f8f6] dark:bg-slate-800/75 text-xs sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 transition-all focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:ring-4 ${
                         fieldErrors.identifier
-                          ? 'border-rose-500 focus:ring-rose-500'
-                          : 'border-slate-300 dark:border-slate-700 focus:ring-emerald-600'
+                          ? 'border-rose-500 focus:ring-rose-500/15'
+                          : 'border-slate-200/90 dark:border-slate-700 focus:border-[#047857] focus:ring-[#047857]/15 dark:focus:ring-emerald-500/20'
                       }`}
                     />
                   </div>
                   {fieldErrors.identifier && (
-                    <p className="mt-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                    <p className="mt-1.5 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
                       {fieldErrors.identifier}
                     </p>
                   )}
                 </div>
 
                 <div>
-                  <div className="flex items-center justify-between gap-2 mb-1">
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
                     <label
                       htmlFor="auth-password"
-                      className="block text-xs font-bold text-slate-700 dark:text-slate-300"
+                      className="block text-[13px] font-bold text-slate-800 dark:text-slate-200"
                     >
                       {lang === 'bn' ? 'পাসওয়ার্ড' : 'Password'}
                       <span className="text-rose-600 ml-0.5">*</span>
@@ -534,14 +651,14 @@ export const AuthWelcomeView: React.FC = () => {
                           setResetSuccess('');
                           setShowResetModal(true);
                         }}
-                        className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                        className="text-xs font-bold text-[#047857] dark:text-emerald-400 hover:text-[#065f46] dark:hover:text-emerald-300 hover:underline underline-offset-4 transition-colors cursor-pointer"
                       >
                         {lang === 'bn' ? 'পাসওয়ার্ড ভুলে গেছেন?' : 'Forgot Password?'}
                       </button>
                     )}
                   </div>
-                  <div className="relative">
-                    <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <div className="relative group">
+                    <Lock className="w-4 h-4 text-slate-400 group-focus-within:text-[#047857] dark:group-focus-within:text-emerald-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none transition-colors" />
                     <input
                       id="auth-password"
                       data-testid="auth-password-input"
@@ -561,17 +678,18 @@ export const AuthWelcomeView: React.FC = () => {
                           ? 'পাসওয়ার্ড লিখুন'
                           : 'Enter password'
                       }
-                      className={`w-full min-h-[44px] pl-9 pr-10 py-2 rounded-xl border bg-slate-50 dark:bg-slate-800/80 text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 ${
+                      className={`w-full min-h-[48px] pl-11 pr-11 py-2.5 rounded-2xl border bg-[#f7f8f6] dark:bg-slate-800/75 text-xs sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 transition-all focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:ring-4 ${
                         fieldErrors.password
-                          ? 'border-rose-500 focus:ring-rose-500'
-                          : 'border-slate-300 dark:border-slate-700 focus:ring-emerald-600'
+                          ? 'border-rose-500 focus:ring-rose-500/15'
+                          : 'border-slate-200/90 dark:border-slate-700 focus:border-[#047857] focus:ring-[#047857]/15 dark:focus:ring-emerald-500/20'
                       }`}
                     />
                     <button
                       type="button"
+                      data-testid="auth-toggle-password-btn"
                       onClick={() => setShowPassword((v) => !v)}
                       aria-label={showPassword ? 'Hide password' : 'Show password'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                     >
                       {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
@@ -579,13 +697,13 @@ export const AuthWelcomeView: React.FC = () => {
                   {authMode === 'signup' && !fieldErrors.password && (
                     <p
                       data-testid="password-rule-hint"
-                      className="mt-1 text-[11px] font-medium text-slate-500 dark:text-slate-400"
+                      className="mt-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400"
                     >
                       {lang === 'bn' ? 'কমপক্ষে ৮ অক্ষর' : 'Minimum 8 characters'}
                     </p>
                   )}
                   {fieldErrors.password && (
-                    <p className="mt-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                    <p className="mt-1.5 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
                       {fieldErrors.password}
                     </p>
                   )}
@@ -594,10 +712,10 @@ export const AuthWelcomeView: React.FC = () => {
                 {authMode === 'signup' && (
                   <div
                     data-testid="auth-terms-box"
-                    className={`rounded-xl border px-3 py-2.5 transition-colors ${
+                    className={`rounded-2xl border px-3.5 py-3 transition-colors ${
                       authError && !acceptedTerms
                         ? 'border-rose-300 bg-rose-50/60 dark:border-rose-800 dark:bg-rose-950/30'
-                        : 'border-slate-200/90 bg-slate-50/70 dark:border-slate-800 dark:bg-slate-800/50'
+                        : 'border-slate-200/90 bg-[#f7f8f6] dark:border-slate-800 dark:bg-slate-800/50'
                     }`}
                   >
                     <div className="flex items-start gap-2.5">
@@ -612,7 +730,7 @@ export const AuthWelcomeView: React.FC = () => {
                             setAuthError('');
                           }
                         }}
-                        className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600 cursor-pointer shrink-0 accent-emerald-700"
+                        className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#047857] focus:ring-[#047857] cursor-pointer shrink-0 accent-[#047857]"
                       />
                       <label
                         htmlFor="auth-terms-checkbox"
@@ -629,7 +747,7 @@ export const AuthWelcomeView: React.FC = () => {
                                 e.stopPropagation();
                                 setShowTermsModal(true);
                               }}
-                              className="font-extrabold text-emerald-700 dark:text-emerald-400 underline underline-offset-2 hover:text-emerald-800 dark:hover:text-emerald-300 cursor-pointer"
+                              className="font-extrabold text-[#047857] dark:text-emerald-400 underline underline-offset-2 hover:text-emerald-800 dark:hover:text-emerald-300 cursor-pointer"
                             >
                               শর্তাবলী এবং গোপনীয়তা নীতি
                             </button>{' '}
@@ -646,7 +764,7 @@ export const AuthWelcomeView: React.FC = () => {
                                 e.stopPropagation();
                                 setShowTermsModal(true);
                               }}
-                              className="font-extrabold text-emerald-700 dark:text-emerald-400 underline underline-offset-2 hover:text-emerald-800 dark:hover:text-emerald-300 cursor-pointer"
+                              className="font-extrabold text-[#047857] dark:text-emerald-400 underline underline-offset-2 hover:text-emerald-800 dark:hover:text-emerald-300 cursor-pointer"
                             >
                               Terms &amp; Conditions and Privacy Policy
                             </button>
@@ -662,7 +780,7 @@ export const AuthWelcomeView: React.FC = () => {
                   type="submit"
                   data-testid="auth-submit-btn"
                   disabled={isSubmitting}
-                  className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer"
+                  className="w-full min-h-[52px] px-5 py-3 rounded-2xl bg-[#047857] hover:bg-[#065f46] active:scale-[0.99] disabled:opacity-60 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-[0_12px_26px_-10px_rgba(4,120,87,0.55)] hover:shadow-[0_16px_30px_-10px_rgba(4,120,87,0.65)] transition-all cursor-pointer"
                 >
                   {authMode === 'signin' ? (
                     <>
@@ -695,8 +813,8 @@ export const AuthWelcomeView: React.FC = () => {
               </form>
 
               {/* Bottom Mode Switcher */}
-              <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 text-center">
-                <p className="text-xs text-slate-600 dark:text-slate-400">
+              <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800 text-center">
+                <p className="text-xs sm:text-[13px] text-slate-600 dark:text-slate-400">
                   {authMode === 'signin' ? (
                     <>
                       {lang === 'bn' ? 'কোনো অ্যাকাউন্ট নেই?' : "Don't have an account?"}{' '}
@@ -709,7 +827,7 @@ export const AuthWelcomeView: React.FC = () => {
                           setFieldErrors({});
                           setAcceptedTerms(false);
                         }}
-                        className="font-extrabold text-emerald-700 dark:text-emerald-400 hover:underline ml-1 cursor-pointer"
+                        className="font-extrabold text-[#047857] dark:text-emerald-400 hover:text-[#065f46] dark:hover:text-emerald-300 hover:underline underline-offset-4 ml-1 transition-colors cursor-pointer"
                       >
                         {lang === 'bn' ? 'সাইন আপ করুন' : 'Sign Up'}
                       </button>
@@ -725,7 +843,7 @@ export const AuthWelcomeView: React.FC = () => {
                           setAuthError('');
                           setFieldErrors({});
                         }}
-                        className="font-extrabold text-emerald-700 dark:text-emerald-400 hover:underline ml-1 cursor-pointer"
+                        className="font-extrabold text-[#047857] dark:text-emerald-400 hover:text-[#065f46] dark:hover:text-emerald-300 hover:underline underline-offset-4 ml-1 transition-colors cursor-pointer"
                       >
                         {lang === 'bn' ? 'লগইন করুন' : 'Login'}
                       </button>
@@ -734,87 +852,15 @@ export const AuthWelcomeView: React.FC = () => {
                 </p>
               </div>
             </div>
-          </div>
-
-          {/* Public Product Overview Panel (Informative, Clean, Trustworthy) */}
-          <section
-            data-testid="auth-public-overview"
-            className="lg:col-span-6 lg:order-1 space-y-5"
-          >
-            <div className="space-y-2.5">
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200/80 dark:border-emerald-800/70 text-[11px] font-bold text-emerald-800 dark:text-emerald-300">
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span>
-                  {lang === 'bn'
-                    ? 'গার্মেন্টস শ্রমিকদের ব্যক্তিগত আর্থিক সহকারী'
-                    : 'Personal Finance Assistant for Garment Workers'}
-                </span>
-              </div>
-              <h2 className="text-xl sm:text-2xl lg:text-3xl font-extrabold text-slate-900 dark:text-white leading-snug">
-                {lang === 'bn'
-                  ? 'বেতন, ওভারটাইম ও হাজিরার নির্ভুল হিসাব — এখন আপনার হাতের মুঠোয়'
-                  : 'Accurate Salary, Overtime & Attendance — Right in Your Pocket'}
-              </h2>
-              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-                {lang === 'bn'
-                  ? 'বাংলাদেশ শ্রম আইন অনুযায়ী প্রতি ঘণ্টার ওভারটাইম, হাজিরা বোনাস, ছুটি, খরচ এবং প্রিন্টযোগ্য পে-স্লিপ সহজেই সংরক্ষণ করুন — অফলাইন এবং অনলাইন উভয় অবস্থাতেই।'
-                  : 'Track hourly overtime, attendance bonus, leave, expenses, and printable payslips following Bangladesh Labour Law — seamlessly offline and online.'}
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {featureHighlights.map((item, idx) => {
-                const Icon = item.icon;
-                return (
-                  <div
-                    key={idx}
-                    className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 p-3.5 shadow-2xs flex items-start gap-3"
-                  >
-                    <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-100 dark:border-emerald-900/60 flex items-center justify-center shrink-0">
-                      <Icon className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-                    </div>
-                    <div className="min-w-0">
-                      <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
-                        {lang === 'bn' ? item.titleBn : item.titleEn}
-                      </h3>
-                      <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
-                        {lang === 'bn' ? item.descBn : item.descEn}
-                      </p>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[11px] text-slate-500 dark:text-slate-400 pt-1">
-              <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400">
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                {lang === 'bn' ? '১০০% ব্যক্তিগত ও সুরক্ষিত ডাটা' : '100% Private & Secure Data'}
-              </span>
-              <button
-                type="button"
-                onClick={() => setShowTermsModal(true)}
-                className="underline underline-offset-2 hover:text-emerald-700 dark:hover:text-emerald-400 cursor-pointer"
-              >
-                {lang === 'bn' ? 'শর্তাবলী ও গোপনীয়তা নীতি' : 'Terms & Privacy Policy'}
-              </button>
-              <a
-                href="mailto:support@shromiksathi.org"
-                className="inline-flex items-center gap-1 hover:text-emerald-700 dark:hover:text-emerald-400"
-              >
-                <Mail className="w-3.5 h-3.5" />
-                <span>support@shromiksathi.org</span>
-              </a>
-            </div>
-          </section>
+          </main>
         </div>
-      </main>
+      </section>
 
-      <footer className="py-3.5 px-4 text-center text-[11px] text-slate-400 dark:text-slate-500 border-t border-slate-200/70 dark:border-slate-800/70">
-        {lang === 'bn'
-          ? 'শ্রমিক সাথী · আপনার ব্যক্তিগত বেতন ও ওভারটাইম সহকারী'
-          : 'Shromik Sathi · Personal Salary & Overtime Assistant'}
-      </footer>
+      {/* Full-Width Features Showcase Section (Below Login Hero) */}
+      <LoginFeaturesSection lang={lang} />
+
+      {/* Login-Page-Only Solid Deep Emerald Footer */}
+      <LoginFooter lang={lang} onOpenTerms={() => setShowTermsModal(true)} />
 
       {/* Forgot Password Modal */}
       {showResetModal && (
@@ -828,7 +874,7 @@ export const AuthWelcomeView: React.FC = () => {
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/70 flex items-center justify-center">
-                  <KeyRound className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                  <KeyRound className="w-4 h-4 text-[#047857] dark:text-emerald-400" />
                 </div>
                 <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
                   {lang === 'bn' ? 'পাসওয়ার্ড রিসেট করুন' : 'Reset Password'}
@@ -853,7 +899,7 @@ export const AuthWelcomeView: React.FC = () => {
                 {resetNeedsSupport && (
                   <a
                     href="mailto:sadikulislam45974@gmail.com?subject=Shromik%20Sathi%20Account%20Recovery"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-[11px] font-bold hover:bg-emerald-800"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#047857] text-white text-[11px] font-bold hover:bg-[#065f46]"
                   >
                     {lang === 'bn' ? 'সাপোর্টে ইমেইল করুন' : 'Contact Support'}
                   </a>
@@ -884,7 +930,7 @@ export const AuthWelcomeView: React.FC = () => {
                     ? 'ইমেইল, মোবাইল নম্বর বা ইউজারনেম'
                     : 'Email, phone number, or username'
                 }
-                className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#047857]/30 focus:border-[#047857]"
               />
               <div className="flex items-center justify-end gap-2">
                 <button
@@ -898,7 +944,7 @@ export const AuthWelcomeView: React.FC = () => {
                   type="submit"
                   data-testid="reset-submit-btn"
                   disabled={resetSubmitting}
-                  className="min-h-[40px] px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
+                  className="min-h-[40px] px-4 rounded-xl bg-[#047857] hover:bg-[#065f46] disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
                 >
                   {resetSubmitting
                     ? lang === 'bn'

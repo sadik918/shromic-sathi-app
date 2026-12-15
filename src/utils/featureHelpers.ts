@@ -239,9 +239,14 @@ export function computeYearlyLeaveSummary(params: {
 
 export interface BonusRiskEvaluation {
   status: 'safe' | 'at_risk' | 'lost';
+  riskType?: 'late' | 'absence' | 'both';
   bonusAmount: number;
   lateDays: number;
   maxLateAllowed: number;
+  absentDays?: number;
+  maxAbsentAllowed?: number;
+  isOneAbsenceAway?: boolean;
+  isOneLateAway?: boolean;
   reasonBn?: string;
   reasonEn?: string;
 }
@@ -261,10 +266,21 @@ export function evaluateBonusRiskWarning(params: {
   const bonusAmount =
     profile.hasAttendanceBonus === false
       ? 0
-      : Number(profile.attendanceBonusAmount ?? profile.attendanceBonus) || 0;
+      : Number(profile.attendanceBonusAmount) > 0
+      ? Number(profile.attendanceBonusAmount)
+      : Math.max(0, Number(profile.attendanceBonus) || 0);
 
   if (profile.hasAttendanceBonus === false || bonusAmount <= 0 || attendanceForMonth.length === 0) {
-    return { status: 'safe', bonusAmount: 0, lateDays: 0, maxLateAllowed: 0 };
+    return {
+      status: 'safe',
+      bonusAmount: 0,
+      lateDays: 0,
+      maxLateAllowed: 0,
+      absentDays: 0,
+      maxAbsentAllowed: 0,
+      isOneAbsenceAway: false,
+      isOneLateAway: false,
+    };
   }
 
   const evalResult = calculateAttendanceBonusEligibility({
@@ -274,6 +290,7 @@ export function evaluateBonusRiskWarning(params: {
 
   const attSum = summarizeAttendanceForMonth(attendanceForMonth);
   const maxLate = Number(profile.maxLateDaysForBonus) > 0 ? Number(profile.maxLateDaysForBonus) : 3;
+  const maxAbsentAllowed = Math.max(0, Number(profile.maxConsecutiveAbsences) || 0);
 
   if (!evalResult.isEligible) {
     return {
@@ -281,26 +298,85 @@ export function evaluateBonusRiskWarning(params: {
       bonusAmount,
       lateDays: attSum.lateDays,
       maxLateAllowed: maxLate,
+      absentDays: attSum.absentDays,
+      maxAbsentAllowed,
+      isOneAbsenceAway: false,
+      isOneLateAway: false,
       reasonBn: evalResult.reasonBn || 'অনুপস্থিতি বা নির্ধারিত সীমার বেশি দেরি',
       reasonEn: evalResult.reasonEn || 'Absence or late limit exceeded',
     };
   }
 
-  // If late penalty is enabled and 1 more late day will cancel the bonus
-  if (profile.latePenaltyEnabled && maxLate > 0 && attSum.lateDays === maxLate - 1) {
+  // 1 more late day will cancel the bonus
+  const isOneLateAway = Boolean(
+    profile.latePenaltyEnabled && maxLate > 0 && attSum.lateDays === maxLate - 1
+  );
+
+  // 1 more absence will cancel the bonus (absentDays === maxAbsentAllowed while still eligible)
+  // Note: when maxAbsentAllowed > 0, reaching the limit puts status directly into 'at_risk'.
+  // When maxAbsentAllowed === 0 (strict 0-absence policy), any eligible worker with active
+  // attendance (present/working days >= 1) is 1 absence away from losing the bonus.
+  const isOneAbsenceAway =
+    attSum.absentDays === maxAbsentAllowed &&
+    (maxAbsentAllowed > 0 || attSum.presentDays >= 1 || attSum.workingDays >= 1);
+
+  const triggersAbsenceStatusAtRisk =
+    maxAbsentAllowed > 0
+      ? attSum.absentDays === maxAbsentAllowed
+      : profile.maxConsecutiveAbsences === 0 && attSum.presentDays >= 1;
+
+  if (isOneLateAway && triggersAbsenceStatusAtRisk) {
     return {
       status: 'at_risk',
+      riskType: 'both',
       bonusAmount,
       lateDays: attSum.lateDays,
       maxLateAllowed: maxLate,
+      absentDays: attSum.absentDays,
+      maxAbsentAllowed,
+      isOneAbsenceAway: true,
+      isOneLateAway: true,
+    };
+  }
+
+  if (isOneLateAway) {
+    return {
+      status: 'at_risk',
+      riskType: isOneAbsenceAway ? 'both' : 'late',
+      bonusAmount,
+      lateDays: attSum.lateDays,
+      maxLateAllowed: maxLate,
+      absentDays: attSum.absentDays,
+      maxAbsentAllowed,
+      isOneAbsenceAway,
+      isOneLateAway: true,
+    };
+  }
+
+  if (triggersAbsenceStatusAtRisk) {
+    return {
+      status: 'at_risk',
+      riskType: 'absence',
+      bonusAmount,
+      lateDays: attSum.lateDays,
+      maxLateAllowed: maxLate,
+      absentDays: attSum.absentDays,
+      maxAbsentAllowed,
+      isOneAbsenceAway: true,
+      isOneLateAway: false,
     };
   }
 
   return {
     status: 'safe',
+    riskType: isOneAbsenceAway ? 'absence' : undefined,
     bonusAmount,
     lateDays: attSum.lateDays,
     maxLateAllowed: maxLate,
+    absentDays: attSum.absentDays,
+    maxAbsentAllowed,
+    isOneAbsenceAway,
+    isOneLateAway: false,
   };
 }
 

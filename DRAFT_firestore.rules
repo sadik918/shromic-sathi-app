@@ -43,7 +43,7 @@ service cloud.firestore {
       );
     }
     function hasParentProfile(userId) {
-      return isOwner(userId);
+      return get(/databases/$(database)/documents/users/$(userId)).data.userId == request.auth.uid;
     }
 
     // 3. Entity Validation Blueprints (Anti-Update-Gap)
@@ -394,9 +394,12 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'userId', 'workerName', 'category', 'message', 'status',
+          'id', 'userId', 'workerName', 'category', 'message', 'status',
+          'replies', 'adminStatus', 'assignedTo', 'internalNotes',
+          'ticketNumber', 'subject',
           'createdAt', 'updatedAt'
         ]) &&
+        (!('id' in data) || (data.id is string && data.id.size() <= 128)) &&
         data.userId is string && data.userId.size() <= 128 && data.userId.matches('^[a-zA-Z0-9_\\-]+$') &&
         data.workerName is string && data.workerName.size() <= 120 &&
         data.category is string && data.category.size() <= 40 &&
@@ -404,7 +407,13 @@ service cloud.firestore {
         data.message is string && data.message.size() >= 1 && data.message.size() <= 1000 &&
         data.status is string && data.status.size() <= 20 &&
         data.status in ['open', 'resolved'] &&
-        data.createdAt is timestamp &&
+        (!('replies' in data) || (data.replies is list && data.replies.size() <= 100 && (data.replies.size() == 0 || data.replies[0] is map))) &&
+        (!('adminStatus' in data) || (data.adminStatus is string && data.adminStatus.size() <= 30 && data.adminStatus in ['new', 'in_progress', 'waiting_for_user', 'resolved', 'closed'])) &&
+        (!('assignedTo' in data) || (data.assignedTo is string && data.assignedTo.size() <= 120)) &&
+        (!('internalNotes' in data) || (data.internalNotes is list && data.internalNotes.size() <= 100 && (data.internalNotes.size() == 0 || data.internalNotes[0] is map))) &&
+        (!('ticketNumber' in data) || (data.ticketNumber is string && data.ticketNumber.size() <= 40)) &&
+        (!('subject' in data) || (data.subject is string && data.subject.size() <= 200)) &&
+        (!('createdAt' in data) || data.createdAt is timestamp || (data.createdAt is string && data.createdAt.size() <= 40)) &&
         data.updatedAt is timestamp;
     }
 
@@ -530,6 +539,45 @@ service cloud.firestore {
         (!('offlineSyncState' in data) || (data.offlineSyncState is string && data.offlineSyncState in ['synced', 'pending', 'error'])) &&
         (!('appVersion' in data) || (data.appVersion is string && data.appVersion.size() <= 40)) &&
         (!('createdAt' in data) || data.createdAt is timestamp) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPlatformAnnouncement(data) {
+      return data.keys().hasAll(['titleBn', 'messageBn', 'category', 'status', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'titleBn', 'titleEn', 'messageBn', 'messageEn',
+          'category', 'status', 'audience', 'startDate', 'endDate',
+          'publishedBy', 'publishedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        (!('id' in data) || (data.id is string && data.id.size() <= 128)) &&
+        data.titleBn is string && data.titleBn.size() >= 1 && data.titleBn.size() <= 200 &&
+        (!('titleEn' in data) || (data.titleEn is string && data.titleEn.size() <= 200)) &&
+        data.messageBn is string && data.messageBn.size() >= 1 && data.messageBn.size() <= 1500 &&
+        (!('messageEn' in data) || (data.messageEn is string && data.messageEn.size() <= 1500)) &&
+        data.category is string && data.category in ['general', 'maintenance', 'new_feature', 'security', 'important_update'] &&
+        data.status is string && data.status in ['draft', 'published', 'archived'] &&
+        (!('audience' in data) || (data.audience is string && data.audience.size() <= 40)) &&
+        (!('startDate' in data) || (data.startDate is string && data.startDate.size() <= 25)) &&
+        (!('endDate' in data) || (data.endDate is string && data.endDate.size() <= 25)) &&
+        (!('publishedBy' in data) || (data.publishedBy is string && data.publishedBy.size() <= 150)) &&
+        (!('publishedAt' in data) || (data.publishedAt is string && data.publishedAt.size() <= 40)) &&
+        (!('createdAt' in data) || data.createdAt is timestamp || (data.createdAt is string && data.createdAt.size() <= 40)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOptionalSocialUrl(val) {
+      return val is string && val.size() <= 500 && (
+        val == '' || val.matches('^https?://.*$')
+      );
+    }
+
+    function isValidSocialLinks(data) {
+      return data.keys().hasAll(['facebook', 'youtube', 'tiktok', 'whatsapp', 'updatedAt']) &&
+        data.keys().hasOnly(['facebook', 'youtube', 'tiktok', 'whatsapp', 'updatedAt']) &&
+        isValidOptionalSocialUrl(data.facebook) &&
+        isValidOptionalSocialUrl(data.youtube) &&
+        isValidOptionalSocialUrl(data.tiktok) &&
+        isValidOptionalSocialUrl(data.whatsapp) &&
         data.updatedAt is timestamp;
     }
 
@@ -867,19 +915,27 @@ service cloud.firestore {
     match /feedback/{feedbackId} {
       allow get: if isValidId(feedbackId) && (isOwner(existing().userId) || isAdmin());
       allow list: if (isVerified() && existing().userId == request.auth.uid) || isAdmin();
-      allow create: if isValidId(feedbackId) && isOwner(incoming().userId) &&
-        isValidSupportFeedback(incoming()) &&
-        incoming().status == 'open' &&
-        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow create: if isValidId(feedbackId) && isValidSupportFeedback(incoming()) && (
+        (
+          isOwner(incoming().userId) &&
+          incoming().status == 'open' &&
+          incoming().createdAt == request.time && incoming().updatedAt == request.time
+        ) ||
+        (
+          isAdmin() &&
+          incoming().updatedAt == request.time
+        )
+      );
       allow update: if isValidSupportFeedback(incoming()) && isValidId(feedbackId) &&
         incoming().userId == existing().userId &&
-        incoming().createdAt == existing().createdAt &&
+        (!('createdAt' in existing()) || !(existing().createdAt is timestamp) || incoming().createdAt == existing().createdAt) &&
         incoming().updatedAt == request.time && (
           isAdmin() ||
           (
             isOwner(existing().userId) &&
             existing().status != 'resolved' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['message', 'category', 'updatedAt'])
+            incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['message', 'category', 'replies', 'updatedAt'])
           )
         );
       allow delete: if isValidId(feedbackId) && (isOwner(existing().userId) || isAdmin());
@@ -933,11 +989,7 @@ service cloud.firestore {
       allow get: if isValidId(announcementId) && (isSignedIn() || isAdmin());
       allow list: if (isSignedIn() && existing().status == 'published') || isAdmin();
       allow create, update: if isAdmin() && isValidId(announcementId) &&
-        incoming().keys().hasAll(['titleBn', 'messageBn', 'category', 'status', 'updatedAt']) &&
-        incoming().titleBn is string && incoming().titleBn.size() >= 1 && incoming().titleBn.size() <= 200 &&
-        incoming().messageBn is string && incoming().messageBn.size() >= 1 && incoming().messageBn.size() <= 1500 &&
-        incoming().category in ['general', 'maintenance', 'new_feature', 'security', 'important_update'] &&
-        incoming().status in ['draft', 'published', 'archived'] &&
+        isValidPlatformAnnouncement(incoming()) &&
         incoming().updatedAt == request.time;
       allow delete: if false;
     }
@@ -1008,6 +1060,20 @@ service cloud.firestore {
         )
       );
       allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // Publicly Readable, Admin-Writable Social Links for Login Footer
+    match /settings/socialLinks {
+      allow get: if true;
+      allow list: if false;
+      allow create: if isAdmin() && isValidSocialLinks(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidSocialLinks(incoming()) && isAdmin() &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'facebook', 'youtube', 'tiktok', 'whatsapp', 'updatedAt'
+        ]);
+      allow delete: if false;
     }
   }
 }

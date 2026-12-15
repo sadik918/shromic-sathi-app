@@ -52,14 +52,13 @@ function initPersistentFirestore() {
   purgeLegacyFirestoreWebStorageKeys();
   const isBrowser = typeof window !== 'undefined';
 
-  // Force HTTP long-polling in browsers to avoid stalled WebChannel streams behind
-  // sandboxed iframes, reverse proxies, and mobile ISP gateways (prevents 10s backend timeouts).
+  // Auto-detect long-polling so modern browsers use fast HTTP/2 fetch streams when available
+  // while still falling back automatically behind restrictive proxies or mobile gateways.
   const transportSettings: Partial<FirestoreSettings> = {
     ignoreUndefinedProperties: true,
     ...(isBrowser
       ? {
-          experimentalForceLongPolling: true,
-          experimentalLongPollingOptions: { timeoutSeconds: 20 },
+          experimentalAutoDetectLongPolling: true,
         }
       : {}),
   };
@@ -97,28 +96,28 @@ export const db = initPersistentFirestore();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 
-// Keep Firestore network state synchronized with browser online/offline transitions
-// so offline sessions serve immediately from IndexedDB cache without 10s timeout errors,
-// and returning online immediately wakes Firestore without waiting on exponential backoff.
+// Keep Firestore network state synchronized with actual browser online/offline transitions
+// without resetting healthy streams on routine tab visibility changes.
 if (typeof window !== 'undefined') {
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+  let isNetworkDisabled = false;
+
+  const goOffline = () => {
+    if (isNetworkDisabled) return;
+    isNetworkDisabled = true;
     void disableNetwork(db).catch(() => {});
-  }
-  window.addEventListener('offline', () => {
-    void disableNetwork(db).catch(() => {});
-  });
-  window.addEventListener('online', () => {
+  };
+
+  const goOnline = () => {
+    if (!isNetworkDisabled) return;
+    isNetworkDisabled = false;
     void enableNetwork(db).catch(() => {});
-  });
-  document.addEventListener('visibilitychange', () => {
-    if (
-      document.visibilityState === 'visible' &&
-      typeof navigator !== 'undefined' &&
-      navigator.onLine
-    ) {
-      void enableNetwork(db).catch(() => {});
-    }
-  });
+  };
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    goOffline();
+  }
+  window.addEventListener('offline', goOffline);
+  window.addEventListener('online', goOnline);
 }
 
 export enum OperationType {
@@ -178,10 +177,10 @@ async function testConnection() {
     return;
   }
   try {
-    await getDocFromServer(doc(db, 'subscriptionConfig', 'global'));
+    await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      // Offline mode active; Firestore local cache will serve reads and queue writes.
+      console.error('Please check your Firebase configuration.');
     }
   }
 }

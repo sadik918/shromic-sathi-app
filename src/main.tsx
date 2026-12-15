@@ -1,7 +1,25 @@
-import {createRoot} from 'react-dom/client';
+import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
-import App from './App.tsx';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import './index.css';
+
+function isResetPasswordPathname(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.location.pathname.replace(/\/+$/, '') === '/reset-password';
+}
+
+const initialIsResetRoute = isResetPasswordPathname();
+// Start loading the main App module immediately on normal routes (no waterfall),
+// while keeping /reset-password completely isolated from DataProvider & Firebase.
+const prefetchedAppPromise = initialIsResetRoute ? null : import('./App.tsx');
+
+const LazyApp = lazy(() => prefetchedAppPromise ?? import('./App.tsx'));
+const LazyResetPasswordView = lazy(() =>
+  import('./components/ResetPasswordView').then((m) => ({
+    default: m.ResetPasswordView,
+  }))
+);
 
 if (typeof window !== 'undefined') {
   if ('caches' in window) {
@@ -44,4 +62,65 @@ if (typeof window !== 'undefined') {
   }
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+const RootRouter: React.FC = () => {
+  const [isResetRoute, setIsResetRoute] = useState<boolean>(() => initialIsResetRoute);
+  const [openForgotPasswordOnAuth, setOpenForgotPasswordOnAuth] = useState(false);
+  const [signOutAfterReset, setSignOutAfterReset] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePopState = () => setIsResetRoute(isResetPasswordPathname());
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const leaveResetRoute = useCallback((openForgotPassword: boolean) => {
+    if (typeof window !== 'undefined') {
+      try {
+        window.history.replaceState(null, '', '/');
+      } catch {
+        // Ignore history errors in restricted preview sandboxes
+      }
+    }
+    setOpenForgotPasswordOnAuth(openForgotPassword);
+    setSignOutAfterReset(true);
+    setIsResetRoute(false);
+  }, []);
+
+  const handleGoToLogin = useCallback(() => leaveResetRoute(false), [leaveResetRoute]);
+  const handleGoToForgotPassword = useCallback(() => leaveResetRoute(true), [leaveResetRoute]);
+  const handleForgotPasswordHandled = useCallback(() => setOpenForgotPasswordOnAuth(false), []);
+  const handleSignOutAfterResetHandled = useCallback(() => setSignOutAfterReset(false), []);
+
+  const fallback = (
+    <div className="min-h-screen flex items-center justify-center bg-[#f8fafc] dark:bg-slate-950">
+      <div className="w-6 h-6 rounded-full border-2 border-[#047857] border-t-transparent animate-spin" />
+    </div>
+  );
+
+  if (isResetRoute) {
+    return (
+      <ErrorBoundary>
+        <Suspense fallback={fallback}>
+          <LazyResetPasswordView
+            onGoToLogin={handleGoToLogin}
+            onGoToForgotPassword={handleGoToForgotPassword}
+          />
+        </Suspense>
+      </ErrorBoundary>
+    );
+  }
+
+  return (
+    <Suspense fallback={fallback}>
+      <LazyApp
+        openForgotPasswordOnAuth={openForgotPasswordOnAuth}
+        onForgotPasswordHandled={handleForgotPasswordHandled}
+        signOutAfterReset={signOutAfterReset}
+        onSignOutAfterResetHandled={handleSignOutAfterResetHandled}
+      />
+    </Suspense>
+  );
+};
+
+createRoot(document.getElementById('root')!).render(<RootRouter />);

@@ -86,6 +86,189 @@ export function formatDateShortBn(dateStr: string, lang: Language = 'bn'): strin
   return `${Number(d)} ${EN_MONTHS[m] || m}`;
 }
 
+const WEEKDAY_FULL_BN = [
+  'রবিবার',
+  'সোমবার',
+  'মঙ্গলবার',
+  'বুধবার',
+  'বৃহস্পতিবার',
+  'শুক্রবার',
+  'শনিবার',
+];
+
+const WEEKDAY_FULL_EN = [
+  'Sunday',
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+];
+
+/**
+ * Returns the localized full weekday name for an ISO date (YYYY-MM-DD).
+ */
+export function getWeekdayName(dateStr: string, lang: Language = 'bn'): string {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return '';
+  const dt = new Date(`${dateStr}T00:00:00`);
+  if (Number.isNaN(dt.getTime())) return '';
+  const idx = dt.getDay();
+  return lang === 'bn' ? WEEKDAY_FULL_BN[idx] || '' : WEEKDAY_FULL_EN[idx] || '';
+}
+
+/**
+ * Formats an ISO date (YYYY-MM-DD) with its full weekday name next to it:
+ * e.g. '২২ নভেম্বর ২০২৬, রবিবার' (BN) or '22 November 2026, Sunday' (EN).
+ */
+export function formatDateWithWeekday(dateStr: string, lang: Language = 'bn'): string {
+  if (!dateStr) return '';
+  const clean = dateStr.trim().slice(0, 10);
+  const parts = clean.split('-');
+  if (parts.length !== 3) return dateStr;
+  const [y, m, d] = parts;
+  const weekday = getWeekdayName(clean, lang);
+  const datePart =
+    lang === 'bn'
+      ? `${toBengaliDigits(Number(d))} ${BN_MONTHS[m] || m} ${toBengaliDigits(y)}`
+      : `${Number(d)} ${EN_MONTHS[m] || m} ${y}`;
+  return weekday ? `${datePart}, ${weekday}` : datePart;
+}
+
+/**
+ * Parses Firestore Timestamps, ISO strings, Dates, or epoch ms into epoch milliseconds.
+ */
+export function parseTimestampMs(ts: unknown): number | null {
+  if (ts == null) return null;
+  if (typeof ts === 'number' && Number.isFinite(ts) && ts > 0) {
+    return ts;
+  }
+  if (ts instanceof Date) {
+    const ms = ts.getTime();
+    return Number.isFinite(ms) ? ms : null;
+  }
+  if (typeof ts === 'string') {
+    const trimmed = ts.trim();
+    if (!trimmed) return null;
+    // Plain YYYY-MM-DD without time component should not masquerade as midnight local time
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return null;
+    const parsed = Date.parse(trimmed);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  if (typeof ts === 'object') {
+    const obj = ts as {
+      toMillis?: () => number;
+      toDate?: () => Date;
+      seconds?: number;
+      nanoseconds?: number;
+      _seconds?: number;
+      _nanoseconds?: number;
+    };
+    if (typeof obj.toMillis === 'function') {
+      const ms = obj.toMillis();
+      return Number.isFinite(ms) ? ms : null;
+    }
+    if (typeof obj.toDate === 'function') {
+      const ms = obj.toDate().getTime();
+      return Number.isFinite(ms) ? ms : null;
+    }
+    const secs = typeof obj.seconds === 'number' ? obj.seconds : obj._seconds;
+    if (typeof secs === 'number' && Number.isFinite(secs)) {
+      const nanos = typeof obj.nanoseconds === 'number' ? obj.nanoseconds : obj._nanoseconds || 0;
+      return Math.round(secs * 1000 + nanos / 1e6);
+    }
+  }
+  return null;
+}
+
+/**
+ * Computes human-readable relative time strictly from a real createdAt/updatedAt timestamp.
+ * Items created within the last 60 seconds always return 'এইমাত্র' (BN) / 'Just now' (EN).
+ */
+export function formatRelativeTime(
+  ts: unknown,
+  lang: Language = 'bn',
+  nowMs: number = Date.now()
+): string | null {
+  const ms = parseTimestampMs(ts);
+  if (ms === null) return null;
+  const diffSec = Math.floor((nowMs - ms) / 1000);
+  // Treat recent items (< 60s) and minor client/server clock skew as "Just now"
+  if (diffSec < 60 && diffSec >= -120) {
+    return lang === 'bn' ? 'এইমাত্র' : 'Just now';
+  }
+  if (diffSec < -120) {
+    return null;
+  }
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) {
+    return lang === 'bn'
+      ? `${toBengaliDigits(diffMin)} মিনিট আগে`
+      : `${diffMin} min ago`;
+  }
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) {
+    return lang === 'bn'
+      ? `${toBengaliDigits(diffHours)} ঘণ্টা আগে`
+      : `${diffHours} ${diffHours === 1 ? 'hr' : 'hrs'} ago`;
+  }
+  const diffDays = Math.floor(diffHours / 24);
+  if (diffDays < 30) {
+    return lang === 'bn'
+      ? `${toBengaliDigits(diffDays)} দিন আগে`
+      : `${diffDays} ${diffDays === 1 ? 'day' : 'days'} ago`;
+  }
+  const dt = new Date(ms);
+  const iso = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(
+    dt.getDate()
+  ).padStart(2, '0')}`;
+  return formatDateWithWeekday(iso, lang);
+}
+
+/**
+ * Normalizes a candidate month string into canonical YYYY-MM (rejecting invalid months).
+ */
+export function normalizeMonthISO(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  const match = /^(\d{4})-(\d{1,2})(?:-\d{1,2})?$/.exec(trimmed);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  if (year < 2000 || year > 2100 || month < 1 || month > 12) return null;
+  return `${year}-${String(month).padStart(2, '0')}`;
+}
+
+/**
+ * Builds a deduplicated list of YYYY-MM strings sorted strictly newest first.
+ */
+export function buildUniqueSortedMonthOptions(params: {
+  anchorMonthISO: string;
+  selectedMonth?: string;
+  extraMonths?: Array<string | undefined | null>;
+  recentCount?: number;
+}): string[] {
+  const { anchorMonthISO, selectedMonth, extraMonths = [], recentCount = 12 } = params;
+  const normAnchor = normalizeMonthISO(anchorMonthISO) || '2026-11';
+  const [yStr, mStr] = normAnchor.split('-');
+  const baseYear = Number(yStr) || 2026;
+  const baseMonth = Number(mStr) || 11;
+
+  const set = new Set<string>();
+  const count = Math.max(1, recentCount);
+  for (let i = 0; i < count; i += 1) {
+    const d = new Date(baseYear, baseMonth - 1 - i, 1);
+    set.add(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+  }
+  const normSelected = normalizeMonthISO(selectedMonth);
+  if (normSelected) set.add(normSelected);
+  for (const raw of extraMonths) {
+    const norm = normalizeMonthISO(raw);
+    if (norm) set.add(norm);
+  }
+  return Array.from(set).sort((a, b) => b.localeCompare(a));
+}
+
 
 export const T = {
   bn: {

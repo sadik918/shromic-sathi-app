@@ -8,7 +8,7 @@ import {
   calculateOvertimeEstimate,
   resolveWorkerShiftForDate,
 } from '../utils/calculations';
-import { formatDateReadable } from '../utils/i18n';
+import { formatDateWithWeekday } from '../utils/i18n';
 
 interface MissingRecordsSectionProps {
   onSelectDate?: (dateStr: string) => void;
@@ -17,6 +17,7 @@ interface MissingRecordsSectionProps {
 
 const ATTENDANCE_DROPDOWN_OPTIONS: Array<{ value: AttendanceStatus; labelBn: string; labelEn: string }> = [
   { value: 'present', labelBn: 'উপস্থিত', labelEn: 'Present' },
+  { value: 'late', labelBn: 'দেরি', labelEn: 'Late' },
   { value: 'absent', labelBn: 'অনুপস্থিত', labelEn: 'Absent' },
   { value: 'approved_leave', labelBn: 'অনুমোদিত ছুটি', labelEn: 'Leave' },
   { value: 'weekly_holiday', labelBn: 'সাপ্তাহিক ছুটি', labelEn: 'Weekly Off' },
@@ -66,31 +67,51 @@ export const MissingRecordsSection: React.FC<MissingRecordsSectionProps> = ({
     return null;
   }
 
-  const getItemState = (dateStr: string) => {
-    return (
-      formState[dateStr] || {
-        status: 'present',
-        otHours: 2,
+  const getItemState = (dateStr: string, existingStatus?: AttendanceStatus) => {
+    if (formState[dateStr]) return formState[dateStr];
+    const isFriday = new Date(`${dateStr}T00:00:00`).getDay() === 5;
+    if (existingStatus) {
+      return {
+        status: existingStatus,
+        otHours: existingStatus === 'present' || existingStatus === 'late' ? 2 : 0,
+        hasBonus: existingStatus !== 'absent' && existingStatus !== 'late',
+      };
+    }
+    if (isFriday) {
+      return {
+        status: 'weekly_holiday' as AttendanceStatus,
+        otHours: 0,
         hasBonus: true,
-      }
-    );
+      };
+    }
+    return {
+      status: 'present' as AttendanceStatus,
+      otHours: 2,
+      hasBonus: true,
+    };
   };
 
   const updateItemState = (
     dateStr: string,
-    updates: Partial<{ status: AttendanceStatus; otHours: number; hasBonus: boolean }>
+    updates: Partial<{ status: AttendanceStatus; otHours: number; hasBonus: boolean }>,
+    existingStatus?: AttendanceStatus
   ) => {
     setFormState((prev) => ({
       ...prev,
       [dateStr]: {
-        ...getItemState(dateStr),
+        ...getItemState(dateStr, existingStatus),
         ...updates,
       },
     }));
   };
 
-  const handleSaveItem = async (dateStr: string, isAttMissing: boolean, isOtMissing: boolean) => {
-    const item = getItemState(dateStr);
+  const handleSaveItem = async (
+    dateStr: string,
+    _isAttMissing: boolean,
+    isOtMissing: boolean,
+    existingStatus?: AttendanceStatus
+  ) => {
+    const item = getItemState(dateStr, existingStatus);
 
     // Save attendance if missing or changed
     await saveAttendance({
@@ -104,8 +125,8 @@ export const MissingRecordsSection: React.FC<MissingRecordsSectionProps> = ({
       notes: lang === 'bn' ? 'মিসিং রেকর্ড হতে সংরক্ষিত' : 'Saved from missing records',
     });
 
-    // Save overtime if hours > 0 or if overtime was missing
-    if (item.otHours > 0 || isOtMissing) {
+    // Save overtime only for working statuses (present/late) when hours > 0
+    if ((item.status === 'present' || item.status === 'late') && (item.otHours > 0 || isOtMissing)) {
       const activeRate = getEffectiveHourlyOtRate(profile);
       const wageBase = profile.otWageBase === 'gross' ? profile.grossSalary : profile.basicSalary;
       const computed = calculateOvertimeEstimate(
@@ -136,8 +157,8 @@ export const MissingRecordsSection: React.FC<MissingRecordsSectionProps> = ({
 
     setSavedNotice(
       lang === 'bn'
-        ? `${formatDateReadable(dateStr, 'bn')} তারিখের তথ্য সফলভাবে জমা হয়েছে!`
-        : `Record saved for ${dateStr}`
+        ? `${formatDateWithWeekday(dateStr, 'bn')} তারিখের তথ্য সফলভাবে জমা হয়েছে!`
+        : `Record saved for ${formatDateWithWeekday(dateStr, 'en')}`
     );
     setTimeout(() => setSavedNotice(''), 3000);
   };
@@ -177,7 +198,8 @@ export const MissingRecordsSection: React.FC<MissingRecordsSectionProps> = ({
       {/* Missing Items List */}
       <div className="space-y-3">
         {displayEntries.map((entry) => {
-          const state = getItemState(entry.date);
+          const state = getItemState(entry.date, entry.existingAttendanceStatus);
+          const isFriEntry = new Date(`${entry.date}T00:00:00`).getDay() === 5;
 
           return (
             <div
@@ -185,12 +207,12 @@ export const MissingRecordsSection: React.FC<MissingRecordsSectionProps> = ({
               data-testid={`missing-item-${entry.date}`}
               className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-amber-200/80 dark:border-slate-800 space-y-3 shadow-2xs"
             >
-              {/* Date, Badges & Edit Link Row (Strictly 1 Line on Mobile) */}
+              {/* Date with Weekday, Badges & Edit Link Row */}
               <div className="flex items-center justify-between gap-1.5 min-w-0">
                 <div className="flex items-center gap-1.5 min-w-0 truncate">
                   <CalendarCheck className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
                   <span className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white truncate">
-                    {formatDateReadable(entry.date, lang)}
+                    {formatDateWithWeekday(entry.date, lang)}
                   </span>
                   <div className="flex items-center gap-1 shrink-0">
                     {entry.isAttendanceMissing && (
@@ -275,6 +297,16 @@ export const MissingRecordsSection: React.FC<MissingRecordsSectionProps> = ({
                         </button>
                       ))}
                     </div>
+                  ) : isFriEntry && state.status === 'weekly_holiday' ? (
+                    <button
+                      type="button"
+                      onClick={() => updateItemState(entry.date, { status: 'present', otHours: 2 })}
+                      className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline text-left cursor-pointer"
+                    >
+                      {lang === 'bn'
+                        ? 'শুক্রবার ডিউটি ছিল? উপস্থিত ও ওটি যোগ করুন'
+                        : 'Worked Friday? Mark Present & Add OT'}
+                    </button>
                   ) : (
                     <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                       {state.status === 'absent'
@@ -300,7 +332,12 @@ export const MissingRecordsSection: React.FC<MissingRecordsSectionProps> = ({
                   <button
                     type="button"
                     onClick={() =>
-                      handleSaveItem(entry.date, entry.isAttendanceMissing, entry.isOvertimeMissing)
+                      handleSaveItem(
+                        entry.date,
+                        entry.isAttendanceMissing,
+                        entry.isOvertimeMissing,
+                        entry.existingAttendanceStatus
+                      )
                     }
                     className="min-h-[36px] px-3.5 py-1 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center justify-center gap-1 w-full sm:w-auto transition-colors shadow-2xs cursor-pointer"
                   >

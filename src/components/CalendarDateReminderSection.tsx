@@ -38,7 +38,7 @@ import {
   parseCustomAlarmOffsetInput,
 } from '../utils/calendarReminders';
 import { formatNumber, toBengaliDigits } from '../utils/calculations';
-import { formatDateReadable, formatDateSlashDMY } from '../utils/i18n';
+import { formatDateReadable, formatDateSlashDMY, formatDateWithWeekday } from '../utils/i18n';
 
 interface CalendarDateReminderSectionProps {
   selectedDate: string; // YYYY-MM-DD
@@ -513,7 +513,9 @@ export const CalendarDateReminderSection: React.FC<CalendarDateReminderSectionPr
                                 data-testid={`${testIdPrefix}-birthday-date-${rem.id}`}
                                 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white block mt-0.5"
                               >
-                                {formatDateReadable(rem.dueDate, lang)}
+                                {testIdPrefix === 'home-cal'
+                                  ? formatDateWithWeekday(rem.dueDate, lang)
+                                  : formatDateReadable(rem.dueDate, lang)}
                               </span>
                             </div>
                           </div>
@@ -684,8 +686,16 @@ export const CalendarDateReminderSection: React.FC<CalendarDateReminderSectionPr
               <FileText className="w-3.5 h-3.5 text-slate-400 shrink-0" />
               <span>
                 {lang === 'bn'
-                  ? `${formatDateReadable(selectedDate, 'bn')} তারিখে কোনো টাস্ক, ইভেন্ট, জন্মদিন বা নোট নেই।`
-                  : `No tasks, events, birthdays, or notes for ${selectedDate}.`}
+                  ? `${
+                      testIdPrefix === 'home-cal'
+                        ? formatDateWithWeekday(selectedDate, 'bn')
+                        : formatDateReadable(selectedDate, 'bn')
+                    } তারিখে কোনো টাস্ক, ইভেন্ট, জন্মদিন বা নোট নেই।`
+                  : `No tasks, events, birthdays, or notes for ${
+                      testIdPrefix === 'home-cal'
+                        ? formatDateWithWeekday(selectedDate, 'en')
+                        : selectedDate
+                    }.`}
               </span>
             </span>
             {!isReadOnly && (

@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -14,9 +14,11 @@ import {
   Clock,
   Edit2,
   PiggyBank,
+  Plus,
   Share2,
   Star,
   TrendingUp,
+  Trophy,
   Trash2,
   Wallet,
   X,
@@ -25,11 +27,9 @@ import { useData } from '../context/DataContext';
 import type { AttendanceStatus, MoreSubView, NavTab } from '../types';
 import { HomeSmartSearchBar } from './HomeSmartSearchBar';
 import {
-  calculateAttendanceBonusEligibility,
   calculateOvertimeEstimate,
-  calculateSalaryTotals,
   calculateSmartSalaryComparison,
-  computeDailyEarnedSalary,
+  computeMonthlySalarySummary,
   evaluateBudgetAlert,
   evaluateMonthlyBonusLockForDate,
   formatBDT,
@@ -39,7 +39,6 @@ import {
   getPreviousMonth,
   getPublicHolidayForDate,
   getPublicHolidaysForMonth,
-  getSalaryStructure,
   isDailyQuickEntryCompleted,
   isFutureDate,
   isFutureMonth,
@@ -53,9 +52,9 @@ import {
   willDraftCrossLateBonusLimit,
 } from '../utils/calculations';
 import {
-  formatDateReadable,
-  formatDateSlashDMY,
+  formatDateWithWeekday,
   formatMonthLabel,
+  formatRelativeTime,
   formatShortMonthName,
   T,
 } from '../utils/i18n';
@@ -75,6 +74,7 @@ import { MissingRecordsSection } from './MissingRecordsSection';
 import { getAccurateBstNow } from '../utils/networkTime';
 import {
   buildRecentActivityPieAnalytics,
+  computeBestPerformanceMonth,
   getTimeOfDayGreeting,
   resolveWorkerDisplayName,
 } from '../utils/homeAnalytics';
@@ -171,6 +171,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [quickDraftBonus, setQuickDraftBonus] = useState<boolean>(true);
   const [quickOtResetNotice, setQuickOtResetNotice] = useState<string>('');
   const [showFamilyShareModal, setShowFamilyShareModal] = useState<boolean>(false);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const localActionTimestampsRef = useRef<Record<string, number>>({});
   const [dismissedAlerts, setDismissedAlerts] = useState<Record<string, boolean>>(() => {
     try {
       const raw = localStorage.getItem('shromik_sathi_dismissed_alerts_v1');
@@ -179,6 +181,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       return {};
     }
   });
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const dismissAlert = (key: string) => {
     setDismissedAlerts((prev) => {
@@ -228,75 +237,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     [salaryRecords, selectedMonth]
   );
 
-  const canonicalSalary = useMemo(
-    () => getSalaryStructure(profile, savedSalaryRecord),
-    [profile, savedSalaryRecord]
-  );
-
-  const computedSalary = useMemo(
+  // Shared canonical salary summary — identical source of truth to SalaryView
+  const salarySummary = useMemo(
     () =>
-      calculateSalaryTotals({
-        basicSalary: canonicalSalary.basicSalary,
-        houseRentAllowance: canonicalSalary.houseRentAllowance,
-        medicalAllowance: canonicalSalary.medicalAllowance,
-        transportAllowance: canonicalSalary.transportAllowance,
-        foodAllowance: canonicalSalary.foodAllowance,
-        attendanceBonus: savedSalaryRecord
-          ? savedSalaryRecord.attendanceBonus
-          : profile.hasAttendanceBonus !== false
-          ? profile.attendanceBonus
-          : 0,
-        overtimeEarnings: otSummary.monthlyEarnings,
-        festivalBonus: savedSalaryRecord ? savedSalaryRecord.festivalBonus : 0,
-        otherAllowances: savedSalaryRecord ? savedSalaryRecord.otherAllowances : 0,
-        advanceDeduction: savedSalaryRecord ? savedSalaryRecord.advanceDeduction : 0,
-        absenceDeduction: savedSalaryRecord ? savedSalaryRecord.absenceDeduction : 0,
-        otherDeductions: savedSalaryRecord ? savedSalaryRecord.otherDeductions : 0,
-        adjustments: savedSalaryRecord ? savedSalaryRecord.adjustments : 0,
-      }),
-    [canonicalSalary, savedSalaryRecord, profile.hasAttendanceBonus, profile.attendanceBonus, otSummary.monthlyEarnings]
-  );
-
-  const monthlyWageBase = canonicalSalary.grossSalary || computedSalary.baseGross || 12500;
-
-  const attBonusEval = useMemo(
-    () =>
-      calculateAttendanceBonusEligibility({
-        recordsForMonth: monthAttendance,
+      computeMonthlySalarySummary({
         profile,
+        salaryRecord: savedSalaryRecord,
+        monthAttendance,
+        otSummary,
       }),
-    [monthAttendance, profile]
+    [profile, savedSalaryRecord, monthAttendance, otSummary]
   );
 
-  const earnedSalaryBreakdown = useMemo(
-    () =>
-      computeDailyEarnedSalary({
-        monthlyWage: monthlyWageBase,
-        attendanceRecords: monthAttendance,
-        overtimeEarnings: otSummary.monthlyEarnings,
-        attendanceBonus: savedSalaryRecord
-          ? savedSalaryRecord.attendanceBonus
-          : profile.attendanceBonus,
-        isAttendanceBonusEligible: attBonusEval.isEligible,
-        otherAllowances: savedSalaryRecord
-          ? (savedSalaryRecord.festivalBonus || 0) + (savedSalaryRecord.otherAllowances || 0)
-          : 0,
-        deductions: savedSalaryRecord
-          ? savedSalaryRecord.advanceDeduction +
-            savedSalaryRecord.absenceDeduction +
-            savedSalaryRecord.otherDeductions
-          : 0,
-        adjustments: savedSalaryRecord ? savedSalaryRecord.adjustments : 0,
-      }),
-    [
-      monthlyWageBase,
-      monthAttendance,
-      otSummary.monthlyEarnings,
-      savedSalaryRecord,
-      profile.attendanceBonus,
-      attBonusEval.isEligible,
-    ]
-  );
+  const monthlyWageBase = salarySummary.wageBase;
+  const attBonusEval = salarySummary.attBonusEval;
+  const earnedSalaryBreakdown = salarySummary.earnedSalaryBreakdown;
+  const effectiveOvertimeHours = salarySummary.overtimeHours;
+  const effectiveOvertimeEarnings = salarySummary.overtimeEarnings;
 
   const expectedNetSalary = earnedSalaryBreakdown.totalEarnedSalary;
   const paymentSummary = useMemo(
@@ -388,36 +345,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       prevOtSummary.monthlyHours > 0 ||
       prevMonthPayments.length > 0
   );
-  const prevEarnedBreakdown = useMemo(
+  const prevSalarySummary = useMemo(
     () =>
       hasPreviousMonthData
-        ? computeDailyEarnedSalary({
-            monthlyWage: getSalaryStructure(profile, prevSalaryRecord).grossSalary || monthlyWageBase,
-            attendanceRecords: prevMonthAttendance,
-            overtimeEarnings: prevSalaryRecord
-              ? prevSalaryRecord.overtimeEarnings
-              : prevOtSummary.monthlyEarnings,
-            attendanceBonus: prevSalaryRecord
-              ? prevSalaryRecord.attendanceBonus
-              : profile.hasAttendanceBonus !== false
-              ? profile.attendanceBonus
-              : 0,
-            isAttendanceBonusEligible: true,
+        ? computeMonthlySalarySummary({
+            profile,
+            salaryRecord: prevSalaryRecord,
+            monthAttendance: prevMonthAttendance,
+            otSummary: prevOtSummary,
           })
         : null,
-    [
-      hasPreviousMonthData,
-      profile,
-      prevSalaryRecord,
-      monthlyWageBase,
-      prevMonthAttendance,
-      prevOtSummary.monthlyEarnings,
-    ]
+    [hasPreviousMonthData, profile, prevSalaryRecord, prevMonthAttendance, prevOtSummary]
   );
-  const previousMonthNetValue = prevSalaryRecord
-    ? prevSalaryRecord.estimatedNetPayable
-    : prevEarnedBreakdown
-    ? prevEarnedBreakdown.totalEarnedSalary
+  const previousMonthNetValue = prevSalarySummary
+    ? prevSalaryRecord
+      ? prevSalarySummary.earnedSalaryBreakdown.fullExpectedMonthlySalary
+      : prevSalarySummary.earnedSalaryBreakdown.totalEarnedSalary
     : 0;
   const effectiveAttendanceBonusAmount =
     profile.hasAttendanceBonus !== false ? Math.max(0, Number(profile.attendanceBonus || 0)) : 0;
@@ -427,14 +370,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       calculateSmartSalaryComparison({
         currentMonthNet: expectedNetSalary,
         previousMonthNet: previousMonthNetValue,
-        currentOtHours: otSummary.monthlyHours,
-        previousOtHours: prevSalaryRecord
-          ? prevSalaryRecord.overtimeHours
-          : prevOtSummary.monthlyHours,
-        currentOtEarnings: otSummary.monthlyEarnings,
-        previousOtEarnings: prevSalaryRecord
-          ? prevSalaryRecord.overtimeEarnings
-          : prevOtSummary.monthlyEarnings,
+        currentOtHours: effectiveOvertimeHours,
+        previousOtHours: prevSalarySummary ? prevSalarySummary.overtimeHours : 0,
+        currentOtEarnings: effectiveOvertimeEarnings,
+        previousOtEarnings: prevSalarySummary ? prevSalarySummary.overtimeEarnings : 0,
         absentDays: attendanceSummary.absentDays,
         lateDays: attendanceSummary.lateDays,
         attendanceBonusAmount: effectiveAttendanceBonusAmount,
@@ -442,16 +381,33 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     [
       expectedNetSalary,
       previousMonthNetValue,
-      prevSalaryRecord,
-      otSummary.monthlyHours,
-      otSummary.monthlyEarnings,
-      prevOtSummary.monthlyHours,
-      prevOtSummary.monthlyEarnings,
+      effectiveOvertimeHours,
+      effectiveOvertimeEarnings,
+      prevSalarySummary,
       attendanceSummary.absentDays,
       attendanceSummary.lateDays,
       effectiveAttendanceBonusAmount,
     ]
   );
+
+  const bestPerformanceMonth = useMemo(
+    () =>
+      computeBestPerformanceMonth({
+        profile,
+        attendance,
+        overtime,
+        salaryRecords,
+        payments,
+        expenses,
+        currentMonthISO,
+      }),
+    [profile, attendance, overtime, salaryRecords, payments, expenses, currentMonthISO]
+  );
+
+  const handleAddPreviousMonthData = useCallback(() => {
+    setSelectedMonth(prevMonth);
+    onNavigateTab('salary');
+  }, [prevMonth, setSelectedMonth, onNavigateTab]);
 
   const activeBudgetLimit = savings[0]?.monthlyBudget || 9000;
   const budgetAlert = useMemo(
@@ -673,18 +629,26 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       await deleteOvertime(existingOt.id);
     }
 
+    if (isWorkingStatus && clampedHours > 0) {
+      localActionTimestampsRef.current[`ot_${quickDate}`] = Date.now();
+      setNowMs(Date.now());
+    }
+
     setNoOtConfirmedDates((prev) => ({ ...prev, [quickDate]: clampedHours === 0 }));
     setIsEditingQuickCalc(false);
 
     const statusLabel = HOME_STATUS_LABELS[quickDraftStatus].bn;
+    const statusLabelEn = HOME_STATUS_LABELS[quickDraftStatus].en;
     setQuickFeedback(
       lang === 'bn'
-        ? `${formatDateReadable(quickDate, 'bn')} তারিখের হিসাব '${statusLabel}'${
+        ? `${formatDateWithWeekday(quickDate, 'bn')} তারিখের হিসাব '${statusLabel}'${
             isWorkingStatus && clampedHours > 0
               ? ` এবং ${formatNumber(clampedHours, 'bn', 1)} ঘণ্টা ওভারটাইম`
               : ''
           } সফলভাবে সংরক্ষণ করা হয়েছে!`
-        : `Attendance and overtime saved for ${quickDate}!`
+        : `${formatDateWithWeekday(quickDate, 'en')} saved as ${statusLabelEn}${
+            isWorkingStatus && clampedHours > 0 ? ` with ${clampedHours}h overtime` : ''
+          }!`
     );
   };
 
@@ -788,12 +752,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         const statusLabel = HOME_STATUS_LABELS[targetStatus]?.bn || targetStatus;
         setQuickFeedback(
           lang === 'bn'
-            ? `সেটআপ সম্পন্ন হয়েছে এবং ${formatDateReadable(targetDate, 'bn')} তারিখের হিসাব '${statusLabel}'${
+            ? `সেটআপ সম্পন্ন হয়েছে এবং ${formatDateWithWeekday(targetDate, 'bn')} তারিখের হিসাব '${statusLabel}'${
                 isWorkingStatus && clampedHours > 0
                   ? ` ও ${formatNumber(clampedHours, 'bn', 1)} ঘণ্টা ওভারটাইম`
                   : ''
               } সফলভাবে সংরক্ষণ করা হয়েছে!`
-            : `Setup completed and ${targetDate} entry saved!`
+            : `Setup completed and ${formatDateWithWeekday(targetDate, 'en')} entry saved!`
         );
       })();
     } catch {
@@ -818,9 +782,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const handleQuickAddReminder = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newReminderTitle.trim()) return;
+    const trimmedTitle = newReminderTitle.trim();
+    if (!trimmedTitle) return;
+    const createdNow = Date.now();
+    localActionTimestampsRef.current[`rem_${trimmedTitle}_${quickDate}`] = createdNow;
+    setNowMs(createdNow);
     await saveReminder({
-      title: newReminderTitle.trim(),
+      title: trimmedTitle,
       category: 'salary_date',
       dueDate: quickDate,
       isCompleted: false,
@@ -839,7 +807,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   // Sat=0, Sun=1, Mon=2, Tue=3, Wed=4, Thu=5, Fri=6
   const firstDayOffset = (firstDayJsDay + 1) % 7;
 
-  // Combine recent transactions (payments + expenses + overtime)
+  // Combine recent transactions (payments + expenses + overtime) with real timestamps
   const recentActivity = useMemo(
     () =>
       [
@@ -849,6 +817,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             id: `ot_${o.id}`,
             rawId: o.id,
             date: o.date,
+            timestamp:
+              o.updatedAt ?? o.createdAt ?? localActionTimestampsRef.current[`ot_${o.date}`],
             title:
               lang === 'bn'
                 ? `ওভারটাইম: ${formatNumber(o.approvedHours, 'bn', 1)} ঘণ্টা`
@@ -861,6 +831,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           id: `pay_${p.id}`,
           rawId: p.id,
           date: p.paymentDate,
+          timestamp: p.updatedAt ?? p.createdAt,
           title:
             lang === 'bn'
               ? `বেতন প্রাপ্তি (${
@@ -883,6 +854,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           id: `exp_${e.id}`,
           rawId: e.id,
           date: e.date,
+          timestamp: e.updatedAt ?? e.createdAt,
           title:
             lang === 'bn'
               ? `খরচ (${
@@ -1024,34 +996,69 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-2 sm:gap-3">
-            <div className="rounded-xl bg-emerald-50/70 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-800/70 px-2.5 py-2 sm:px-3 sm:py-2.5 min-w-0">
-              <p className="text-[10px] sm:text-xs font-medium text-emerald-800/80 dark:text-emerald-300/80 truncate">
-                {lang === 'bn' ? 'রানিং মাস' : 'Current Month'}
-              </p>
-              <p className="mt-0.5 text-xs sm:text-sm font-bold text-emerald-950 dark:text-emerald-200 truncate">
+          {/* Compact "This Month at a Glance" Summary Strip */}
+          <div
+            data-testid="home-month-at-a-glance"
+            className="space-y-2 pt-0.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] sm:text-xs font-extrabold tracking-tight text-slate-700 dark:text-slate-200">
+                {lang === 'bn' ? 'এই মাস এক নজরে' : 'This Month at a Glance'}
+              </span>
+              <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 truncate">
                 {formatMonthLabel(selectedMonth, lang)}
-              </p>
+              </span>
             </div>
 
-            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/80 px-2.5 py-2 sm:px-3 sm:py-2.5 min-w-0">
-              <p className="text-[10px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
-                {lang === 'bn' ? 'মোট ওভারটাইম' : 'Total Overtime'}
-              </p>
-              <p className="mt-0.5 text-xs sm:text-sm font-bold text-slate-900 dark:text-white tabular-nums truncate">
-                {formatNumber(otSummary.monthlyHours, lang, 1)}{' '}
-                {lang === 'bn' ? 'ঘণ্টা' : 'hrs'}
-              </p>
-            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-2.5">
+              <div className="rounded-xl bg-emerald-50/75 dark:bg-emerald-950/35 border border-emerald-200/70 dark:border-emerald-800/60 px-2.5 py-2 sm:px-3 sm:py-2.5 min-w-0">
+                <p className="text-[10px] sm:text-[11px] font-semibold text-emerald-800/85 dark:text-emerald-300/85 truncate">
+                  {lang === 'bn' ? 'অর্জিত বেতন' : 'Earned'}
+                </p>
+                <p
+                  data-testid="glance-earned-salary"
+                  className="mt-0.5 text-xs sm:text-sm font-extrabold text-emerald-950 dark:text-emerald-100 tabular-nums truncate"
+                >
+                  {formatBDT(earnedSalaryBreakdown.totalEarnedSalary, lang)}
+                </p>
+              </div>
 
-            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/80 px-2.5 py-2 sm:px-3 sm:py-2.5 min-w-0">
-              <p className="text-[10px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
-                {lang === 'bn' ? 'মোট উপস্থিত' : 'Total Present'}
-              </p>
-              <p className="mt-0.5 text-xs sm:text-sm font-bold text-slate-900 dark:text-white tabular-nums truncate">
-                {formatNumber(attendanceSummary.workingDays, lang)}{' '}
-                {lang === 'bn' ? 'দিন' : 'days'}
-              </p>
+              <div className="rounded-xl bg-teal-50/75 dark:bg-teal-950/35 border border-teal-200/70 dark:border-teal-800/60 px-2.5 py-2 sm:px-3 sm:py-2.5 min-w-0">
+                <p className="text-[10px] sm:text-[11px] font-semibold text-teal-800/85 dark:text-teal-300/85 truncate">
+                  {lang === 'bn' ? 'প্রাপ্ত বেতন' : 'Received'}
+                </p>
+                <p
+                  data-testid="glance-received-salary"
+                  className="mt-0.5 text-xs sm:text-sm font-extrabold text-teal-950 dark:text-teal-100 tabular-nums truncate"
+                >
+                  {formatBDT(paymentSummary.totalReceived, lang)}
+                </p>
+              </div>
+
+              <div className="rounded-xl bg-amber-50/75 dark:bg-amber-950/35 border border-amber-200/70 dark:border-amber-800/60 px-2.5 py-2 sm:px-3 sm:py-2.5 min-w-0">
+                <p className="text-[10px] sm:text-[11px] font-semibold text-amber-800/85 dark:text-amber-300/85 truncate">
+                  {lang === 'bn' ? 'বকেয়া' : 'Due'}
+                </p>
+                <p
+                  data-testid="glance-due-salary"
+                  className="mt-0.5 text-xs sm:text-sm font-extrabold text-amber-950 dark:text-amber-100 tabular-nums truncate"
+                >
+                  {formatBDT(earnedOutstandingBalance, lang)}
+                </p>
+              </div>
+
+              <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/80 px-2.5 py-2 sm:px-3 sm:py-2.5 min-w-0">
+                <p className="text-[10px] sm:text-[11px] font-semibold text-slate-600 dark:text-slate-300 truncate">
+                  {lang === 'bn' ? 'উপস্থিত দিন' : 'Present Days'}
+                </p>
+                <p
+                  data-testid="glance-present-days"
+                  className="mt-0.5 text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white tabular-nums truncate"
+                >
+                  {formatNumber(attendanceSummary.workingDays, lang)}{' '}
+                  {lang === 'bn' ? 'দিন' : 'days'}
+                </p>
+              </div>
             </div>
           </div>
         </div>
@@ -1214,8 +1221,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
                   <CalendarCheck2 className="w-4 h-4 sm:w-5 sm:h-5" />
                 </div>
-                <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white whitespace-nowrap">
-                  {lang === 'bn' ? 'আজকের হিসাব' : "Today's Status"} ({formatDateReadable(todayISO, lang)})
+                <h3
+                  data-testid="today-status-date-heading"
+                  className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white leading-snug"
+                >
+                  {lang === 'bn' ? 'আজকের হিসাব' : "Today's Status"} ·{' '}
+                  <span className="font-bold text-slate-700 dark:text-slate-300">
+                    {formatDateWithWeekday(todayISO, lang)}
+                  </span>
                 </h3>
               </div>
 
@@ -1363,8 +1376,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     ? `${formatMonthLabel(selectedMonth, 'bn')} একটি আসন্ন মাস — আসন্ন মাসে ওভারটাইম বা উপস্থিতি যোগ ও এডিট করা যাবে না।`
                     : `${formatMonthLabel(selectedMonth, 'en')} is an upcoming month — overtime and attendance cannot be added or edited.`
                   : lang === 'bn'
-                  ? `${formatDateSlashDMY(quickDate, 'bn')} ভবিষ্যতের তারিখ — শুধুমাত্র আজ (${formatDateSlashDMY(todayISO, 'bn')}) বা পূর্ববর্তী তারিখে হিসাব যোগ করা যাবে।`
-                  : `${formatDateSlashDMY(quickDate, 'en')} is a future date — you can only add records for today or past dates.`}
+                  ? `${formatDateWithWeekday(quickDate, 'bn')} ভবিষ্যতের তারিখ — শুধুমাত্র আজ (${formatDateWithWeekday(todayISO, 'bn')}) বা পূর্ববর্তী তারিখে হিসাব যোগ করা যাবে।`
+                  : `${formatDateWithWeekday(quickDate, 'en')} is a future date — you can only add records for today or past dates.`}
               </span>
               {!isUpcomingMonth && isQuickDateFuture && (
                 <button
@@ -1398,9 +1411,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
             {/* Quick Attendance Mark */}
             <div className="p-3 sm:p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-800 space-y-2.5">
-              <div className="flex items-center justify-between gap-1.5 flex-nowrap">
-                <span className="text-[11px] sm:text-xs font-extrabold text-slate-800 dark:text-slate-200 whitespace-nowrap">
-                  {lang === 'bn' ? '১. আজকের হাজিরা' : '1. Attendance'} ({formatDateSlashDMY(quickDate, lang)})
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <span
+                  data-testid="quick-actions-date-with-weekday"
+                  className="text-[11px] sm:text-xs font-extrabold text-slate-800 dark:text-slate-200 leading-snug"
+                >
+                  {lang === 'bn' ? '১. হাজিরা' : '1. Attendance'} · {formatDateWithWeekday(quickDate, lang)}
                 </span>
                 <span className="px-2 py-0.5 rounded-md bg-emerald-100/80 dark:bg-emerald-950/80 text-[11px] sm:text-xs font-bold text-emerald-800 dark:text-emerald-300 whitespace-nowrap shrink-0">
                   {lang === 'bn'
@@ -1485,21 +1501,41 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </div>
 
               {quickDraftStatus !== 'present' && quickDraftStatus !== 'late' ? (
-                <div className="p-3 rounded-xl bg-white/80 dark:bg-slate-900/80 border border-emerald-200/60 dark:border-emerald-800/50 text-xs space-y-1.5">
+                <div className="p-3 rounded-xl bg-white/85 dark:bg-slate-900/85 border border-emerald-200/60 dark:border-emerald-800/50 text-xs space-y-2">
                   <p className="font-bold text-slate-800 dark:text-slate-200">
                     {quickDraftStatus === 'absent'
                       ? lang === 'bn'
                         ? 'অনুপস্থিতির দিনে ওভারটাইম প্রযোজ্য নয়।'
                         : 'Overtime not applicable on absent days.'
+                      : quickDraftStatus === 'weekly_holiday'
+                      ? lang === 'bn'
+                        ? 'সাপ্তাহিক ছুটি নির্বাচিত আছে। ডিউটি করলে উপস্থিত দিয়ে ওভারটাইম যোগ করতে পারবেন।'
+                        : 'Weekly holiday selected. If you worked today, switch to Present to add overtime.'
                       : lang === 'bn'
                       ? 'ছুটির দিনে নিয়মিত কর্মঘণ্টার ওভারটাইম প্রযোজ্য নয়।'
                       : 'Regular overtime not applicable on leaves or holidays.'}
                   </p>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {lang === 'bn'
-                      ? 'ওভারটাইম লিখতে ১ নম্বরে ‘উপস্থিত’ অথবা ‘দেরি’ সিলেক্ট করুন।'
-                      : 'To set overtime, select "Present" or "Late" in step 1.'}
-                  </p>
+                  {quickDraftStatus === 'weekly_holiday' && !isQuickActionLocked ? (
+                    <button
+                      type="button"
+                      data-testid="friday-duty-switch-btn"
+                      onClick={() => handleSelectQuickStatus('present')}
+                      className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <Clock className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {lang === 'bn'
+                          ? 'শুক্রবার ডিউটি ছিল? উপস্থিত ও ওটি যোগ করুন'
+                          : 'Worked on Friday? Mark Present & Add OT'}
+                      </span>
+                    </button>
+                  ) : (
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {lang === 'bn'
+                        ? 'ওভারটাইম লিখতে ১ নম্বরে ‘উপস্থিত’ অথবা ‘দেরি’ সিলেক্ট করুন।'
+                        : 'To set overtime, select "Present" or "Late" in step 1.'}
+                    </p>
+                  )}
                 </div>
               ) : (
                 <div className="grid grid-cols-6 gap-1">
@@ -1587,45 +1623,64 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </section>
       )}
 
-      {/* Dismissible Smart Alerts: Hajira Bonus Risk Warning + Salary Day Reminder (Clean, No Subtitles) */}
-      {bonusRisk.status !== 'safe' &&
-        !dismissedAlerts[`bonus_risk_${selectedMonth}_${bonusRisk.status}`] && (
+      {/* Dismissible Smart Alerts: Hajira Bonus Risk Warning (Late OR 1 Absence Away) + Salary Day Reminder */}
+      {(() => {
+        const showBonusRiskAlert = bonusRisk.status !== 'safe' || Boolean(bonusRisk.isOneAbsenceAway);
+        const riskDismissKey = `bonus_risk_${selectedMonth}_${bonusRisk.status}_${bonusRisk.riskType || 'none'}`;
+        if (!showBonusRiskAlert || dismissedAlerts[riskDismissKey]) return null;
+
+        const isLost = bonusRisk.status === 'lost';
+        const isBoth = Boolean(bonusRisk.isOneAbsenceAway && bonusRisk.isOneLateAway);
+        const isAbsenceRisk = Boolean(bonusRisk.isOneAbsenceAway);
+        const bonusBdt = formatBDT(bonusRisk.bonusAmount, lang);
+
+        const alertMessage = isLost
+          ? lang === 'bn'
+            ? `এই মাসের হাজিরা বোনাস (${bonusBdt}) আর প্রযোজ্য নয়`
+            : `Attendance bonus (${bonusBdt}) is no longer eligible this month`
+          : isBoth
+          ? lang === 'bn'
+            ? `সতর্কতা: আর ১ দিন অনুপস্থিত বা ১ দিন দেরি হলে হাজিরা বোনাস (${bonusBdt}) বাদ পড়বে`
+            : `Warning: 1 more absence or 1 more late day will cancel your attendance bonus (${bonusBdt})`
+          : isAbsenceRisk
+          ? lang === 'bn'
+            ? `সতর্কতা: আর ১ দিন অনুপস্থিত হলে হাজিরা বোনাস (${bonusBdt}) বাদ পড়বে`
+            : `Warning: 1 more absence will cancel your attendance bonus (${bonusBdt})`
+          : lang === 'bn'
+          ? `সতর্কতা: আর ১ দিন দেরি হলে হাজিরা বোনাস (${bonusBdt}) বাদ পড়বে`
+          : `Warning: 1 more late day will cancel your attendance bonus (${bonusBdt})`;
+
+        return (
           <section
             data-testid="bonus-risk-alert-card"
-            className={`rounded-2xl p-3.5 sm:p-4 border flex items-start justify-between gap-3 ${
-              bonusRisk.status === 'at_risk'
-                ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-100'
+            data-risk-type={bonusRisk.riskType || (isLost ? 'lost' : 'none')}
+            className={`rounded-2xl p-3.5 sm:p-4 border flex items-start justify-between gap-3 shadow-2xs ${
+              !isLost
+                ? 'bg-amber-50/90 dark:bg-amber-950/40 border-amber-300/90 dark:border-amber-800 text-amber-950 dark:text-amber-100'
                 : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200'
             }`}
           >
             <div className="flex items-start gap-2.5 min-w-0">
               <AlertCircle
                 className={`w-4 h-4 shrink-0 mt-0.5 ${
-                  bonusRisk.status === 'at_risk'
+                  !isLost
                     ? 'text-amber-600 dark:text-amber-400'
                     : 'text-slate-500 dark:text-slate-400'
                 }`}
               />
-              <p className="text-xs sm:text-sm font-bold leading-snug">
-                {bonusRisk.status === 'at_risk'
-                  ? lang === 'bn'
-                    ? `আর ১ দিন দেরি হলে হাজিরা বোনাস (${formatBDT(bonusRisk.bonusAmount, 'bn')}) বাদ পড়বে`
-                    : `1 more late day will cancel your attendance bonus (${formatBDT(bonusRisk.bonusAmount, 'en')})`
-                  : lang === 'bn'
-                  ? `এই মাসের হাজিরা বোনাস (${formatBDT(bonusRisk.bonusAmount, 'bn')}) আর প্রযোজ্য নয়`
-                  : `Attendance bonus (${formatBDT(bonusRisk.bonusAmount, 'en')}) is no longer eligible this month`}
-              </p>
+              <p className="text-xs sm:text-sm font-bold leading-snug">{alertMessage}</p>
             </div>
             <button
               type="button"
-              onClick={() => dismissAlert(`bonus_risk_${selectedMonth}_${bonusRisk.status}`)}
+              onClick={() => dismissAlert(riskDismissKey)}
               aria-label={lang === 'bn' ? 'বন্ধ করুন' : 'Dismiss'}
-              className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 shrink-0 cursor-pointer"
+              className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 shrink-0 cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
           </section>
-        )}
+        );
+      })()}
 
       {salaryDayReminder.shouldShow && !dismissedAlerts[salaryDayReminder.dismissKey] && (
         <section
@@ -1698,7 +1753,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </section>
       )}
 
-      {/* 2. 6 Summary Cards Grid — Mobile-First 2-Column Compact Layout */}
+      {/* 2. Monthly Summary Cards — Logical Mobile Single-Column Order: Salary → Due → Overtime → Attendance → Expenses */}
       <section aria-label={lang === 'bn' ? 'মাসিক সারসংক্ষেপ' : 'Monthly Summary'} className="space-y-3">
         <div className="flex items-center justify-between gap-2 px-0.5">
           <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
@@ -1708,150 +1763,131 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             type="button"
             data-testid="home-family-share-btn"
             onClick={() => setShowFamilyShareModal(true)}
-            className="min-h-[34px] px-3 py-1 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            className="min-h-[36px] px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
           >
             <Share2 className="w-3.5 h-3.5" />
             <span>{lang === 'bn' ? 'শেয়ার করুন' : 'Share'}</span>
           </button>
         </div>
-        <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
-          {/* Card 1: Attendance-Based Earned Salary */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-5 flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between gap-1 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
-                <span className="truncate">
-                  {lang === 'bn' ? 'চলতি অর্জিত বেতন' : 'Earned Salary'}
-                </span>
-                <Banknote className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
-              </div>
-              <p
-                data-testid="dashboard-expected-salary"
-                className="mt-1.5 sm:mt-2 text-lg sm:text-3xl font-bold text-slate-900 dark:text-white tabular-nums"
-              >
-                {formatBDT(earnedSalaryBreakdown.totalEarnedSalary, lang)}
-              </p>
-              <p className="mt-1 text-[10px] sm:text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap overflow-hidden text-ellipsis">
-                {lang === 'bn'
-                  ? `উপস্থিতি: ${formatNumber(earnedSalaryBreakdown.attendedDaysCount, 'bn')} দিন · দৈনিক ${formatBDT(earnedSalaryBreakdown.dailyWageRate, 'bn')}`
-                  : `Attended: ${earnedSalaryBreakdown.attendedDaysCount}d · ${formatBDT(earnedSalaryBreakdown.dailyWageRate, 'en')}/d`}
-              </p>
-              <div className="mt-1.5 pt-1.5 border-t border-slate-100 dark:border-slate-800 text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-between gap-1 flex-nowrap">
-                <span className="whitespace-nowrap truncate">
-                  {lang === 'bn' ? 'পূর্ণ বেতন:' : 'Full:'}{' '}
-                  <strong className="font-bold text-slate-700 dark:text-slate-300 tabular-nums">
-                    {formatBDT(earnedSalaryBreakdown.fullExpectedMonthlySalary, lang)}
-                  </strong>
-                </span>
-                {(profile.attendanceBonus || 0) > 0 && (
+
+        <div
+          data-testid="home-monthly-summary-grid"
+          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4"
+        >
+          {/* 1. Salary (Earned + Received + Full Monthly) */}
+          <div
+            data-testid="home-summary-card-salary"
+            className="bg-white dark:bg-slate-900 border border-emerald-200/75 dark:border-emerald-800/60 rounded-2xl p-4 sm:p-5 flex flex-col justify-between shadow-2xs"
+          >
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                    <Banknote className="w-4 h-4" />
+                  </span>
+                  <span className="text-xs sm:text-sm font-bold text-slate-700 dark:text-slate-200 truncate">
+                    {lang === 'bn' ? 'বেতন (অর্জিত ও প্রাপ্ত)' : 'Salary (Earned & Paid)'}
+                  </span>
+                </div>
+                {(profile.attendanceBonus || 0) > 0 && profile.hasAttendanceBonus !== false && (
                   !attBonusEval.isEligible ? (
                     <span
                       data-testid="bonus-missed-badge"
                       title={lang === 'bn' ? attBonusEval.reasonBn : attBonusEval.reasonEn}
-                      className="px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-950/80 text-rose-700 dark:text-rose-300 text-[9px] sm:text-[10px] font-bold whitespace-nowrap shrink-0"
+                      className="px-2 py-0.5 rounded-md bg-rose-50 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 text-[10px] font-bold whitespace-nowrap shrink-0"
                     >
-                      {lang === 'bn' ? 'বোনাস মিস' : 'Missed'}
+                      {lang === 'bn' ? 'বোনাস মিস' : 'Bonus Missed'}
                     </span>
                   ) : (
                     <span
                       data-testid="bonus-active-badge"
-                      className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 text-[9px] sm:text-[10px] font-bold whitespace-nowrap shrink-0"
+                      className="px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold whitespace-nowrap shrink-0"
                     >
-                      {lang === 'bn' ? 'বোনাস বহাল' : 'Active'}
+                      {lang === 'bn' ? 'বোনাস বহাল' : 'Bonus Active'}
                     </span>
                   )
                 )}
               </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigateTab('salary')}
-              className="mt-3 sm:mt-4 min-h-[38px] sm:min-h-[40px] w-full px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-800/70 dark:hover:bg-slate-800 text-[11px] sm:text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-between gap-1 transition-colors"
-            >
-              <span className="truncate">{lang === 'bn' ? 'বেতনের বিস্তারিত দেখুন' : 'View Salary Details'}</span>
-              <ArrowRight className="w-3.5 h-3.5 shrink-0" />
-            </button>
-          </div>
 
-          {/* Card 2: Actual Salary Received */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-5 flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between gap-1 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
-                <span className="truncate">{dict.receivedSalary}</span>
-                <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
-              </div>
-              <p
-                data-testid="dashboard-received-salary"
-                className="mt-1.5 sm:mt-2 text-lg sm:text-3xl font-bold text-emerald-700 dark:text-emerald-400 tabular-nums"
-              >
-                {formatBDT(paymentSummary.totalReceived, lang)}
-              </p>
-              <p className="mt-1 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 tabular-nums line-clamp-1">
-                {lang === 'bn'
-                  ? `${formatNumber(monthPayments.length, 'bn')}টি পেমেন্ট এন্ট্রি`
-                  : `${monthPayments.length} payment(s)`}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigateTab('salary')}
-              className="mt-3 sm:mt-4 min-h-[38px] sm:min-h-[40px] w-full px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-800/70 dark:hover:bg-slate-800 text-[11px] sm:text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-between gap-1 transition-colors"
-            >
-              <span className="truncate">{lang === 'bn' ? 'প্রাপ্ত টাকা লিখুন' : 'Record Pay'}</span>
-              <ArrowRight className="w-3.5 h-3.5 shrink-0" />
-            </button>
-          </div>
+              <div className="flex items-baseline justify-between gap-3 flex-wrap">
+                <div>
+                  <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    {lang === 'bn' ? 'চলতি অর্জিত বেতন' : 'Earned Salary'}
+                  </p>
+                  <p
+                    data-testid="dashboard-expected-salary"
+                    className="mt-0.5 text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tabular-nums"
+                  >
+                    {formatBDT(earnedSalaryBreakdown.totalEarnedSalary, lang)}
+                  </p>
+                </div>
 
-          {/* Card 3: Overtime Hours & Est. Earnings */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-5 flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between gap-1 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
-                <span className="truncate">{dict.overtimeSummary}</span>
-                <Clock className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                <div className="text-right">
+                  <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    {dict.receivedSalary}
+                  </p>
+                  <p
+                    data-testid="dashboard-received-salary"
+                    className="mt-0.5 text-base sm:text-lg font-extrabold text-emerald-700 dark:text-emerald-400 tabular-nums"
+                  >
+                    {formatBDT(paymentSummary.totalReceived, lang)}
+                  </p>
+                </div>
               </div>
-              <div className="mt-1.5 sm:mt-2 flex flex-wrap items-baseline gap-1.5">
-                <p
-                  data-testid="dashboard-ot-hours"
-                  className="text-lg sm:text-3xl font-bold text-slate-900 dark:text-white tabular-nums"
-                >
-                  {formatNumber(otSummary.monthlyHours, lang, 1)}{' '}
-                  <span className="text-xs sm:text-base font-semibold">
-                    {lang === 'bn' ? 'ঘঃ' : 'h'}
-                  </span>
+
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                <p className="truncate">
+                  {lang === 'bn'
+                    ? `উপস্থিতি: ${formatNumber(earnedSalaryBreakdown.attendedDaysCount, 'bn')} দিন · দৈনিক ${formatBDT(salarySummary.dailyWageRate, 'bn')}`
+                    : `Attended: ${earnedSalaryBreakdown.attendedDaysCount}d · ${formatBDT(salarySummary.dailyWageRate, 'en')}/d`}
                 </p>
-                <span className="text-xs sm:text-sm font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
-                  ({formatBDT(otSummary.monthlyEarnings, lang)})
-                </span>
+                <div className="flex items-center justify-between gap-2">
+                  <span>
+                    {lang === 'bn' ? 'পূর্ণ বেতন:' : 'Full:'}{' '}
+                    <strong className="font-bold text-slate-700 dark:text-slate-200">
+                      {formatBDT(earnedSalaryBreakdown.fullExpectedMonthlySalary, lang)}
+                    </strong>
+                  </span>
+                  <span>
+                    {lang === 'bn'
+                      ? `${formatNumber(monthPayments.length, 'bn')}টি পেমেন্ট`
+                      : `${monthPayments.length} payment(s)`}
+                  </span>
+                </div>
               </div>
-              <p className="mt-1 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 tabular-nums line-clamp-1">
-                {lang === 'bn'
-                  ? `বার্ষিক: ${formatNumber(otSummary.yearlyHours, 'bn', 1)} ঘঃ (${formatBDT(otSummary.yearlyEarnings, 'bn')})`
-                  : `Yearly: ${otSummary.yearlyHours}h (${formatBDT(otSummary.yearlyEarnings, 'en')})`}
-              </p>
             </div>
+
             <button
               type="button"
-              onClick={() => onNavigateTab('overtime')}
-              className="mt-3 sm:mt-4 min-h-[38px] sm:min-h-[40px] w-full px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-800/70 dark:hover:bg-slate-800 text-[11px] sm:text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-between gap-1 transition-colors"
+              onClick={() => onNavigateTab('salary')}
+              className="mt-3.5 min-h-[44px] w-full px-3 py-2 rounded-xl bg-emerald-50/80 hover:bg-emerald-100/80 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/50 text-xs font-bold text-emerald-800 dark:text-emerald-300 flex items-center justify-between gap-1.5 transition-colors cursor-pointer"
             >
-              <span className="truncate">{lang === 'bn' ? 'ওভারটাইম খাতা' : 'OT Tracker'}</span>
-              <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{lang === 'bn' ? 'বেতনের বিস্তারিত ও প্রাপ্তি' : 'Salary & Payments'}</span>
+              <ArrowRight className="w-4 h-4 shrink-0" />
             </button>
           </div>
 
-          {/* Card 4: Outstanding Salary Balance */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-5 flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between gap-1 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
-                <span className="truncate">{dict.outstandingBalance}</span>
-                <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+          {/* 2. Due (Outstanding Salary Balance) */}
+          <div
+            data-testid="home-summary-card-due"
+            className="bg-white dark:bg-slate-900 border border-amber-200/75 dark:border-amber-800/50 rounded-2xl p-4 sm:p-5 flex flex-col justify-between shadow-2xs"
+          >
+            <div className="space-y-2">
+              <div className="flex items-center gap-2">
+                <span className="w-8 h-8 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400 flex items-center justify-center shrink-0">
+                  <AlertCircle className="w-4 h-4" />
+                </span>
+                <span className="text-xs sm:text-sm font-bold text-slate-700 dark:text-slate-200 truncate">
+                  {dict.outstandingBalance}
+                </span>
               </div>
               <p
                 data-testid="dashboard-outstanding-balance"
-                className="mt-1.5 sm:mt-2 text-lg sm:text-3xl font-bold text-slate-900 dark:text-white tabular-nums"
+                className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tabular-nums"
               >
                 {formatBDT(earnedOutstandingBalance, lang)}
               </p>
-              <p className="mt-1 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 line-clamp-1">
+              <p className="text-xs text-slate-500 dark:text-slate-400">
                 {earnedOutstandingBalance === 0
                   ? lang === 'bn'
                     ? 'চলতি অর্জিত বেতন সম্পূর্ণ পরিশোধিত'
@@ -1864,93 +1900,151 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <button
               type="button"
               onClick={() => onNavigateTab('salary')}
-              className="mt-3 sm:mt-4 min-h-[38px] sm:min-h-[40px] w-full px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-800/70 dark:hover:bg-slate-800 text-[11px] sm:text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-between gap-1 transition-colors"
+              className="mt-3.5 min-h-[44px] w-full px-3 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-800/75 dark:hover:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center justify-between gap-1.5 transition-colors cursor-pointer"
             >
-              <span className="truncate">{lang === 'bn' ? 'বকেয়া হিসাব' : 'Balance Details'}</span>
-              <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{lang === 'bn' ? 'বকেয়া ও প্রাপ্তি লিখুন' : 'Balance & Record Pay'}</span>
+              <ArrowRight className="w-4 h-4 shrink-0" />
             </button>
           </div>
 
-          {/* Card 5: Attendance & Working Days */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-5 flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between gap-1 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
-                <span className="truncate">{dict.attendanceSummary}</span>
-                <CalendarCheck2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+          {/* 3. Overtime Hours & Est. Earnings */}
+          <div
+            data-testid="home-summary-card-overtime"
+            className="bg-white dark:bg-slate-900 border border-sky-200/75 dark:border-sky-800/50 rounded-2xl p-4 sm:p-5 flex flex-col justify-between shadow-2xs"
+          >
+            <div className="space-y-2">
+              <div className="flex items-center gap-2">
+                <span className="w-8 h-8 rounded-xl bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-400 flex items-center justify-center shrink-0">
+                  <Clock className="w-4 h-4" />
+                </span>
+                <span className="text-xs sm:text-sm font-bold text-slate-700 dark:text-slate-200 truncate">
+                  {dict.overtimeSummary}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-baseline gap-2">
+                <p
+                  data-testid="dashboard-ot-hours"
+                  className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tabular-nums"
+                >
+                  {formatNumber(effectiveOvertimeHours, lang, 1)}{' '}
+                  <span className="text-sm sm:text-base font-bold text-slate-600 dark:text-slate-300">
+                    {lang === 'bn' ? 'ঘঃ' : 'h'}
+                  </span>
+                </p>
+                <span className="text-sm font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                  ({formatBDT(effectiveOvertimeEarnings, lang)})
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                {lang === 'bn'
+                  ? `বার্ষিক: ${formatNumber(otSummary.yearlyHours, 'bn', 1)} ঘঃ (${formatBDT(otSummary.yearlyEarnings, 'bn')})`
+                  : `Yearly: ${otSummary.yearlyHours}h (${formatBDT(otSummary.yearlyEarnings, 'en')})`}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('overtime')}
+              className="mt-3.5 min-h-[44px] w-full px-3 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-800/75 dark:hover:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center justify-between gap-1.5 transition-colors cursor-pointer"
+            >
+              <span className="truncate">{lang === 'bn' ? 'ওভারটাইম খাতা' : 'OT Tracker'}</span>
+              <ArrowRight className="w-4 h-4 shrink-0" />
+            </button>
+          </div>
+
+          {/* 4. Attendance & Working Days */}
+          <div
+            data-testid="home-summary-card-attendance"
+            className="bg-white dark:bg-slate-900 border border-indigo-200/70 dark:border-indigo-800/50 rounded-2xl p-4 sm:p-5 flex flex-col justify-between shadow-2xs"
+          >
+            <div className="space-y-2">
+              <div className="flex items-center gap-2">
+                <span className="w-8 h-8 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                  <CalendarCheck2 className="w-4 h-4" />
+                </span>
+                <span className="text-xs sm:text-sm font-bold text-slate-700 dark:text-slate-200 truncate">
+                  {dict.attendanceSummary}
+                </span>
               </div>
               <p
                 data-testid="dashboard-working-days"
-                className="mt-1.5 sm:mt-2 text-lg sm:text-3xl font-bold text-slate-900 dark:text-white tabular-nums"
+                className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tabular-nums"
               >
                 {formatNumber(attendanceSummary.workingDays, lang)}{' '}
-                <span className="text-xs sm:text-base font-semibold">
+                <span className="text-sm sm:text-base font-bold text-slate-600 dark:text-slate-300">
                   {lang === 'bn' ? 'দিন' : 'days'}
                 </span>
               </p>
-              <p className="mt-1 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 tabular-nums line-clamp-1">
+              <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums truncate">
                 {lang === 'bn'
-                  ? `ছুটি: ${formatNumber(attendanceSummary.approvedLeaveDays, 'bn')} · অনু: ${formatNumber(attendanceSummary.absentDays, 'bn')}`
-                  : `Leave: ${attendanceSummary.approvedLeaveDays}d · Absent: ${attendanceSummary.absentDays}d`}
+                  ? `ছুটি: ${formatNumber(attendanceSummary.approvedLeaveDays, 'bn')} · অনুপস্থিত: ${formatNumber(attendanceSummary.absentDays, 'bn')} · দেরি: ${formatNumber(attendanceSummary.lateDays, 'bn')}`
+                  : `Leave: ${attendanceSummary.approvedLeaveDays}d · Absent: ${attendanceSummary.absentDays}d · Late: ${attendanceSummary.lateDays}d`}
               </p>
             </div>
             <button
               type="button"
               onClick={() => onNavigateTab('attendance')}
-              className="mt-3 sm:mt-4 min-h-[38px] sm:min-h-[40px] w-full px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-800/70 dark:hover:bg-slate-800 text-[11px] sm:text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-between gap-1 transition-colors"
+              className="mt-3.5 min-h-[44px] w-full px-3 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-800/75 dark:hover:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center justify-between gap-1.5 transition-colors cursor-pointer"
             >
-              <span className="truncate">{lang === 'bn' ? 'হাজিরা ক্যালেন্ডার' : 'Calendar'}</span>
-              <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{lang === 'bn' ? 'হাজিরা ক্যালেন্ডার' : 'Attendance Calendar'}</span>
+              <ArrowRight className="w-4 h-4 shrink-0" />
             </button>
           </div>
 
-          {/* Card 6: Monthly Expenses & Savings */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-5 flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between gap-1 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
-                <span className="truncate">{dict.monthlySavings}</span>
-                <PiggyBank className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+          {/* 5. Monthly Expenses & Savings */}
+          <div
+            data-testid="home-summary-card-expenses"
+            className="bg-white dark:bg-slate-900 border border-rose-200/70 dark:border-rose-800/50 rounded-2xl p-4 sm:p-5 flex flex-col justify-between shadow-2xs sm:col-span-2 lg:col-span-2"
+          >
+            <div className="space-y-2">
+              <div className="flex items-center gap-2">
+                <span className="w-8 h-8 rounded-xl bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-400 flex items-center justify-center shrink-0">
+                  <PiggyBank className="w-4 h-4" />
+                </span>
+                <span className="text-xs sm:text-sm font-bold text-slate-700 dark:text-slate-200 truncate">
+                  {dict.monthlySavings}
+                </span>
               </div>
-              <div className="mt-1.5 sm:mt-2 flex flex-wrap items-baseline gap-1.5">
+              <div className="flex flex-wrap items-baseline gap-2">
                 <p
                   data-testid="dashboard-monthly-expenses"
-                  className="text-lg sm:text-3xl font-bold text-slate-900 dark:text-white tabular-nums"
+                  className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tabular-nums"
                 >
                   {formatBDT(financeSummary.totalExpenses, lang)}
                 </p>
-                <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {lang === 'bn' ? 'খরচ' : 'spent'}
+                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  {lang === 'bn' ? 'মাসিক খরচ' : 'spent this month'}
                 </span>
               </div>
-              <p className="mt-1 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 tabular-nums line-clamp-1">
+              <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums truncate">
                 {lang === 'bn'
-                  ? `সঞ্চয়: ${formatBDT(financeSummary.totalSaved, 'bn')} · ঋণ: ${formatBDT(loanSummary.totalRemaining, 'bn')}`
-                  : `Saved: ${formatBDT(financeSummary.totalSaved, 'en')} · Loan: ${formatBDT(loanSummary.totalRemaining, 'en')}`}
+                  ? `সঞ্চয়: ${formatBDT(financeSummary.totalSaved, 'bn')} · ঋণ বাকি: ${formatBDT(loanSummary.totalRemaining, 'bn')}`
+                  : `Saved: ${formatBDT(financeSummary.totalSaved, 'en')} · Loan Due: ${formatBDT(loanSummary.totalRemaining, 'en')}`}
               </p>
             </div>
             <button
               type="button"
               onClick={() => onNavigateTab('expenses')}
-              className="mt-3 sm:mt-4 min-h-[38px] sm:min-h-[40px] w-full px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-800/70 dark:hover:bg-slate-800 text-[11px] sm:text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-between gap-1 transition-colors"
+              className="mt-3.5 min-h-[44px] w-full px-3 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-800/75 dark:hover:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center justify-between gap-1.5 transition-colors cursor-pointer"
             >
               <span className="truncate">{lang === 'bn' ? 'খরচ ও ঋণ খাতা' : 'Expenses & Loans'}</span>
-              <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+              <ArrowRight className="w-4 h-4 shrink-0" />
             </button>
           </div>
         </div>
       </section>
 
-      {/* 2B. Earned Salary, Payable & Overtime Breakdown Pie Chart (Below 6 Summary Cards & Above Missing Records) */}
+      {/* 2B. Earned Salary, Payable & Overtime Breakdown Pie Chart */}
       <EarnedSalarySummaryPieCard
         selectedMonth={selectedMonth}
         lang={lang}
         totalEarnedSalary={earnedSalaryBreakdown.totalEarnedSalary}
         earnedBasePay={earnedSalaryBreakdown.earnedBaseSalary}
         attendedDaysCount={earnedSalaryBreakdown.attendedDaysCount}
-        dailyWageRate={earnedSalaryBreakdown.dailyWageRate}
+        dailyWageRate={salarySummary.dailyWageRate}
         receivedSalary={paymentSummary.totalReceived}
         outstandingBalance={earnedOutstandingBalance}
-        otHours={otSummary.monthlyHours}
-        otEarnings={otSummary.monthlyEarnings}
+        otHours={effectiveOvertimeHours}
+        otEarnings={effectiveOvertimeEarnings}
         bonusAndAllowances={
           earnedSalaryBreakdown.earnedAttendanceBonus +
           earnedSalaryBreakdown.otherAllowancesTotal
@@ -1986,43 +2080,79 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </button>
       </section>
 
-      {/* 5. Priority Feature 1: Smart Salary Comparison & Monthly Financial Insights */}
+      {/* 5. Smart Salary Comparison & Best Performance Month (Strictly Real Data — Zero Fabricated Numbers) */}
       <section
         data-testid="smart-salary-comparison"
-        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-5 space-y-3.5"
+        className="bg-white dark:bg-slate-900 border border-emerald-200/75 dark:border-emerald-800/50 rounded-2xl p-4 sm:p-5 space-y-4 shadow-2xs"
       >
-        <div className="flex items-center justify-between gap-1.5 pb-2.5 border-b border-slate-100 dark:border-slate-800 flex-nowrap">
-          <h2 className="text-xs sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-1.5 min-w-0">
-            <TrendingUp className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
-            <span className="truncate">
+        <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-800 flex-nowrap">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
+              <TrendingUp className="w-4 h-4" />
+            </span>
+            <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white truncate">
               {lang === 'bn'
                 ? 'স্মার্ট তুলনা ও আর্থিক বিশ্লেষণ'
                 : 'Smart Comparison & Insights'}
-            </span>
-          </h2>
+            </h2>
+          </div>
 
-          <button
-            type="button"
-            onClick={() => setSelectedMonth(prevMonth)}
-            className="min-h-[28px] sm:min-h-[34px] px-2 sm:px-3 py-1 rounded-lg sm:rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 border border-emerald-200/80 dark:border-emerald-800 text-[10px] sm:text-xs font-bold text-emerald-800 dark:text-emerald-300 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
-          >
-            {lang === 'bn'
-              ? `${formatShortMonthName(selectedMonth, 'bn')} বনাম ${formatShortMonthName(prevMonth, 'bn')} দেখুন`
-              : `${formatShortMonthName(selectedMonth, 'en')} vs ${formatShortMonthName(prevMonth, 'en')}`}
-          </button>
+          {hasPreviousMonthData && (
+            <button
+              type="button"
+              onClick={() => setSelectedMonth(prevMonth)}
+              className="min-h-[34px] px-2.5 sm:px-3 py-1 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 border border-emerald-200/80 dark:border-emerald-800 text-[11px] sm:text-xs font-bold text-emerald-800 dark:text-emerald-300 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            >
+              {lang === 'bn'
+                ? `${formatShortMonthName(selectedMonth, 'bn')} বনাম ${formatShortMonthName(prevMonth, 'bn')}`
+                : `${formatShortMonthName(selectedMonth, 'en')} vs ${formatShortMonthName(prevMonth, 'en')}`}
+            </button>
+          )}
         </div>
 
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          {/* Comparison 1: Net Salary Difference */}
-          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-800">
-            <p className="text-[11px] text-slate-500">
-              {lang === 'bn' ? 'গত মাসের তুলনায় বেতন পার্থক্য' : 'Net Salary vs Last Month'}
-            </p>
-            {hasPreviousMonthData ? (
-              <>
+        {!hasPreviousMonthData ? (
+          <div
+            data-testid="smart-comparison-empty-state"
+            className="rounded-2xl bg-gradient-to-br from-emerald-50/70 via-teal-50/40 to-slate-50 dark:from-emerald-950/30 dark:via-teal-950/20 dark:to-slate-800/50 border border-emerald-200/70 dark:border-emerald-800/60 p-5 sm:p-6 text-center space-y-3"
+          >
+            <div className="w-11 h-11 rounded-2xl bg-emerald-100/90 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center mx-auto">
+              <TrendingUp className="w-5 h-5" />
+            </div>
+            <div className="space-y-1 max-w-md mx-auto">
+              <p className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
+                {lang === 'bn'
+                  ? 'আগের মাসের সাথে স্মার্ট তুলনা দেখুন'
+                  : 'Compare with Your Previous Month'}
+              </p>
+              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                {lang === 'bn'
+                  ? `${formatMonthLabel(prevMonth, 'bn')}-এর বেতন বা হাজিরার তথ্য যোগ করলে গত মাসের তুলনা ও সেরা পারফরম্যান্স মাস এখানে দেখা যাবে।`
+                  : `Add your real salary or attendance data for ${formatMonthLabel(prevMonth, 'en')} to unlock month-over-month comparison and Best Performance Month.`}
+              </p>
+            </div>
+            <button
+              type="button"
+              data-testid="add-previous-month-data-btn"
+              onClick={handleAddPreviousMonthData}
+              className="min-h-[44px] px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 active:scale-[0.99] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 shadow-xs transition-all cursor-pointer"
+            >
+              <Plus className="w-4 h-4 shrink-0" />
+              <span>
+                {lang === 'bn' ? 'আগের মাসের ডেটা যোগ করুন' : 'Add Previous Month Data'}
+              </span>
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {/* Comparison 1: Net Salary Difference */}
+              <div className="p-3.5 rounded-xl bg-emerald-50/55 dark:bg-emerald-950/25 border border-emerald-200/70 dark:border-emerald-800/50">
+                <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                  {lang === 'bn' ? 'গত মাসের তুলনায় বেতন পার্থক্য' : 'Net Salary vs Last Month'}
+                </p>
                 <p
                   data-testid="smart-net-diff"
-                  className={`mt-1 text-base sm:text-lg font-bold tabular-nums ${
+                  className={`mt-1 text-base sm:text-lg font-extrabold tabular-nums ${
                     smartComparison.netDiff >= 0
                       ? 'text-emerald-700 dark:text-emerald-400'
                       : 'text-amber-700 dark:text-amber-400'
@@ -2033,116 +2163,150 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   {smartComparison.netDiffPercent >= 0 ? '+' : ''}
                   {formatNumber(smartComparison.netDiffPercent, lang, 1)}%)
                 </p>
-                <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
+                <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                   {lang === 'bn' ? 'গত মাস:' : 'Prev:'} {formatBDT(previousMonthNetValue, lang)}
                 </p>
-              </>
-            ) : (
-              <>
-                <p
-                  data-testid="smart-net-diff"
-                  className="mt-1 text-xs sm:text-sm font-bold text-slate-600 dark:text-slate-300"
-                >
-                  {lang === 'bn'
-                    ? 'তুলনা দেখতে কমপক্ষে ২ মাসের ডাটা লাগবে'
-                    : 'Need at least 2 months of data to compare'}
-                </p>
-                <p className="mt-0.5 text-[11px] text-slate-500">
-                  {lang === 'bn' ? 'গত মাসের কোনো রেকর্ড নেই' : 'No records found for previous month'}
-                </p>
-              </>
-            )}
-          </div>
+              </div>
 
-          {/* Comparison 2: Overtime Hours Comparison */}
-          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-800">
-            <p className="text-[11px] text-slate-500">
-              {lang === 'bn' ? 'ওভারটাইম ঘণ্টার তুলনা' : 'Overtime Hours Change'}
-            </p>
-            {hasPreviousMonthData ? (
-              <>
-                <p className="mt-1 text-base sm:text-lg font-bold text-slate-900 dark:text-white tabular-nums">
+              {/* Comparison 2: Overtime Hours Comparison */}
+              <div className="p-3.5 rounded-xl bg-sky-50/55 dark:bg-sky-950/25 border border-sky-200/70 dark:border-sky-800/50">
+                <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                  {lang === 'bn' ? 'ওভারটাইম ঘণ্টার তুলনা' : 'Overtime Hours Change'}
+                </p>
+                <p className="mt-1 text-base sm:text-lg font-extrabold text-slate-900 dark:text-white tabular-nums">
                   {smartComparison.otHoursDiff >= 0 ? '+' : ''}
                   {formatNumber(smartComparison.otHoursDiff, lang, 1)}{' '}
                   {lang === 'bn' ? 'ঘণ্টা' : 'hrs'}
                 </p>
-                <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
+                <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                   {lang === 'bn' ? 'আয়ের পার্থক্য:' : 'OT Pay Diff:'}{' '}
                   {smartComparison.otEarningsDiff >= 0 ? '+' : '-'}
                   {formatBDT(Math.abs(smartComparison.otEarningsDiff), lang)}
                 </p>
-              </>
-            ) : (
-              <>
-                <p className="mt-1 text-base sm:text-lg font-bold text-slate-900 dark:text-white tabular-nums">
-                  {formatNumber(otSummary.monthlyHours, lang, 1)}{' '}
-                  {lang === 'bn' ? 'ঘণ্টা' : 'hrs'}
-                </p>
-                <p className="mt-0.5 text-[11px] text-slate-500">
-                  {lang === 'bn' ? 'চলতি মাসের মোট ওভারটাইম' : 'Total OT this month'}
-                </p>
-              </>
-            )}
-          </div>
+              </div>
 
-          {/* Comparison 3: Attendance Bonus Eligibility */}
-          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-800">
-            <p className="text-[11px] text-slate-500">
-              {lang === 'bn' ? 'হাজিরা বোনাস যোগ্যতা' : 'Attendance Bonus Status'}
-            </p>
-            {effectiveAttendanceBonusAmount <= 0 ? (
-              <p className="mt-1 text-sm sm:text-base font-bold text-slate-500 dark:text-slate-400">
-                {lang === 'bn' ? 'চালু নেই' : 'Disabled'}
-              </p>
-            ) : (
-              <p
-                className={`mt-1 text-sm sm:text-base font-bold ${
-                  smartComparison.attendanceBonusSafe
-                    ? 'text-emerald-700 dark:text-emerald-400'
-                    : 'text-amber-700 dark:text-amber-400'
-                }`}
+              {/* Comparison 3: Attendance Bonus Eligibility */}
+              <div className="p-3.5 rounded-xl bg-teal-50/55 dark:bg-teal-950/25 border border-teal-200/70 dark:border-teal-800/50">
+                <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                  {lang === 'bn' ? 'হাজিরা বোনাস যোগ্যতা' : 'Attendance Bonus Status'}
+                </p>
+                {effectiveAttendanceBonusAmount <= 0 ? (
+                  <p className="mt-1 text-sm sm:text-base font-extrabold text-slate-500 dark:text-slate-400">
+                    {lang === 'bn' ? 'চালু নেই' : 'Disabled'}
+                  </p>
+                ) : (
+                  <p
+                    className={`mt-1 text-sm sm:text-base font-extrabold ${
+                      smartComparison.attendanceBonusSafe
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-amber-700 dark:text-amber-400'
+                    }`}
+                  >
+                    {smartComparison.attendanceBonusSafe
+                      ? lang === 'bn'
+                        ? `✓ প্রাপ্য (${formatBDT(effectiveAttendanceBonusAmount, 'bn')})`
+                        : `✓ Eligible (${formatBDT(effectiveAttendanceBonusAmount, 'en')})`
+                      : lang === 'bn'
+                      ? 'ঝুঁকিতে (অনুপস্থিতি/দেরি)'
+                      : 'At Risk (Absent/Late)'}
+                  </p>
+                )}
+                <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  {lang === 'bn'
+                    ? `অনুপস্থিত: ${formatNumber(attendanceSummary.absentDays, 'bn')} দিন · দেরি: ${formatNumber(attendanceSummary.lateDays, 'bn')} দিন`
+                    : `Absent: ${attendanceSummary.absentDays}d · Late: ${attendanceSummary.lateDays}d`}
+                </p>
+              </div>
+
+              {/* Comparison 4: Monthly Budget & Loan Snapshot */}
+              <div className="p-3.5 rounded-xl bg-indigo-50/50 dark:bg-indigo-950/25 border border-indigo-200/70 dark:border-indigo-800/50">
+                <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                  {lang === 'bn' ? 'মাসিক বাজেট ও কিস্তি স্থিতি' : 'Budget & Loan Status'}
+                </p>
+                <p
+                  className={`mt-1 text-sm sm:text-base font-extrabold tabular-nums ${
+                    budgetAlert.status === 'exceeded'
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : budgetAlert.status === 'warning'
+                      ? 'text-amber-700 dark:text-amber-400'
+                      : 'text-emerald-700 dark:text-emerald-400'
+                  }`}
+                >
+                  {lang === 'bn'
+                    ? `বাজেট ব্যবহার: ${formatNumber(budgetAlert.usagePercent, 'bn')}%`
+                    : `Budget Used: ${budgetAlert.usagePercent}%`}
+                </p>
+                <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                  {lang === 'bn'
+                    ? `মাসিক ঋণের কিস্তি: ${formatBDT(loanSummary.monthlyInstallmentTotal, 'bn')}`
+                    : `Loan Installment: ${formatBDT(loanSummary.monthlyInstallmentTotal, 'en')}`}
+                </p>
+              </div>
+            </div>
+
+            {/* Best Performance Month ("সেরা পারফরম্যান্স মাস") — ONLY when >= 2 full months of real data exist */}
+            {bestPerformanceMonth ? (
+              <div
+                data-testid="best-performance-month-card"
+                className="rounded-xl bg-gradient-to-r from-amber-50/85 via-emerald-50/60 to-teal-50/60 dark:from-amber-950/30 dark:via-emerald-950/25 dark:to-teal-950/25 border border-amber-200/80 dark:border-amber-800/60 p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
               >
-                {smartComparison.attendanceBonusSafe
-                  ? lang === 'bn'
-                    ? `✓ প্রাপ্য (${formatBDT(effectiveAttendanceBonusAmount, 'bn')})`
-                    : `✓ Eligible (${formatBDT(effectiveAttendanceBonusAmount, 'en')})`
-                  : lang === 'bn'
-                  ? 'ঝুঁকিতে (অনুপস্থিতি/দেরি)'
-                  : 'At Risk (Absent/Late)'}
-              </p>
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="w-10 h-10 rounded-xl bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                    <Trophy className="w-5 h-5" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-bold text-amber-800 dark:text-amber-300">
+                      {lang === 'bn' ? 'সেরা পারফরম্যান্স মাস' : 'Best Performance Month'}
+                    </p>
+                    <p className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white truncate">
+                      {formatMonthLabel(bestPerformanceMonth.monthISO, lang)} ·{' '}
+                      <span className="text-emerald-700 dark:text-emerald-400 tabular-nums">
+                        {formatBDT(bestPerformanceMonth.netSalary, lang)}
+                      </span>
+                    </p>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
+                      {lang === 'bn'
+                        ? `ওভারটাইম: ${formatNumber(bestPerformanceMonth.otHours, 'bn', 1)} ঘণ্টা · মোট ${formatNumber(bestPerformanceMonth.qualifiedMonthsCount, 'bn')}টি পূর্ণ মাসের মধ্যে সেরা`
+                        : `OT: ${bestPerformanceMonth.otHours}h · Top across ${bestPerformanceMonth.qualifiedMonthsCount} full months`}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedMonth(bestPerformanceMonth.monthISO)}
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 text-xs font-bold text-emerald-800 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 shrink-0 cursor-pointer transition-colors"
+                >
+                  {lang === 'bn' ? 'এই মাস দেখুন' : 'View Month'}
+                </button>
+              </div>
+            ) : (
+              <div
+                data-testid="best-performance-empty-state"
+                className="rounded-xl bg-slate-50/90 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/80 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <p className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                    {lang === 'bn' ? 'সেরা পারফরম্যান্স মাস' : 'Best Performance Month'}
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {lang === 'bn'
+                      ? 'সেরা মাস নির্ণয়ের জন্য কমপক্ষে ২টি পূর্ণ মাসের বাস্তব বেতন বা হাজিরার তথ্য প্রয়োজন।'
+                      : 'Needs at least 2 full months of real salary or attendance data.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-testid="add-previous-month-data-btn"
+                  onClick={handleAddPreviousMonthData}
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5 shrink-0" />
+                  <span>{lang === 'bn' ? 'আগের মাসের ডেটা যোগ করুন' : 'Add Previous Month Data'}</span>
+                </button>
+              </div>
             )}
-            <p className="mt-0.5 text-[11px] text-slate-500">
-              {lang === 'bn'
-                ? `অনুপস্থিত: ${formatNumber(attendanceSummary.absentDays, 'bn')} দিন · দেরি: ${formatNumber(attendanceSummary.lateDays, 'bn')} দিন`
-                : `Absent: ${attendanceSummary.absentDays}d · Late: ${attendanceSummary.lateDays}d`}
-            </p>
           </div>
-
-          {/* Comparison 4: Monthly Budget & Loan Snapshot */}
-          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-800">
-            <p className="text-[11px] text-slate-500">
-              {lang === 'bn' ? 'মাসিক বাজেট ও কিস্তি স্থিতি' : 'Budget & Loan Status'}
-            </p>
-            <p
-              className={`mt-1 text-sm sm:text-base font-bold tabular-nums ${
-                budgetAlert.status === 'exceeded'
-                  ? 'text-red-600 dark:text-red-400'
-                  : budgetAlert.status === 'warning'
-                  ? 'text-amber-700 dark:text-amber-400'
-                  : 'text-emerald-700 dark:text-emerald-400'
-              }`}
-            >
-              {lang === 'bn'
-                ? `বাজেট ব্যবহার: ${formatNumber(budgetAlert.usagePercent, 'bn')}%`
-                : `Budget Used: ${budgetAlert.usagePercent}%`}
-            </p>
-            <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
-              {lang === 'bn'
-                ? `মাসিক ঋণের কিস্তি: ${formatBDT(loanSummary.monthlyInstallmentTotal, 'bn')}`
-                : `Loan Installment: ${formatBDT(loanSummary.monthlyInstallmentTotal, 'en')}`}
-            </p>
-          </div>
-        </div>
+        )}
       </section>
 
       {/* 6. Contextual Zone 1: Monthly Salary & Financial Analytics + Factory Pie & Comparison Graph */}
@@ -2402,24 +2566,43 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     data-testid="home-selected-date-heading"
                     className="text-sm font-extrabold text-slate-900 dark:text-white mt-0.5"
                   >
-                    {formatDateReadable(quickDate, lang)}
+                    {formatDateWithWeekday(quickDate, lang)}
                   </h4>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {isQuickActionLocked && (
+                  {isQuickActionLocked ? (
                     <span
                       data-testid="home-selected-date-future-badge"
                       className="inline-flex items-center px-2.5 py-1 rounded-xl bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 text-xs font-bold"
                     >
                       {lang === 'bn' ? 'আসন্ন তারিখ (লক)' : 'Future Date (Locked)'}
                     </span>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid="home-selected-date-edit-btn"
+                      onClick={() => {
+                        setIsEditingQuickCalc(true);
+                        window.setTimeout(() => {
+                          document
+                            .getElementById('quick-daily-actions-section')
+                            ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        }, 60);
+                      }}
+                      className="min-h-[34px] px-3 py-1 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <Edit2 className="w-3 h-3 shrink-0" />
+                      <span>
+                        {lang === 'bn' ? 'হাজিরা / ওটি এডিট' : 'Mark / Edit'}
+                      </span>
+                    </button>
                   )}
                   <button
                     type="button"
                     data-testid="home-goto-attendance-btn"
                     onClick={() => onNavigateTab('attendance', undefined, quickDate)}
-                    className="min-h-[32px] px-3 py-1 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-slate-700 transition-colors inline-flex items-center gap-1 cursor-pointer"
+                    className="min-h-[34px] px-3 py-1 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-slate-700 transition-colors inline-flex items-center gap-1 cursor-pointer"
                   >
                     <span>
                       {lang === 'bn' ? 'হাজিরা পাতায় গিয়ে দেখুন' : 'Go to Attendance'}
@@ -2652,7 +2835,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                               : 'text-emerald-800 dark:text-emerald-300'
                           }`}
                         >
-                          {formatDateSlashDMY(h.date, lang)}
+                          {formatDateWithWeekday(h.date, lang)}
                         </p>
                         <span
                           data-testid={`home-holiday-badge-${h.date}`}
@@ -2800,7 +2983,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           {item.title}
                         </p>
                         <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                          {formatDateReadable(item.date, lang)}
+                          {formatDateWithWeekday(item.date, lang)}
+                          {(() => {
+                            const rel = formatRelativeTime(item.timestamp, lang, nowMs);
+                            return rel ? ` · ${rel}` : '';
+                          })()}
                           {item.subtitle ? ` · ${item.subtitle}` : ''}
                         </p>
                       </div>
@@ -2921,14 +3108,36 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                               {parsed.cleanNotes}
                             </p>
                           )}
-                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex flex-wrap items-center gap-1.5">
-                            <span>{formatDateReadable(rem.dueDate, lang)}</span>
-                            {parsed.alarmEnabled && (
-                              <span className="text-indigo-600 dark:text-indigo-400 font-semibold">
-                                · 🔔 {lang === 'bn' ? parsed.offsetLabelBn : parsed.offsetLabelEn}
-                              </span>
-                            )}
-                          </p>
+                          {(() => {
+                            const remRelTime = formatRelativeTime(
+                              rem.updatedAt ??
+                                rem.createdAt ??
+                                localActionTimestampsRef.current[`rem_${rem.title}_${rem.dueDate}`],
+                              lang,
+                              nowMs
+                            );
+                            return (
+                              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex flex-wrap items-center gap-1.5">
+                                <span>{formatDateWithWeekday(rem.dueDate, lang)}</span>
+                                {remRelTime && (
+                                  <span
+                                    data-testid="reminder-relative-time"
+                                    className="text-emerald-700 dark:text-emerald-400 font-semibold"
+                                  >
+                                    · {remRelTime}
+                                  </span>
+                                )}
+                                {parsed.hasTime && parsed.alarmEnabled && (
+                                  <span className="text-indigo-600 dark:text-indigo-400 font-semibold">
+                                    ·{' '}
+                                    {lang === 'bn'
+                                      ? `অ্যালার্ম: ${parsed.offsetLabelBn}`
+                                      : `Alarm: ${parsed.offsetLabelEn}`}
+                                  </span>
+                                )}
+                              </p>
+                            );
+                          })()}
                         </div>
                       </label>
                       <button

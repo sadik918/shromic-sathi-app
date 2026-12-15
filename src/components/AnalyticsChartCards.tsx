@@ -22,15 +22,16 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import type { Language } from '../types';
-import { formatBDT, formatNumber, toBengaliDigits } from '../utils/calculations';
+import { formatBDT, formatNumber, roundCurrency, toBengaliDigits } from '../utils/calculations';
 import { formatMonthLabel } from '../utils/i18n';
-import type {
-  AnalyticsPieSlice,
-  ExpenseRentTrendPoint,
-  FactoryComparisonAnalytics,
-  LoanPortfolioAnalytics,
-  OvertimePieAnalytics,
-  RecentActivityPieAnalytics,
+import {
+  computeExactPiePercentages,
+  type AnalyticsPieSlice,
+  type ExpenseRentTrendPoint,
+  type FactoryComparisonAnalytics,
+  type LoanPortfolioAnalytics,
+  type OvertimePieAnalytics,
+  type RecentActivityPieAnalytics,
 } from '../utils/homeAnalytics';
 import type { AnonymousComparisonViewData } from '../utils/featureHelpers';
 
@@ -383,9 +384,9 @@ export const EarnedSalarySummaryPieCard: React.FC<EarnedSalarySummaryPieCardProp
       key: 'earned_base',
       nameBn: `চলতি অর্জিত বেতন (${formatNumber(attendedDaysCount, 'bn')} দিন)`,
       nameEn: `Earned Base Pay (${attendedDaysCount}d)`,
-      subLabelBn: `দৈনিক ${formatBDT(dailyWageRate, 'bn')} (মোট বেতন ÷ ৩০ দিন)`,
-      subLabelEn: `${formatBDT(dailyWageRate, 'en')}/day (Gross ÷ 30 days)`,
-      value: Math.max(0, Math.round(earnedBasePay)),
+      subLabelBn: `দৈনিক ${formatBDT(dailyWageRate, 'bn', true)}`,
+      subLabelEn: `${formatBDT(dailyWageRate, 'en', true)}/day`,
+      value: Math.max(0, roundCurrency(earnedBasePay)),
       color: '#059669',
     },
     {
@@ -394,7 +395,7 @@ export const EarnedSalarySummaryPieCard: React.FC<EarnedSalarySummaryPieCardProp
       nameEn: `Overtime (${otHours} hrs)`,
       subLabelBn: `মোট ${formatNumber(otHours, 'bn', 1)} ঘণ্টা ওভারটাইম আয়`,
       subLabelEn: `Total ${otHours} hrs overtime pay`,
-      value: Math.max(0, Math.round(otEarnings)),
+      value: Math.max(0, roundCurrency(otEarnings)),
       color: '#D97706',
     },
     {
@@ -403,15 +404,16 @@ export const EarnedSalarySummaryPieCard: React.FC<EarnedSalarySummaryPieCardProp
       nameEn: 'Attendance Bonus & Allowances',
       subLabelBn: isAttendanceBonusEligible ? 'হাজিরা বোনাস বহাল' : 'ভাতা ও বোনাস',
       subLabelEn: isAttendanceBonusEligible ? 'Attendance bonus active' : 'Allowances',
-      value: Math.max(0, Math.round(bonusAndAllowances)),
+      value: Math.max(0, roundCurrency(bonusAndAllowances)),
       color: '#7C3AED',
     },
   ].filter((s) => s.value > 0);
 
-  const sliceSum = rawSlices.reduce((sum, s) => sum + s.value, 0);
-  const slices: AnalyticsPieSlice[] = rawSlices.map((s) => ({
+  const sliceSum = roundCurrency(rawSlices.reduce((sum, s) => sum + s.value, 0));
+  const exactPercents = computeExactPiePercentages(rawSlices.map((s) => s.value));
+  const slices: AnalyticsPieSlice[] = rawSlices.map((s, idx) => ({
     ...s,
-    percent: sliceSum > 0 ? Math.round((s.value / sliceSum) * 100) : 0,
+    percent: exactPercents[idx] ?? 0,
   }));
 
   return (
@@ -441,7 +443,7 @@ export const EarnedSalarySummaryPieCard: React.FC<EarnedSalarySummaryPieCardProp
         </div>
 
         <span className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-xs font-extrabold text-emerald-700 dark:text-emerald-300 tabular-nums whitespace-nowrap shrink-0">
-          {formatBDT(totalEarnedSalary, lang)}
+          {formatBDT(sliceSum > 0 ? sliceSum : totalEarnedSalary, lang)}
         </span>
       </div>
 
@@ -481,10 +483,10 @@ export const EarnedSalarySummaryPieCard: React.FC<EarnedSalarySummaryPieCardProp
               </ResponsiveContainer>
               <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none px-2 text-center">
                 <span className="text-xs sm:text-sm font-black text-slate-900 dark:text-white tabular-nums leading-tight">
-                  {formatBDT(totalEarnedSalary, lang)}
+                  {formatBDT(sliceSum, lang)}
                 </span>
                 <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 mt-0.5">
-                  {lang === 'bn' ? 'চলতি অর্জিত বেতন' : 'Earned Salary'}
+                  {lang === 'bn' ? 'মোট অর্জিত' : 'Total Earned'}
                 </span>
               </div>
             </div>
@@ -1811,78 +1813,128 @@ export const RecentActivityPieChartCard: React.FC<RecentActivityPieChartCardProp
 
       {activeSlices.length > 0 ? (
         <>
-          {/* Centered Donut Pie Chart — Click/Tap or Hover on any colored slice to view details */}
-          <div className="relative flex flex-col items-center [&_svg]:outline-none [&_svg]:focus:outline-none [&_.recharts-wrapper]:outline-none [&_.recharts-sector]:outline-none [&_path]:outline-none">
-            <div className="relative h-[200px] sm:h-[220px] w-full max-w-[260px] mx-auto min-w-0">
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart style={{ outline: 'none' }}>
-                  <Pie
-                    data={activeSlices}
-                    dataKey="value"
-                    nameKey={lang === 'bn' ? 'nameBn' : 'nameEn'}
-                    cx="50%"
-                    cy="50%"
-                    innerRadius={54}
-                    outerRadius={84}
-                    paddingAngle={2.5}
-                    cornerRadius={6}
-                    stroke="none"
-                    isAnimationActive={false}
-                    onMouseEnter={(_, index) => setHoveredSliceIndex(index)}
-                    onMouseLeave={() => setHoveredSliceIndex(null)}
-                    onClick={(_, index) =>
-                      setClickedSliceIndex((prev) => (prev === index ? null : index))
-                    }
-                  >
-                    {activeSlices.map((slice, idx) => (
-                      <Cell
-                        key={slice.key}
-                        fill={slice.color}
-                        stroke={effectiveSliceIndex === idx ? '#ffffff' : 'none'}
-                        strokeWidth={effectiveSliceIndex === idx ? 2.5 : 0}
-                        style={{ outline: 'none' }}
-                        className="cursor-pointer focus:outline-none"
-                      />
-                    ))}
-                  </Pie>
-                </PieChart>
-              </ResponsiveContainer>
-              <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none px-2 text-center">
-                <span className="text-xs sm:text-sm font-black text-slate-900 dark:text-white tabular-nums leading-tight">
-                  {formatBDT(activeCenterTotal, lang)}
-                </span>
-                <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5">
-                  {isExpensesOnly
-                    ? lang === 'bn'
-                      ? 'মোট খরচ'
-                      : 'Total Expense'
-                    : lang === 'bn'
-                    ? 'মোট লেনদেন'
-                    : 'Total Volume'}
-                </span>
-              </div>
-
-              {/* Floating Slice Details Tooltip when clicking/tapping or hovering a color on the Pie Chart */}
-              {selectedSlice && (
-                <div
-                  data-testid="recent-pie-selected-tooltip"
-                  style={TOOLTIP_STYLE}
-                  className="absolute bottom-1 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 rounded-xl shadow-lg border border-slate-700/90 pointer-events-none whitespace-nowrap"
-                >
-                  <div className="flex items-center gap-2 text-xs">
-                    <span
-                      className="w-2.5 h-2.5 rounded-xs shrink-0"
-                      style={{ backgroundColor: selectedSlice.color }}
-                    />
-                    <span className="font-extrabold text-white">
-                      {lang === 'bn' ? selectedSlice.nameBn : selectedSlice.nameEn}
-                    </span>
-                    <span className="font-bold text-emerald-300 tabular-nums">
-                      {formatBDT(selectedSlice.value, lang)} ({formatNumber(selectedSlice.percent, lang)}%)
-                    </span>
-                  </div>
+          {/* Donut Pie + Scannable Legend showing Amount + Percentage together */}
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-center">
+            <div className="sm:col-span-5 relative flex flex-col items-center [&_svg]:outline-none [&_svg]:focus:outline-none [&_.recharts-wrapper]:outline-none [&_.recharts-sector]:outline-none [&_path]:outline-none">
+              <div className="relative h-[184px] sm:h-[200px] w-full max-w-[230px] mx-auto min-w-0">
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart style={{ outline: 'none' }}>
+                    <Pie
+                      data={activeSlices}
+                      dataKey="value"
+                      nameKey={lang === 'bn' ? 'nameBn' : 'nameEn'}
+                      cx="50%"
+                      cy="50%"
+                      innerRadius={50}
+                      outerRadius={78}
+                      paddingAngle={2.5}
+                      cornerRadius={6}
+                      stroke="none"
+                      isAnimationActive={false}
+                      onMouseEnter={(_, index) => setHoveredSliceIndex(index)}
+                      onMouseLeave={() => setHoveredSliceIndex(null)}
+                      onClick={(_, index) =>
+                        setClickedSliceIndex((prev) => (prev === index ? null : index))
+                      }
+                    >
+                      {activeSlices.map((slice, idx) => (
+                        <Cell
+                          key={slice.key}
+                          fill={slice.color}
+                          stroke={effectiveSliceIndex === idx ? '#ffffff' : 'none'}
+                          strokeWidth={effectiveSliceIndex === idx ? 2.5 : 0}
+                          style={{ outline: 'none' }}
+                          className="cursor-pointer focus:outline-none"
+                        />
+                      ))}
+                    </Pie>
+                  </PieChart>
+                </ResponsiveContainer>
+                <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none px-2 text-center">
+                  <span className="text-xs sm:text-sm font-black text-slate-900 dark:text-white tabular-nums leading-tight">
+                    {formatBDT(activeCenterTotal, lang)}
+                  </span>
+                  <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5">
+                    {isExpensesOnly
+                      ? lang === 'bn'
+                        ? 'মোট খরচ'
+                        : 'Total Expense'
+                      : lang === 'bn'
+                      ? 'মোট লেনদেন'
+                      : 'Total Volume'}
+                  </span>
                 </div>
-              )}
+
+                {/* Floating Slice Details Tooltip when clicking/tapping or hovering a color on the Pie Chart */}
+                {selectedSlice && (
+                  <div
+                    data-testid="recent-pie-selected-tooltip"
+                    style={TOOLTIP_STYLE}
+                    className="absolute bottom-1 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 rounded-xl shadow-lg border border-slate-700/90 pointer-events-none whitespace-nowrap"
+                  >
+                    <div className="flex items-center gap-2 text-xs">
+                      <span
+                        className="w-2.5 h-2.5 rounded-xs shrink-0"
+                        style={{ backgroundColor: selectedSlice.color }}
+                      />
+                      <span className="font-extrabold text-white">
+                        {lang === 'bn' ? selectedSlice.nameBn : selectedSlice.nameEn}
+                      </span>
+                      <span className="font-bold text-emerald-300 tabular-nums">
+                        {formatBDT(selectedSlice.value, lang)} ({formatNumber(selectedSlice.percent, lang)}%)
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Scannable Legend with Amount + Percentage together */}
+            <div className="sm:col-span-7 space-y-2" data-testid="recent-pie-legend">
+              {activeSlices.map((slice, idx) => {
+                const isSelected = effectiveSliceIndex === idx;
+                return (
+                  <button
+                    key={slice.key}
+                    type="button"
+                    onClick={() => setClickedSliceIndex((prev) => (prev === idx ? null : idx))}
+                    className={`w-full text-left p-2 rounded-xl transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-emerald-50/80 dark:bg-emerald-950/40'
+                        : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="inline-flex items-center gap-2 min-w-0">
+                        <span
+                          className="w-2.5 h-2.5 rounded-sm shrink-0"
+                          style={{ backgroundColor: slice.color }}
+                        />
+                        <span className="font-bold text-slate-800 dark:text-slate-200 truncate">
+                          {lang === 'bn' ? slice.nameBn : slice.nameEn}
+                        </span>
+                      </span>
+                      <span className="inline-flex items-center gap-1.5 tabular-nums whitespace-nowrap shrink-0">
+                        <span className="font-extrabold text-slate-900 dark:text-white">
+                          {formatBDT(slice.value, lang)}
+                        </span>
+                        <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                          ({formatNumber(slice.percent, lang)}%)
+                        </span>
+                      </span>
+                    </div>
+                    <div className="mt-1.5 h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className="h-full rounded-full"
+                        style={{
+                          width: `${Math.max(4, Math.min(100, slice.percent))}%`,
+                          backgroundColor: slice.color,
+                        }}
+                      />
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           </div>
 

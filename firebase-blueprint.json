@@ -590,6 +590,19 @@
         "updatedAt": { "type": "string", "maxLength": 40 }
       },
       "required": ["userId", "planId", "status"]
+    },
+    "SocialLinksSettings": {
+      "title": "SocialLinksSettings",
+      "description": "Public social media links displayed in the login footer and editable only by administrators.",
+      "type": "object",
+      "properties": {
+        "facebook": { "type": "string", "maxLength": 500 },
+        "youtube": { "type": "string", "maxLength": 500 },
+        "tiktok": { "type": "string", "maxLength": 500 },
+        "whatsapp": { "type": "string", "maxLength": 500 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["facebook", "youtube", "tiktok", "whatsapp", "updatedAt"]
     }
   },
   "firestore": {
@@ -672,6 +685,10 @@
     "/userSubscriptions/{userId}": {
       "schema": "UserSubscription",
       "description": "Per-user subscription state and upgrade request workflow."
+    },
+    "/settings/socialLinks": {
+      "schema": "SocialLinksSettings",
+      "description": "Publicly readable, admin-writable social links for the login footer."
     }
   }
 }
