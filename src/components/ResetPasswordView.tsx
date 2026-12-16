@@ -177,11 +177,11 @@ export const ResetPasswordView: React.FC<ResetPasswordViewProps> = ({
     setPasswordError('');
     setConfirmError('');
 
-    if (newPassword.length < 8) {
+    if (newPassword.length < 6) {
       setPasswordError(
         isBn
-          ? 'কমপক্ষে ৮ অক্ষরের পাসওয়ার্ড দিন'
-          : 'Password must be at least 8 characters'
+          ? 'কমপক্ষে ৬ অক্ষরের পাসওয়ার্ড দিন'
+          : 'Password must be at least 6 characters'
       );
       hasError = true;
     }
@@ -407,8 +407,8 @@ export const ResetPasswordView: React.FC<ResetPasswordViewProps> = ({
                       className="mt-1 text-[11px] font-medium text-slate-500 dark:text-slate-400"
                     >
                       {isBn
-                        ? 'কমপক্ষে ৮ অক্ষরের পাসওয়ার্ড দিন'
-                        : 'Enter at least 8 characters'}
+                        ? 'কমপক্ষে ৬ অক্ষরের পাসওয়ার্ড দিন'
+                        : 'Enter at least 6 characters'}
                     </p>
                   )}
                 </div>

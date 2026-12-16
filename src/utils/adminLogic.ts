@@ -1,4 +1,5 @@
 import type { FeedbackCategory, SupportFeedback, WorkerProfile } from '../types';
+import { isProductionHostname, type FirebaseEnvironmentName } from './firebaseEnvironment';
 
 export type AdminRole = 'super_admin' | 'admin' | 'support_moderator';
 
@@ -1278,7 +1279,36 @@ export function buildDefaultAdminStore(todayISO = '2026-10-28'): AdminStoreState
   };
 }
 
-export function loadAdminStore(todayISO = '2026-10-28'): AdminStoreState {
+export function buildEmptyProductionAdminStore(todayISO = '2026-10-28'): AdminStoreState {
+  const base = buildDefaultAdminStore(todayISO);
+  return {
+    users: [],
+    roles: [
+      {
+        uid: 'admin_super_01',
+        email: PRIMARY_SUPER_ADMIN_EMAIL,
+        displayName: 'সাদিকুল ইসলাম (Super Admin)',
+        role: 'super_admin',
+        permissions: ROLE_DEFAULT_PERMISSIONS.super_admin,
+        assignedBy: 'System Bootstrap',
+        assignedAt: todayISO,
+        isPrimarySuperAdmin: true,
+        status: 'active',
+      },
+    ],
+    tickets: [],
+    announcements: [],
+    config: base.config,
+    errors: [],
+    auditLogs: [],
+    backups: [],
+  };
+}
+
+export function loadAdminStore(
+  todayISO = '2026-10-28',
+  envOverride?: FirebaseEnvironmentName
+): AdminStoreState {
   try {
     const raw = localStorage.getItem(ADMIN_STORAGE_KEY);
     if (raw) {
@@ -1290,7 +1320,11 @@ export function loadAdminStore(todayISO = '2026-10-28'): AdminStoreState {
   } catch {
     // ignore storage errors
   }
-  const initial = buildDefaultAdminStore(todayISO);
+  const useProdEmpty =
+    envOverride !== undefined ? envOverride === 'production' : isProductionHostname();
+  const initial = useProdEmpty
+    ? buildEmptyProductionAdminStore(todayISO)
+    : buildDefaultAdminStore(todayISO);
   saveAdminStore(initial);
   return initial;
 }

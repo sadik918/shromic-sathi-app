@@ -5,12 +5,25 @@ import {
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
+  sendEmailVerification,
   updateProfile as updateFirebaseAuthProfile,
   updatePassword,
   EmailAuthProvider,
+  GoogleAuthProvider,
+  linkWithCredential,
+  linkWithPopup,
+  unlink,
   reauthenticateWithCredential,
+  reauthenticateWithPopup,
+  reload,
+  multiFactor,
+  TotpMultiFactorGenerator,
+  getMultiFactorResolver,
   signOut,
   deleteUser,
+  type AuthCredential,
+  type MultiFactorResolver,
+  type TotpSecret,
   type User,
 } from 'firebase/auth';
 import {
@@ -28,7 +41,18 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { auth, db, googleProvider, OperationType, type FirestoreErrorInfo } from '../firebase';
+import {
+  auth,
+  db,
+  getFirebaseSetupError,
+  googleProvider,
+  isProductionEnvironment,
+  OperationType,
+  reportFirebaseSetupError,
+  subscribeFirebaseSetupError,
+  type FirestoreErrorInfo,
+} from '../firebase';
+import type { FirebaseEnvironmentSetupError } from '../utils/firebaseEnvironment';
 import type {
   AlarmItem,
   AnonymousGradeAreaBenchmark,
@@ -156,6 +180,53 @@ import {
   mergeSupportReplies,
   sortSupportFeedbackNewestFirst,
 } from '../utils/supportHelpers';
+import {
+  IDENTITY_PLATFORM_MFA_REQUIRED_NOTE_BN,
+  IDENTITY_PLATFORM_MFA_REQUIRED_NOTE_EN,
+  MIN_ACCOUNT_PASSWORD_LENGTH,
+  canUnlinkProvider,
+  classifyMfaAvailabilityError,
+  classifyTotpVerificationError,
+  isValidTotpCode,
+  resolveLoginMethodsState,
+  validateSetPasswordInput,
+  type EnrolledMfaFactorSummary,
+  type LoginMethodsState,
+} from '../utils/authSecurityLogic';
+
+export interface PendingGoogleLinkChallenge {
+  email: string;
+  credential: AuthCredential | null;
+}
+
+export interface PendingMfaSignInChallenge {
+  resolver: MultiFactorResolver;
+  emailHint: string;
+  factorDisplayName: string;
+  enrollmentUid: string;
+  pendingLinkCredential?: AuthCredential | null;
+}
+
+export interface MfaAvailabilityState {
+  checked: boolean;
+  checking: boolean;
+  available: boolean;
+  reason:
+    | 'ok'
+    | 'identity_platform_required'
+    | 'unverified_email'
+    | 'requires_recent_login'
+    | 'demo_mode'
+    | 'offline';
+  noteBn: string;
+  noteEn: string;
+}
+
+export interface StartedTotpEnrollment {
+  secret: TotpSecret;
+  secretKey: string;
+  qrCodeUrl: string;
+}
 
 interface DataContextValue {
   user: User | null;
@@ -164,6 +235,7 @@ interface DataContextValue {
   cloudDataLoaded: boolean;
   cloudSyncError: string;
   clearCloudSyncError: () => void;
+  firebaseSetupError: FirebaseEnvironmentSetupError | null;
   isDemoMode: boolean;
   isReadOnlyDemo: boolean;
   readOnlyBlockedNotice: string;
@@ -210,11 +282,27 @@ interface DataContextValue {
   feedbackList: SupportFeedback[];
   publishedAnnouncements: PlatformAnnouncement[];
   isAdminUser: boolean;
+  loginMethodsState: LoginMethodsState;
+  mfaAvailability: MfaAvailabilityState;
+  refreshMfaAvailability: () => Promise<void>;
+  pendingGoogleLink: PendingGoogleLinkChallenge | null;
+  completePendingGoogleLinkWithPassword: (password: string) => Promise<void>;
+  cancelPendingGoogleLink: () => void;
+  pendingMfaChallenge: PendingMfaSignInChallenge | null;
+  completeMfaSignIn: (code: string) => Promise<void>;
+  cancelMfaSignIn: () => void;
   loginWithGoogle: (mode?: 'signin' | 'signup') => Promise<void>;
   loginWithCredentials: (identifier: string, password: string) => Promise<void>;
   signUpWithCredentials: (fullName: string, identifier: string, password: string) => Promise<void>;
   sendPasswordReset: (identifier: string) => Promise<PasswordResetResult>;
+  setAccountPassword: (newPassword: string) => Promise<void>;
   changeUserPassword: (currentPassword: string, newPassword: string) => Promise<void>;
+  linkGoogleAccount: () => Promise<void>;
+  unlinkGoogleAccount: (reauthPassword?: string) => Promise<void>;
+  startTotpEnrollment: (reauthPassword?: string) => Promise<StartedTotpEnrollment>;
+  confirmTotpEnrollment: (secret: TotpSecret, verificationCode: string) => Promise<void>;
+  disableTotpEnrollment: (factorUid: string, reauthPassword?: string) => Promise<void>;
+  sendVerificationEmailToCurrentUser: () => Promise<void>;
   needsOnboarding: boolean;
   isManualSetupMode: boolean;
   isProfileSetupIncomplete: boolean;
@@ -371,9 +459,15 @@ function reportFirestoreFailure(
         })) || [],
     },
   };
+  const setupErr = reportFirebaseSetupError(err);
   const isOfflineTransient = isOfflineOrTransientFirestoreError(err);
   if (!isOfflineTransient) {
     console.error('Firestore Error:', JSON.stringify(errInfo));
+  }
+  if (onSyncError && setupErr) {
+    const langStored = typeof window !== 'undefined' ? localStorage.getItem('shromik_sathi_lang') : 'bn';
+    onSyncError(langStored === 'en' ? setupErr.messageEn : setupErr.messageBn);
+    return;
   }
   if (onSyncError && !isOfflineTransient) {
     const isPerm = isPermissionDeniedError(err);
@@ -696,6 +790,39 @@ const AUTH_EMAIL_CACHE_KEY = 'shromik_sathi_auth_email';
 const AUTH_NAME_CACHE_KEY = 'shromik_sathi_auth_name';
 const AUTH_PHOTO_CACHE_KEY = 'shromik_sathi_auth_photo';
 const AUTH_VERIFIED_CACHE_KEY = 'shromik_sathi_auth_verified';
+const AUTH_PROVIDERS_CACHE_KEY = 'shromik_sathi_auth_providers';
+const AUTH_MFA_CACHE_KEY = 'shromik_sathi_auth_mfa';
+
+function readEnrolledFactorsSafe(u: User | null | undefined): EnrolledMfaFactorSummary[] {
+  if (!u) return [];
+  try {
+    const rawMultiFactor = (u as unknown as {
+      multiFactor?: { enrolledFactors?: ReadonlyArray<{ uid?: string; factorId?: string; displayName?: string | null; enrollmentTime?: string }> };
+    }).multiFactor;
+    if (rawMultiFactor && Array.isArray(rawMultiFactor.enrolledFactors)) {
+      return rawMultiFactor.enrolledFactors
+        .filter((f) => Boolean(f?.uid && f?.factorId))
+        .map((f) => ({
+          uid: String(f.uid),
+          factorId: String(f.factorId),
+          displayName: f.displayName ?? null,
+          enrollmentTime: f.enrollmentTime,
+        }));
+    }
+    const mf = multiFactor(u);
+    if (mf && Array.isArray(mf.enrolledFactors)) {
+      return mf.enrolledFactors.map((f) => ({
+        uid: f.uid,
+        factorId: f.factorId,
+        displayName: f.displayName ?? null,
+        enrollmentTime: f.enrollmentTime,
+      }));
+    }
+  } catch {
+    // Ignore when auth stub is used (e.g. demo or mock)
+  }
+  return [];
+}
 
 function persistAuthSessionCache(u: User): void {
   if (typeof window === 'undefined') return;
@@ -705,6 +832,12 @@ function persistAuthSessionCache(u: User): void {
     localStorage.setItem(AUTH_NAME_CACHE_KEY, u.displayName || '');
     localStorage.setItem(AUTH_PHOTO_CACHE_KEY, u.photoURL || '');
     localStorage.setItem(AUTH_VERIFIED_CACHE_KEY, u.emailVerified ? '1' : '0');
+    const providerIds = Array.isArray(u.providerData)
+      ? u.providerData.map((p) => p?.providerId).filter((id): id is string => Boolean(id))
+      : [];
+    localStorage.setItem(AUTH_PROVIDERS_CACHE_KEY, JSON.stringify(providerIds));
+    const mfaFactors = readEnrolledFactorsSafe(u);
+    localStorage.setItem(AUTH_MFA_CACHE_KEY, JSON.stringify(mfaFactors));
   } catch {
     // ignore storage errors
   }
@@ -718,6 +851,8 @@ function clearAuthSessionCache(): void {
     localStorage.removeItem(AUTH_NAME_CACHE_KEY);
     localStorage.removeItem(AUTH_PHOTO_CACHE_KEY);
     localStorage.removeItem(AUTH_VERIFIED_CACHE_KEY);
+    localStorage.removeItem(AUTH_PROVIDERS_CACHE_KEY);
+    localStorage.removeItem(AUTH_MFA_CACHE_KEY);
   } catch {
     // ignore storage errors
   }
@@ -733,6 +868,40 @@ function loadCachedAuthUser(): User | null {
     const displayName = localStorage.getItem(AUTH_NAME_CACHE_KEY) || null;
     const photoURL = localStorage.getItem(AUTH_PHOTO_CACHE_KEY) || null;
     const emailVerified = localStorage.getItem(AUTH_VERIFIED_CACHE_KEY) === '1';
+
+    let cachedProviderIds: string[] = [];
+    try {
+      const rawProviders = localStorage.getItem(AUTH_PROVIDERS_CACHE_KEY);
+      const parsed = rawProviders ? JSON.parse(rawProviders) : null;
+      if (Array.isArray(parsed)) {
+        cachedProviderIds = parsed.filter((id): id is string => typeof id === 'string' && id.length > 0);
+      }
+    } catch {
+      cachedProviderIds = [];
+    }
+
+    let cachedMfaFactors: EnrolledMfaFactorSummary[] = [];
+    try {
+      const rawMfa = localStorage.getItem(AUTH_MFA_CACHE_KEY);
+      const parsedMfa = rawMfa ? JSON.parse(rawMfa) : null;
+      if (Array.isArray(parsedMfa)) {
+        cachedMfaFactors = parsedMfa.filter(
+          (f): f is EnrolledMfaFactorSummary => Boolean(f && typeof f.uid === 'string' && typeof f.factorId === 'string')
+        );
+      }
+    } catch {
+      cachedMfaFactors = [];
+    }
+
+    const providerData = cachedProviderIds.map((pid) => ({
+      providerId: pid,
+      uid: email || uid,
+      displayName,
+      email,
+      phoneNumber: null,
+      photoURL,
+    }));
+
     return {
       uid,
       email,
@@ -741,18 +910,10 @@ function loadCachedAuthUser(): User | null {
       emailVerified,
       isAnonymous: false,
       metadata: {},
-      providerData: email
-        ? [
-            {
-              providerId: 'google.com',
-              uid: email,
-              displayName,
-              email,
-              phoneNumber: null,
-              photoURL,
-            },
-          ]
-        : [],
+      providerData,
+      multiFactor: {
+        enrolledFactors: cachedMfaFactors,
+      },
       refreshToken: '',
       tenantId: null,
       delete: async () => {},
@@ -773,9 +934,21 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const initialCachedMirror = initialCachedUser ? loadUserMirror(initialCachedUser.uid) : null;
 
   const [user, setUser] = useState<User | null>(() => initialCachedUser);
+  const [authStateVersion, setAuthStateVersion] = useState(0);
   const [liveAuthUid, setLiveAuthUid] = useState<string | null>(
     () => auth.currentUser?.uid || null
   );
+  const [pendingGoogleLink, setPendingGoogleLink] = useState<PendingGoogleLinkChallenge | null>(null);
+  const [pendingMfaChallenge, setPendingMfaChallenge] = useState<PendingMfaSignInChallenge | null>(null);
+  const mfaProbeCacheRef = useRef<Record<string, MfaAvailabilityState>>({});
+  const [mfaAvailability, setMfaAvailability] = useState<MfaAvailabilityState>({
+    checked: false,
+    checking: false,
+    available: false,
+    reason: 'identity_platform_required',
+    noteBn: IDENTITY_PLATFORM_MFA_REQUIRED_NOTE_BN,
+    noteEn: IDENTITY_PLATFORM_MFA_REQUIRED_NOTE_EN,
+  });
   const autoAlignedMonthUidRef = useRef<string | null>(null);
   const [authReady, setAuthReady] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
@@ -792,6 +965,16 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
   const [cloudSyncError, setCloudSyncError] = useState<string>('');
   const clearCloudSyncError = useCallback(() => setCloudSyncError(''), []);
+  const [firebaseSetupError, setFirebaseSetupError] = useState<FirebaseEnvironmentSetupError | null>(
+    () => getFirebaseSetupError()
+  );
+
+  useEffect(() => {
+    setFirebaseSetupError(getFirebaseSetupError());
+    return subscribeFirebaseSetupError((err) => {
+      setFirebaseSetupError(err);
+    });
+  }, []);
 
   // Require real Firebase Authentication unless explicit ?onboarding=1 preview is requested
   const [isDemoMode, setIsDemoMode] = useState<boolean>(() => {
@@ -1783,85 +1966,98 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const fallbackTimer = window.setTimeout(() => {
       setAuthReady(true);
     }, 300);
-    const unsub = onAuthStateChanged(auth, (u) => {
+    if (!(auth as unknown as { app?: unknown })?.app) {
       window.clearTimeout(fallbackTimer);
-      setLiveAuthUid(u?.uid || null);
-
-      // If Firebase emits null (e.g., offline reload, slow IndexedDB init, or mobile WebView storage),
-      // preserve the cached user session until the user explicitly clicks Logout.
-      if (!u) {
-        const cachedUser = loadCachedAuthUser();
-        if (cachedUser) {
-          setUser(cachedUser);
-          setAuthReady(true);
-          setCloudDataLoaded(true);
-          return;
-        }
-      } else {
-        persistAuthSessionCache(u);
-      }
-
-      const nextUid = u?.uid || null;
-      if (prevAuthUidRef.current !== nextUid) {
-        prevAuthUidRef.current = nextUid;
-        profileEnsuredRef.current = null;
-        directorySyncedRef.current = null;
-        autoAlignedMonthUidRef.current = null;
-        remoteKnownDocIdsRef.current = {};
-        nonRetryableFailedMutationsRef.current.clear();
-        setHasAdminsDoc(false);
-        setCloudDataLoaded(Boolean(u));
-        setCloudSyncError('');
-        setFbProfile(null);
-        setFbOvertime([]);
-        setFbSalaryRecords([]);
-        setFbPayments([]);
-        setFbAttendance([]);
-        setFbExpenses([]);
-        setFbSavings([]);
-        setFbDocuments([]);
-        setFbReminders([]);
-        setFbLoans([]);
-        setFbWorkplaces([]);
-        setFbContacts([]);
-        setFbAlarms([]);
-        setFbEditHistory([]);
-        setFbFeedback([]);
-      }
-
-      setUser(u);
       setAuthReady(true);
+      return;
+    }
+    const unsub = onAuthStateChanged(
+      auth,
+      (u) => {
+        window.clearTimeout(fallbackTimer);
+        setLiveAuthUid(u?.uid || null);
 
-      if (u) {
-        const mirror = loadUserMirror(u.uid);
-        if (mirror.profile) {
-          setFbProfile(mirror.profile);
-          setCloudDataLoaded(true);
+        // If Firebase emits null (e.g., offline reload, slow IndexedDB init, or mobile WebView storage),
+        // preserve the cached user session until the user explicitly clicks Logout.
+        if (!u) {
+          const cachedUser = loadCachedAuthUser();
+          if (cachedUser) {
+            setUser(cachedUser);
+            setAuthReady(true);
+            setCloudDataLoaded(true);
+            return;
+          }
+        } else {
+          persistAuthSessionCache(u);
         }
-        if (mirror.overtime.length > 0) setFbOvertime(mirror.overtime);
-        if (mirror.salaryRecords.length > 0) setFbSalaryRecords(mirror.salaryRecords);
-        if (mirror.payments.length > 0) setFbPayments(mirror.payments);
-        if (mirror.attendance.length > 0) setFbAttendance(mirror.attendance);
-        if (mirror.expenses.length > 0) setFbExpenses(mirror.expenses);
-        if (mirror.savings.length > 0) setFbSavings(mirror.savings);
-        if (mirror.documents.length > 0) setFbDocuments(mirror.documents);
-        if (mirror.reminders.length > 0) setFbReminders(mirror.reminders);
-        if ((mirror.loans || []).length > 0) setFbLoans(mirror.loans || []);
-        if ((mirror.workplaces || []).length > 0) setFbWorkplaces(mirror.workplaces || []);
-        if ((mirror.contacts || []).length > 0) setFbContacts(mirror.contacts || []);
-        if ((mirror.alarms || []).length > 0) setFbAlarms(mirror.alarms || []);
-        if ((mirror.editHistory || []).length > 0) setFbEditHistory(mirror.editHistory || []);
-        if (mirror.feedback.length > 0) setFbFeedback(mirror.feedback);
 
-        const params = new URLSearchParams(window.location.search);
-        if (params.get('onboarding') !== '1') {
-          setIsDemoMode(false);
-          localStorage.setItem('shromik_sathi_demo_active', '0');
+        const nextUid = u?.uid || null;
+        if (prevAuthUidRef.current !== nextUid) {
+          prevAuthUidRef.current = nextUid;
+          profileEnsuredRef.current = null;
+          directorySyncedRef.current = null;
+          autoAlignedMonthUidRef.current = null;
+          remoteKnownDocIdsRef.current = {};
+          nonRetryableFailedMutationsRef.current.clear();
+          setHasAdminsDoc(false);
+          setCloudDataLoaded(Boolean(u));
+          setCloudSyncError('');
+          setFbProfile(null);
+          setFbOvertime([]);
+          setFbSalaryRecords([]);
+          setFbPayments([]);
+          setFbAttendance([]);
+          setFbExpenses([]);
+          setFbSavings([]);
+          setFbDocuments([]);
+          setFbReminders([]);
+          setFbLoans([]);
+          setFbWorkplaces([]);
+          setFbContacts([]);
+          setFbAlarms([]);
+          setFbEditHistory([]);
+          setFbFeedback([]);
         }
-      } else {
-        setCloudDataLoaded(false);
+
+        setUser(u);
+        setAuthReady(true);
+
+        if (u) {
+          const mirror = loadUserMirror(u.uid);
+          if (mirror.profile) {
+            setFbProfile(mirror.profile);
+            setCloudDataLoaded(true);
+          }
+          if (mirror.overtime.length > 0) setFbOvertime(mirror.overtime);
+          if (mirror.salaryRecords.length > 0) setFbSalaryRecords(mirror.salaryRecords);
+          if (mirror.payments.length > 0) setFbPayments(mirror.payments);
+          if (mirror.attendance.length > 0) setFbAttendance(mirror.attendance);
+          if (mirror.expenses.length > 0) setFbExpenses(mirror.expenses);
+          if (mirror.savings.length > 0) setFbSavings(mirror.savings);
+          if (mirror.documents.length > 0) setFbDocuments(mirror.documents);
+          if (mirror.reminders.length > 0) setFbReminders(mirror.reminders);
+          if ((mirror.loans || []).length > 0) setFbLoans(mirror.loans || []);
+          if ((mirror.workplaces || []).length > 0) setFbWorkplaces(mirror.workplaces || []);
+          if ((mirror.contacts || []).length > 0) setFbContacts(mirror.contacts || []);
+          if ((mirror.alarms || []).length > 0) setFbAlarms(mirror.alarms || []);
+          if ((mirror.editHistory || []).length > 0) setFbEditHistory(mirror.editHistory || []);
+          if (mirror.feedback.length > 0) setFbFeedback(mirror.feedback);
+
+          const params = new URLSearchParams(window.location.search);
+          if (params.get('onboarding') !== '1') {
+            setIsDemoMode(false);
+            localStorage.setItem('shromik_sathi_demo_active', '0');
+          }
+        } else {
+          setCloudDataLoaded(false);
+        }
+      },
+      (authErr) => {
+        window.clearTimeout(fallbackTimer);
+        reportFirebaseSetupError(authErr);
+        setAuthReady(true);
       }
-    });
+    );
     return () => {
       window.clearTimeout(fallbackTimer);
       unsub();
@@ -3821,9 +4017,206 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [isReadOnlyDemo, updateProfile]
   );
 
+  const refreshLiveUserSnapshot = useCallback(async (targetUser: User): Promise<User> => {
+    try {
+      await reload(targetUser);
+    } catch {
+      // non-fatal if offline or transient
+    }
+    const latest = auth.currentUser && auth.currentUser.uid === targetUser.uid
+      ? auth.currentUser
+      : targetUser;
+    persistAuthSessionCache(latest);
+    setUser(latest);
+    setAuthStateVersion((v) => v + 1);
+    return latest;
+  }, []);
+
+  const hydrateAuthenticatedSession = useCallback(
+    async (
+      signedInUser: User,
+      options: {
+        isNewSignup?: boolean;
+        customDisplayName?: string;
+        clearOnboarding?: boolean;
+      } = {}
+    ) => {
+      const uid = signedInUser.uid;
+      const userEmail = signedInUser.email || '';
+
+      persistAuthSessionCache(signedInUser);
+      prevAuthUidRef.current = uid;
+      profileEnsuredRef.current = null;
+      directorySyncedRef.current = null;
+      autoAlignedMonthUidRef.current = null;
+      remoteKnownDocIdsRef.current = {};
+      nonRetryableFailedMutationsRef.current.clear();
+
+      const mirror = loadUserMirror(uid);
+      const resolvedName = resolveBestUserDisplayName(
+        [options.customDisplayName, signedInUser.displayName, mirror.profile?.fullName],
+        userEmail
+      );
+      const fallbackProf: WorkerProfile = mirror.profile
+        ? {
+            ...mirror.profile,
+            fullName:
+              !isGenericWorkerPlaceholderName(mirror.profile.fullName) &&
+              mirror.profile.fullName.trim().toLowerCase() !== userEmail.split('@')[0]?.toLowerCase()
+                ? mirror.profile.fullName
+                : resolvedName || signedInUser.displayName || mirror.profile.fullName,
+            photoUrl: mirror.profile.photoUrl || signedInUser.photoURL || '',
+          }
+        : {
+            ...defaultWorkerProfile(uid, options.customDisplayName || signedInUser.displayName),
+            fullName: resolvedName || signedInUser.displayName || 'শ্রমিক',
+            photoUrl: signedInUser.photoURL || '',
+            language: lang,
+            privacyConsent: true,
+          };
+
+      setFbProfile(fallbackProf);
+      setFbOvertime(mirror.overtime || []);
+      setFbSalaryRecords(mirror.salaryRecords || []);
+      setFbPayments(mirror.payments || []);
+      setFbAttendance(mirror.attendance || []);
+      setFbExpenses(mirror.expenses || []);
+      setFbSavings(mirror.savings || []);
+      setFbDocuments(mirror.documents || []);
+      setFbReminders(mirror.reminders || []);
+      setFbLoans(mirror.loans || []);
+      setFbWorkplaces(mirror.workplaces || []);
+      setFbContacts(mirror.contacts || []);
+      setFbAlarms(mirror.alarms || []);
+      setFbEditHistory(mirror.editHistory || []);
+      setFbFeedback(mirror.feedback || []);
+
+      setLiveAuthUid(uid);
+      setUser(signedInUser);
+      setAuthStateVersion((v) => v + 1);
+      setAuthReady(true);
+      setIsDemoMode(false);
+      localStorage.setItem('shromik_sathi_demo_active', '0');
+
+      if (options.clearOnboarding) {
+        localStorage.removeItem('shromik_sathi_needs_onboarding');
+        localStorage.removeItem('shromik_sathi_manual_setup_mode');
+        setNeedsOnboarding(false);
+        setIsManualSetupMode(false);
+      }
+
+      if (userEmail) {
+        setActiveLocalEmail(userEmail);
+        localStorage.setItem('shromik_sathi_active_email', userEmail);
+      }
+      setCloudDataLoaded(true);
+
+      // Sync existing Firestore profile and collections without switching UID or creating duplicates
+      void (async () => {
+        if (!hasLiveAuthForUid(uid)) return;
+        const userDocRef = doc(db, 'users', uid);
+        let serverCheckSucceeded = false;
+        let snap;
+        try {
+          snap = await getDocFromServer(userDocRef);
+          serverCheckSucceeded = true;
+        } catch {
+          if (!hasLiveAuthForUid(uid)) return;
+          try {
+            snap = await getDoc(userDocRef);
+          } catch {
+            snap = undefined;
+          }
+        }
+        if (!hasLiveAuthForUid(uid)) return;
+        if (snap?.exists()) {
+          const remoteProf = snap.data() as WorkerProfile;
+          if (isWorkerSetupCompleted(remoteProf)) {
+            localStorage.removeItem('shromik_sathi_needs_onboarding');
+            localStorage.removeItem('shromik_sathi_manual_setup_mode');
+            setNeedsOnboarding(false);
+            setIsManualSetupMode(false);
+          }
+          const localHasSetup = Boolean(mirror.profile && isWorkerSetupCompleted(mirror.profile));
+          const remoteHasSetup = isWorkerSetupCompleted(remoteProf);
+          const rawMerged: WorkerProfile =
+            localHasSetup && !remoteHasSetup
+              ? {
+                  ...defaultWorkerProfile(uid, signedInUser.displayName),
+                  ...remoteProf,
+                  ...(mirror.profile || {}),
+                  userId: uid,
+                }
+              : {
+                  ...defaultWorkerProfile(uid, signedInUser.displayName),
+                  ...(mirror.profile || {}),
+                  ...remoteProf,
+                  userId: uid,
+                };
+          const bestName = resolveBestUserDisplayName(
+            [signedInUser.displayName, rawMerged.fullName, remoteProf.fullName],
+            userEmail
+          );
+          const mergedProf: WorkerProfile = {
+            ...rawMerged,
+            fullName:
+              !isGenericWorkerPlaceholderName(rawMerged.fullName) &&
+              rawMerged.fullName?.trim() &&
+              rawMerged.fullName.trim().toLowerCase() !== userEmail.split('@')[0]?.toLowerCase()
+                ? rawMerged.fullName
+                : bestName || rawMerged.fullName,
+            photoUrl: rawMerged.photoUrl || signedInUser.photoURL || '',
+          };
+          setFbProfile(mergedProf);
+          saveUserMirror(uid, { profile: mergedProf }, { fromRemoteSnapshot: true });
+        } else if (serverCheckSucceeded) {
+          saveUserMirror(uid, { profile: fallbackProf }, { fromRemoteSnapshot: true });
+          await ensureParentProfileInFirestore(signedInUser, fallbackProf);
+        }
+        if (!hasLiveAuthForUid(uid)) return;
+        await syncUserDirectoryEntry(signedInUser, {
+          displayName: signedInUser.displayName || resolvedName || undefined,
+          language: lang,
+        });
+        void syncOfflineDataToCloud(true);
+      })();
+    },
+    [ensureParentProfileInFirestore, lang, syncOfflineDataToCloud, syncUserDirectoryEntry]
+  );
+
+  const openMfaChallengeFromError = useCallback(
+    (fbErr: any, pendingLinkCred?: AuthCredential | null): boolean => {
+      if (fbErr?.code !== 'auth/multi-factor-required') {
+        return false;
+      }
+      const resolver = getMultiFactorResolver(auth, fbErr);
+      const totpHint =
+        resolver.hints.find((h) => h.factorId === TotpMultiFactorGenerator.FACTOR_ID) ||
+        resolver.hints[0];
+      if (!totpHint) {
+        return false;
+      }
+      const hintEmail =
+        typeof fbErr?.customData?.email === 'string'
+          ? fbErr.customData.email
+          : '';
+      setPendingMfaChallenge({
+        resolver,
+        emailHint: hintEmail,
+        factorDisplayName: totpHint.displayName || 'Authenticator App',
+        enrollmentUid: totpHint.uid,
+        pendingLinkCredential: pendingLinkCred || null,
+      });
+      return true;
+    },
+    []
+  );
+
   const loginWithGoogle = async (_mode: 'signin' | 'signup' = 'signin') => {
     setIsReadOnlyDemo(false);
     localStorage.removeItem('shromik_sathi_readonly_demo');
+    setPendingGoogleLink(null);
+    setPendingMfaChallenge(null);
 
     let cred;
     try {
@@ -3840,138 +4233,121 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             : 'Sign-in was cancelled. Please try again.'
         );
       }
+
+      if (code === 'auth/account-exists-with-different-credential') {
+        const pendingCred = GoogleAuthProvider.credentialFromError(fbErr);
+        const existingEmail =
+          typeof fbErr?.customData?.email === 'string' ? fbErr.customData.email.trim() : '';
+        if (existingEmail) {
+          setPendingGoogleLink({
+            email: existingEmail,
+            credential: pendingCred || null,
+          });
+          return;
+        }
+      }
+
+      if (openMfaChallengeFromError(fbErr)) {
+        return;
+      }
+
+      reportFirebaseSetupError(fbErr);
       throw new Error(mapFirebaseAuthError(fbErr, lang));
     }
     if (!cred.user) return;
 
-    const uid = cred.user.uid;
-    const userEmail = cred.user.email || '';
+    await hydrateAuthenticatedSession(cred.user, { clearOnboarding: true });
+  };
 
-    // Persist session cache & hydrate ONLY this user's isolated mirror immediately
-    persistAuthSessionCache(cred.user);
-    prevAuthUidRef.current = uid;
-    profileEnsuredRef.current = null;
-    directorySyncedRef.current = null;
-    autoAlignedMonthUidRef.current = null;
-    remoteKnownDocIdsRef.current = {};
-    nonRetryableFailedMutationsRef.current.clear();
+  const cancelPendingGoogleLink = useCallback(() => {
+    setPendingGoogleLink(null);
+  }, []);
 
-    const mirror = loadUserMirror(uid);
-    const googleResolvedName = resolveBestUserDisplayName(
-      [cred.user.displayName, mirror.profile?.fullName],
-      userEmail
-    );
-    const fallbackProf: WorkerProfile = mirror.profile
-      ? {
-          ...mirror.profile,
-          fullName:
-            !isGenericWorkerPlaceholderName(mirror.profile.fullName) &&
-            mirror.profile.fullName.trim().toLowerCase() !== userEmail.split('@')[0]?.toLowerCase()
-              ? mirror.profile.fullName
-              : googleResolvedName || cred.user.displayName || mirror.profile.fullName,
-          photoUrl: mirror.profile.photoUrl || cred.user.photoURL || '',
-        }
-      : {
-          ...defaultWorkerProfile(uid, cred.user.displayName),
-          fullName: googleResolvedName || cred.user.displayName || 'শ্রমিক',
-          photoUrl: cred.user.photoURL || '',
-          language: lang,
-          privacyConsent: true,
-        };
-    setFbProfile(fallbackProf);
-    setFbOvertime(mirror.overtime || []);
-    setFbSalaryRecords(mirror.salaryRecords || []);
-    setFbPayments(mirror.payments || []);
-    setFbAttendance(mirror.attendance || []);
-    setFbExpenses(mirror.expenses || []);
-    setFbSavings(mirror.savings || []);
-    setFbDocuments(mirror.documents || []);
-    setFbReminders(mirror.reminders || []);
-    setFbLoans(mirror.loans || []);
-    setFbWorkplaces(mirror.workplaces || []);
-    setFbContacts(mirror.contacts || []);
-    setFbAlarms(mirror.alarms || []);
-    setFbEditHistory(mirror.editHistory || []);
-    setFbFeedback(mirror.feedback || []);
-
-    setLiveAuthUid(uid);
-    setUser(cred.user);
-    setAuthReady(true);
-    setIsDemoMode(false);
-    localStorage.setItem('shromik_sathi_demo_active', '0');
-    localStorage.removeItem('shromik_sathi_needs_onboarding');
-    localStorage.removeItem('shromik_sathi_manual_setup_mode');
-    setNeedsOnboarding(false);
-    setIsManualSetupMode(false);
-    if (userEmail) {
-      setActiveLocalEmail(userEmail);
-      localStorage.setItem('shromik_sathi_active_email', userEmail);
+  const completePendingGoogleLinkWithPassword = async (password: string) => {
+    if (!pendingGoogleLink?.email) {
+      throw new Error(
+        lang === 'bn'
+          ? 'Google লিংকিং সেশন পাওয়া যায়নি। আবার চেষ্টা করুন।'
+          : 'No pending Google link request found. Please try again.'
+      );
     }
-    setCloudDataLoaded(true);
+    if (!password) {
+      throw new Error(
+        lang === 'bn'
+          ? 'অনুগ্রহ করে আপনার অ্যাকাউন্টের পাসওয়ার্ড লিখুন।'
+          : 'Please enter your account password.'
+      );
+    }
 
-    // Fetch existing Firestore profile and sync all collections in the background without blocking navigation
-    void (async () => {
-      if (!hasLiveAuthForUid(uid)) return;
-      const userDocRef = doc(db, 'users', uid);
-      let serverCheckSucceeded = false;
-      let snap;
-      try {
-        snap = await getDocFromServer(userDocRef);
-        serverCheckSucceeded = true;
-      } catch {
-        if (!hasLiveAuthForUid(uid)) return;
+    try {
+      const userCred = await signInWithEmailAndPassword(auth, pendingGoogleLink.email, password);
+      if (pendingGoogleLink.credential) {
+        await linkWithCredential(userCred.user, pendingGoogleLink.credential);
+      } else {
+        await linkWithPopup(userCred.user, googleProvider);
+      }
+      const linkedUser = await refreshLiveUserSnapshot(userCred.user);
+      setPendingGoogleLink(null);
+      await hydrateAuthenticatedSession(linkedUser, { clearOnboarding: true });
+    } catch (fbErr: any) {
+      if (openMfaChallengeFromError(fbErr, pendingGoogleLink.credential)) {
+        setPendingGoogleLink(null);
+        return;
+      }
+      if (fbErr?.code === 'auth/wrong-password' || fbErr?.code === 'auth/invalid-credential') {
+        throw new Error(
+          lang === 'bn'
+            ? 'পাসওয়ার্ড সঠিক নয়। আপনার আগের ইমেইল অ্যাকাউন্টের পাসওয়ার্ড দিন।'
+            : 'Incorrect password. Please enter the password for your existing account.'
+        );
+      }
+      throw new Error(mapFirebaseAuthError(fbErr, lang));
+    }
+  };
+
+  const cancelMfaSignIn = useCallback(() => {
+    setPendingMfaChallenge(null);
+  }, []);
+
+  const completeMfaSignIn = async (code: string) => {
+    if (!pendingMfaChallenge) {
+      throw new Error(
+        lang === 'bn'
+          ? '2FA যাচাই সেশন পাওয়া যায়নি। আবার লগইন করুন।'
+          : '2FA verification session expired. Please sign in again.'
+      );
+    }
+    const cleanCode = code.trim();
+    if (!isValidTotpCode(cleanCode)) {
+      throw new Error(
+        lang === 'bn'
+          ? 'Authenticator অ্যাপের ৬ সংখ্যার কোডটি লিখুন।'
+          : 'Please enter the 6-digit code from your authenticator app.'
+      );
+    }
+
+    try {
+      const assertion = TotpMultiFactorGenerator.assertionForSignIn(
+        pendingMfaChallenge.enrollmentUid,
+        cleanCode
+      );
+      const cred = await pendingMfaChallenge.resolver.resolveSignIn(assertion);
+      let finalUser = cred.user;
+      if (pendingMfaChallenge.pendingLinkCredential) {
         try {
-          snap = await getDoc(userDocRef);
-        } catch {
-          snap = undefined;
+          await linkWithCredential(finalUser, pendingMfaChallenge.pendingLinkCredential);
+          finalUser = await refreshLiveUserSnapshot(finalUser);
+        } catch (linkErr: any) {
+          if (linkErr?.code !== 'auth/provider-already-linked') {
+            throw linkErr;
+          }
         }
       }
-      if (!hasLiveAuthForUid(uid)) return;
-      if (snap?.exists()) {
-        const remoteProf = snap.data() as WorkerProfile;
-        const localHasSetup = Boolean(mirror.profile && isWorkerSetupCompleted(mirror.profile));
-        const remoteHasSetup = isWorkerSetupCompleted(remoteProf);
-        const rawMerged: WorkerProfile =
-          localHasSetup && !remoteHasSetup
-            ? {
-                ...defaultWorkerProfile(uid, cred.user.displayName),
-                ...remoteProf,
-                ...(mirror.profile || {}),
-                userId: uid,
-              }
-            : {
-                ...defaultWorkerProfile(uid, cred.user.displayName),
-                ...(mirror.profile || {}),
-                ...remoteProf,
-                userId: uid,
-              };
-        const bestName = resolveBestUserDisplayName(
-          [cred.user.displayName, rawMerged.fullName, remoteProf.fullName],
-          userEmail
-        );
-        const mergedProf: WorkerProfile = {
-          ...rawMerged,
-          fullName:
-            !isGenericWorkerPlaceholderName(rawMerged.fullName) &&
-            rawMerged.fullName?.trim() &&
-            rawMerged.fullName.trim().toLowerCase() !== userEmail.split('@')[0]?.toLowerCase()
-              ? rawMerged.fullName
-              : bestName || rawMerged.fullName,
-          photoUrl: rawMerged.photoUrl || cred.user.photoURL || '',
-        };
-        setFbProfile(mergedProf);
-        saveUserMirror(uid, { profile: mergedProf }, { fromRemoteSnapshot: true });
-      } else if (serverCheckSucceeded) {
-        saveUserMirror(uid, { profile: fallbackProf }, { fromRemoteSnapshot: true });
-        await ensureParentProfileInFirestore(cred.user, fallbackProf);
-      }
-      if (!hasLiveAuthForUid(uid)) return;
-      await syncUserDirectoryEntry(cred.user, {
-        displayName: cred.user.displayName || googleResolvedName || undefined,
-        language: lang,
-      });
-      void syncOfflineDataToCloud(true);
-    })();
+      setPendingMfaChallenge(null);
+      await hydrateAuthenticatedSession(finalUser, { clearOnboarding: true });
+    } catch (err: any) {
+      throw new Error(classifyTotpVerificationError(err, lang));
+    }
   };
 
   const normalizeIdentifierToEmail = (identifier: string): string => {
@@ -4005,71 +4381,67 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setIsReadOnlyDemo(false);
     localStorage.removeItem('shromik_sathi_readonly_demo');
     localStorage.removeItem('shromik_sathi_local_accounts');
+    setPendingGoogleLink(null);
+    setPendingMfaChallenge(null);
 
     try {
       const cred = await signInWithEmailAndPassword(auth, email, password);
-      const uid = cred.user.uid;
-      persistAuthSessionCache(cred.user);
-      prevAuthUidRef.current = uid;
-      profileEnsuredRef.current = null;
-      directorySyncedRef.current = null;
-      autoAlignedMonthUidRef.current = null;
-      remoteKnownDocIdsRef.current = {};
-      nonRetryableFailedMutationsRef.current.clear();
-
-      const mirror = loadUserMirror(uid);
-      setFbProfile(
-        mirror.profile || {
-          ...defaultWorkerProfile(uid, cred.user.displayName),
-          language: lang,
-        }
-      );
-      setFbOvertime(mirror.overtime || []);
-      setFbSalaryRecords(mirror.salaryRecords || []);
-      setFbPayments(mirror.payments || []);
-      setFbAttendance(mirror.attendance || []);
-      setFbExpenses(mirror.expenses || []);
-      setFbSavings(mirror.savings || []);
-      setFbDocuments(mirror.documents || []);
-      setFbReminders(mirror.reminders || []);
-      setFbLoans(mirror.loans || []);
-      setFbWorkplaces(mirror.workplaces || []);
-      setFbContacts(mirror.contacts || []);
-      setFbAlarms(mirror.alarms || []);
-      setFbEditHistory(mirror.editHistory || []);
-      setFbFeedback(mirror.feedback || []);
-
-      setLiveAuthUid(uid);
-      setUser(cred.user);
-      setActiveLocalEmail(email);
-      localStorage.setItem('shromik_sathi_active_email', email);
-      setIsDemoMode(false);
-      localStorage.setItem('shromik_sathi_demo_active', '0');
-      setCloudDataLoaded(true);
-
-      const userDocRef = doc(db, 'users', cred.user.uid);
-      try {
-        let snap;
-        try {
-          snap = await getDocFromServer(userDocRef);
-        } catch {
-          snap = await getDoc(userDocRef);
-        }
-        if (snap.exists() && isWorkerSetupCompleted(snap.data() as WorkerProfile)) {
-          localStorage.removeItem('shromik_sathi_needs_onboarding');
-          localStorage.removeItem('shromik_sathi_manual_setup_mode');
-          setNeedsOnboarding(false);
-          setIsManualSetupMode(false);
-        }
-      } catch {
-        // onSnapshot listener handles profile hydration
+      await hydrateAuthenticatedSession(cred.user);
+    } catch (fbErr: any) {
+      if (openMfaChallengeFromError(fbErr)) {
+        return;
       }
-
-      void syncUserDirectoryEntry(cred.user, { language: lang });
-      void syncOfflineDataToCloud(true);
-    } catch (fbErr) {
+      reportFirebaseSetupError(fbErr);
       throw new Error(mapFirebaseAuthError(fbErr, lang));
     }
+  };
+
+  const setAccountPassword = async (newPassword: string) => {
+    if (isReadOnlyDemo) {
+      triggerReadOnlyBlock();
+      return;
+    }
+    const validation = validateSetPasswordInput({
+      newPassword,
+      confirmPassword: newPassword,
+    });
+    if (!validation.valid) {
+      throw new Error(lang === 'bn' ? validation.errorBn : validation.errorEn);
+    }
+    const current = auth.currentUser;
+    if (!current || !current.email) {
+      throw new Error(
+        lang === 'bn'
+          ? 'লাইভ অ্যাকাউন্ট সেশন পাওয়া যায়নি। অনুগ্রহ করে পুনরায় লগইন করুন।'
+          : 'No active signed-in session found. Please sign in again.'
+      );
+    }
+
+    const credential = EmailAuthProvider.credential(current.email, newPassword);
+    try {
+      await linkWithCredential(current, credential);
+    } catch (err: any) {
+      const code = err?.code || '';
+      if (code === 'auth/requires-recent-login') {
+        try {
+          await reauthenticateWithPopup(current, googleProvider);
+          await linkWithCredential(current, credential);
+        } catch (reauthErr: any) {
+          throw new Error(mapFirebaseAuthError(reauthErr, lang));
+        }
+      } else if (code === 'auth/provider-already-linked') {
+        throw new Error(
+          lang === 'bn'
+            ? 'এই অ্যাকাউন্টে ইতিমধ্যে পাসওয়ার্ড সেট করা আছে।'
+            : 'A password is already set on this account.'
+        );
+      } else {
+        throw new Error(mapFirebaseAuthError(err, lang));
+      }
+    }
+
+    const refreshed = await refreshLiveUserSnapshot(current);
+    void syncUserDirectoryEntry(refreshed, { language: lang });
   };
 
   const changeUserPassword = async (currentPassword: string, newPassword: string) => {
@@ -4078,10 +4450,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
 
-    const cleanCurrent = currentPassword.trim();
-    const cleanNew = newPassword.trim();
-
-    if (!cleanCurrent) {
+    if (!currentPassword) {
       throw new Error(
         lang === 'bn'
           ? 'অনুগ্রহ করে বর্তমান পাসওয়ার্ড লিখুন।'
@@ -4089,15 +4458,15 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       );
     }
 
-    if (!cleanNew || cleanNew.length < 8) {
+    if (!newPassword || newPassword.length < MIN_ACCOUNT_PASSWORD_LENGTH) {
       throw new Error(
         lang === 'bn'
-          ? 'নতুন পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে।'
-          : 'New password must be at least 8 characters long.'
+          ? 'নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।'
+          : 'New password must be at least 6 characters long.'
       );
     }
 
-    if (cleanCurrent === cleanNew) {
+    if (currentPassword === newPassword) {
       throw new Error(
         lang === 'bn'
           ? 'নতুন পাসওয়ার্ডটি বর্তমান পাসওয়ার্ড থেকে ভিন্ন হতে হবে।'
@@ -4114,7 +4483,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     try {
-      const credential = EmailAuthProvider.credential(auth.currentUser.email, cleanCurrent);
+      const credential = EmailAuthProvider.credential(auth.currentUser.email, currentPassword);
       await reauthenticateWithCredential(auth.currentUser, credential);
     } catch (authErr: any) {
       const errCode = authErr?.code || '';
@@ -4129,7 +4498,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     try {
-      await updatePassword(auth.currentUser, cleanNew);
+      await updatePassword(auth.currentUser, newPassword);
+      await refreshLiveUserSnapshot(auth.currentUser);
     } catch (err: any) {
       if (err?.code === 'auth/requires-recent-login') {
         throw new Error(
@@ -4138,6 +4508,345 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             : 'For security reasons, please log out and log in again before changing password.'
         );
       }
+      throw new Error(mapFirebaseAuthError(err, lang));
+    }
+  };
+
+  const linkGoogleAccount = async () => {
+    if (isReadOnlyDemo) {
+      triggerReadOnlyBlock();
+      return;
+    }
+    const current = auth.currentUser;
+    if (!current) {
+      throw new Error(
+        lang === 'bn'
+          ? 'Google যুক্ত করতে অনুগ্রহ করে লাইভ অ্যাকাউন্টে লগইন করুন।'
+          : 'Please sign in with an active account to link Google.'
+      );
+    }
+    try {
+      await linkWithPopup(current, googleProvider);
+      const refreshed = await refreshLiveUserSnapshot(current);
+      void syncUserDirectoryEntry(refreshed, { language: lang });
+    } catch (err: any) {
+      const code = err?.code || '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        throw new Error(
+          lang === 'bn'
+            ? 'লগইন বাতিল হয়েছে, আবার চেষ্টা করুন।'
+            : 'Cancelled. Please try again.'
+        );
+      }
+      if (code === 'auth/credential-already-in-use' || code === 'auth/email-already-in-use') {
+        throw new Error(
+          lang === 'bn'
+            ? 'এই Google অ্যাকাউন্টটি ইতিমধ্যে অন্য একটি অ্যাকাউন্টের সাথে যুক্ত আছে।'
+            : 'This Google account is already linked to another account.'
+        );
+      }
+      if (code === 'auth/requires-recent-login') {
+        throw new Error(
+          lang === 'bn'
+            ? 'নিরাপত্তার জন্য পুনরায় লগইন করে Google যুক্ত করুন।'
+            : 'Please re-authenticate and try linking Google again.'
+        );
+      }
+      throw new Error(mapFirebaseAuthError(err, lang));
+    }
+  };
+
+  const unlinkGoogleAccount = async (reauthPassword?: string) => {
+    if (isReadOnlyDemo) {
+      triggerReadOnlyBlock();
+      return;
+    }
+    const current = auth.currentUser;
+    if (!current) {
+      throw new Error(
+        lang === 'bn'
+          ? 'লাইভ অ্যাকাউন্ট সেশন পাওয়া যায়নি।'
+          : 'No active signed-in session found.'
+      );
+    }
+    const currentProviders = current.providerData.map((p) => p.providerId).filter(Boolean);
+    if (!canUnlinkProvider('google.com', currentProviders)) {
+      throw new Error(
+        lang === 'bn'
+          ? 'কমপক্ষে একটি লগইন মাধ্যম থাকতে হবে। Google সরাতে আগে পাসওয়ার্ড সেট করুন।'
+          : 'At least one login method must remain. Set a password before unlinking Google.'
+      );
+    }
+    try {
+      if (reauthPassword && current.email) {
+        const cred = EmailAuthProvider.credential(current.email, reauthPassword);
+        await reauthenticateWithCredential(current, cred);
+      }
+      await unlink(current, 'google.com');
+      const refreshed = await refreshLiveUserSnapshot(current);
+      void syncUserDirectoryEntry(refreshed, { language: lang });
+    } catch (err: any) {
+      const code = err?.code || '';
+      if (code === 'auth/requires-recent-login') {
+        throw new Error('AUTH_REQUIRES_RECENT_LOGIN');
+      }
+      if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
+        throw new Error(
+          lang === 'bn'
+            ? 'পাসওয়ার্ড সঠিক নয়। অনুগ্রহ করে আপনার সঠিক পাসওয়ার্ড দিন।'
+            : 'Incorrect password. Please try again.'
+        );
+      }
+      throw new Error(mapFirebaseAuthError(err, lang));
+    }
+  };
+
+  const refreshMfaAvailability = useCallback(async () => {
+    const live = auth.currentUser;
+    if (isDemoMode || !live) {
+      setMfaAvailability({
+        checked: true,
+        checking: false,
+        available: false,
+        reason: isDemoMode ? 'demo_mode' : 'identity_platform_required',
+        noteBn: IDENTITY_PLATFORM_MFA_REQUIRED_NOTE_BN,
+        noteEn: IDENTITY_PLATFORM_MFA_REQUIRED_NOTE_EN,
+      });
+      return;
+    }
+
+    const existingFactors = readEnrolledFactorsSafe(live);
+    if (existingFactors.length > 0) {
+      const okState: MfaAvailabilityState = {
+        checked: true,
+        checking: false,
+        available: true,
+        reason: 'ok',
+        noteBn: '',
+        noteEn: '',
+      };
+      mfaProbeCacheRef.current[live.uid] = okState;
+      setMfaAvailability(okState);
+      return;
+    }
+
+    const cached = mfaProbeCacheRef.current[live.uid];
+    if (cached && cached.checked && cached.reason !== 'unverified_email' && cached.reason !== 'requires_recent_login') {
+      setMfaAvailability(cached);
+      return;
+    }
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setMfaAvailability({
+        checked: true,
+        checking: false,
+        available: false,
+        reason: 'offline',
+        noteBn: 'অফলাইন অবস্থায় 2FA যাচাই করা যাচ্ছে না।',
+        noteEn: 'Cannot check 2FA status while offline.',
+      });
+      return;
+    }
+
+    setMfaAvailability((prev) => ({ ...prev, checking: true }));
+    try {
+      const session = await multiFactor(live).getSession();
+      await TotpMultiFactorGenerator.generateSecret(session);
+      const okState: MfaAvailabilityState = {
+        checked: true,
+        checking: false,
+        available: true,
+        reason: 'ok',
+        noteBn: '',
+        noteEn: '',
+      };
+      mfaProbeCacheRef.current[live.uid] = okState;
+      setMfaAvailability(okState);
+    } catch (err: any) {
+      const classified = classifyMfaAvailabilityError(err);
+      const nextState: MfaAvailabilityState = {
+        checked: true,
+        checking: false,
+        available: classified.status === 'unverified_email' ? false : classified.mfaAvailable,
+        reason:
+          classified.status === 'unverified_email'
+            ? 'unverified_email'
+            : classified.status === 'requires_recent_login'
+            ? 'requires_recent_login'
+            : 'identity_platform_required',
+        noteBn:
+          classified.status === 'identity_platform_required' || classified.status === 'unknown_error'
+            ? IDENTITY_PLATFORM_MFA_REQUIRED_NOTE_BN
+            : classified.messageBn,
+        noteEn:
+          classified.status === 'identity_platform_required' || classified.status === 'unknown_error'
+            ? IDENTITY_PLATFORM_MFA_REQUIRED_NOTE_EN
+            : classified.messageEn,
+      };
+      mfaProbeCacheRef.current[live.uid] = nextState;
+      setMfaAvailability(nextState);
+    }
+  }, [isDemoMode]);
+
+  const performSecurityReauth = async (liveUser: User, reauthPassword?: string): Promise<void> => {
+    const providerIds = liveUser.providerData.map((p) => p.providerId);
+    if (providerIds.includes('password') && reauthPassword && liveUser.email) {
+      const cred = EmailAuthProvider.credential(liveUser.email, reauthPassword);
+      await reauthenticateWithCredential(liveUser, cred);
+      return;
+    }
+    if (providerIds.includes('google.com')) {
+      await reauthenticateWithPopup(liveUser, googleProvider);
+      return;
+    }
+    throw new Error('AUTH_REQUIRES_RECENT_LOGIN');
+  };
+
+  const startTotpEnrollment = async (reauthPassword?: string): Promise<StartedTotpEnrollment> => {
+    const live = auth.currentUser;
+    if (!live) {
+      throw new Error(
+        lang === 'bn' ? 'লাইভ সেশন পাওয়া যায়নি।' : 'No active signed-in session found.'
+      );
+    }
+
+    const runStart = async () => {
+      const session = await multiFactor(live).getSession();
+      const secret = await TotpMultiFactorGenerator.generateSecret(session);
+      const qrCodeUrl = secret.generateQrCodeUrl(live.email || live.uid, 'Shromik Sathi');
+      return {
+        secret,
+        secretKey: secret.secretKey,
+        qrCodeUrl,
+      };
+    };
+
+    try {
+      return await runStart();
+    } catch (err: any) {
+      const classified = classifyMfaAvailabilityError(err);
+      if (classified.status === 'requires_recent_login') {
+        try {
+          await performSecurityReauth(live, reauthPassword);
+          return await runStart();
+        } catch (reauthErr: any) {
+          if (reauthErr?.message === 'AUTH_REQUIRES_RECENT_LOGIN') {
+            throw reauthErr;
+          }
+          const reauthClassified = classifyMfaAvailabilityError(reauthErr);
+          if (reauthClassified.status === 'identity_platform_required') {
+            setMfaAvailability({
+              checked: true,
+              checking: false,
+              available: false,
+              reason: 'identity_platform_required',
+              noteBn: IDENTITY_PLATFORM_MFA_REQUIRED_NOTE_BN,
+              noteEn: IDENTITY_PLATFORM_MFA_REQUIRED_NOTE_EN,
+            });
+            throw new Error(lang === 'bn' ? IDENTITY_PLATFORM_MFA_REQUIRED_NOTE_BN : IDENTITY_PLATFORM_MFA_REQUIRED_NOTE_EN);
+          }
+          throw new Error(mapFirebaseAuthError(reauthErr, lang));
+        }
+      }
+      if (classified.status === 'identity_platform_required' || classified.status === 'unknown_error') {
+        const disabledState: MfaAvailabilityState = {
+          checked: true,
+          checking: false,
+          available: false,
+          reason: 'identity_platform_required',
+          noteBn: IDENTITY_PLATFORM_MFA_REQUIRED_NOTE_BN,
+          noteEn: IDENTITY_PLATFORM_MFA_REQUIRED_NOTE_EN,
+        };
+        mfaProbeCacheRef.current[live.uid] = disabledState;
+        setMfaAvailability(disabledState);
+        throw new Error(lang === 'bn' ? IDENTITY_PLATFORM_MFA_REQUIRED_NOTE_BN : IDENTITY_PLATFORM_MFA_REQUIRED_NOTE_EN);
+      }
+      throw new Error(lang === 'bn' ? classified.messageBn : classified.messageEn);
+    }
+  };
+
+  const confirmTotpEnrollment = async (secret: TotpSecret, verificationCode: string) => {
+    const live = auth.currentUser;
+    if (!live) {
+      throw new Error(
+        lang === 'bn' ? 'লাইভ সেশন পাওয়া যায়নি।' : 'No active signed-in session found.'
+      );
+    }
+    const cleanCode = verificationCode.trim();
+    if (!isValidTotpCode(cleanCode)) {
+      throw new Error(
+        lang === 'bn'
+          ? 'Authenticator অ্যাপের ৬ সংখ্যার কোডটি লিখুন।'
+          : 'Please enter the 6-digit code from your authenticator app.'
+      );
+    }
+    try {
+      const assertion = TotpMultiFactorGenerator.assertionForEnrollment(secret, cleanCode);
+      await multiFactor(live).enroll(assertion, 'Authenticator App');
+      await refreshLiveUserSnapshot(live);
+      const okState: MfaAvailabilityState = {
+        checked: true,
+        checking: false,
+        available: true,
+        reason: 'ok',
+        noteBn: '',
+        noteEn: '',
+      };
+      mfaProbeCacheRef.current[live.uid] = okState;
+      setMfaAvailability(okState);
+    } catch (err: any) {
+      throw new Error(classifyTotpVerificationError(err, lang));
+    }
+  };
+
+  const disableTotpEnrollment = async (factorUid: string, reauthPassword?: string) => {
+    const live = auth.currentUser;
+    if (!live) {
+      throw new Error(
+        lang === 'bn' ? 'লাইভ সেশন পাওয়া যায়নি।' : 'No active signed-in session found.'
+      );
+    }
+    // Always require re-authentication before turning 2FA off
+    try {
+      await performSecurityReauth(live, reauthPassword);
+    } catch (reauthErr: any) {
+      if (reauthErr?.message === 'AUTH_REQUIRES_RECENT_LOGIN') {
+        throw reauthErr;
+      }
+      if (reauthErr?.code === 'auth/wrong-password' || reauthErr?.code === 'auth/invalid-credential') {
+        throw new Error(
+          lang === 'bn'
+            ? 'বর্তমান পাসওয়ার্ড সঠিক নয়। আবার চেষ্টা করুন।'
+            : 'Current password is incorrect. Please try again.'
+        );
+      }
+      if (
+        reauthErr?.code === 'auth/popup-closed-by-user' ||
+        reauthErr?.code === 'auth/cancelled-popup-request'
+      ) {
+        throw new Error(
+          lang === 'bn'
+            ? 'যাচাইকরণ বাতিল হয়েছে। 2FA বন্ধ করা হয়নি।'
+            : 'Re-authentication cancelled. 2FA remains enabled.'
+        );
+      }
+      throw new Error(mapFirebaseAuthError(reauthErr, lang));
+    }
+
+    try {
+      await multiFactor(live).unenroll(factorUid);
+      await refreshLiveUserSnapshot(live);
+    } catch (err: any) {
+      throw new Error(classifyTotpVerificationError(err, lang));
+    }
+  };
+
+  const sendVerificationEmailToCurrentUser = async () => {
+    const live = auth.currentUser;
+    if (!live) return;
+    try {
+      await sendEmailVerification(live);
+    } catch (err: any) {
       throw new Error(mapFirebaseAuthError(err, lang));
     }
   };
@@ -4163,11 +4872,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           : 'Demo mode has been removed. Please use your personal email or phone number.'
       );
     }
-    if (password.length < 8) {
+    if (password.length < MIN_ACCOUNT_PASSWORD_LENGTH) {
       throw new Error(
         lang === 'bn'
-          ? 'পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে।'
-          : 'Password must be at least 8 characters.'
+          ? 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।'
+          : 'Password must be at least 6 characters.'
       );
     }
 
@@ -4205,6 +4914,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         setLiveAuthUid(uid);
         setUser(cred.user);
+        setAuthStateVersion((v) => v + 1);
         try {
           await updateFirebaseAuthProfile(cred.user, { displayName: cleanName });
         } catch {
@@ -4234,6 +4944,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       localStorage.setItem('shromik_sathi_needs_onboarding', '1');
       setNeedsOnboarding(true);
     } catch (fbErr) {
+      reportFirebaseSetupError(fbErr);
       throw new Error(mapFirebaseAuthError(fbErr, lang));
     }
   };
@@ -4386,6 +5097,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     autoAlignedMonthUidRef.current = null;
     remoteKnownDocIdsRef.current = {};
     nonRetryableFailedMutationsRef.current.clear();
+    mfaProbeCacheRef.current = {};
+    setPendingGoogleLink(null);
+    setPendingMfaChallenge(null);
     setNeedsOnboarding(false);
     setIsManualSetupMode(false);
     setFbProfile(null);
@@ -4405,6 +5119,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setFbFeedback([]);
     setLiveAuthUid(null);
     setUser(null);
+    setAuthStateVersion((v) => v + 1);
     exitDemoMode();
     if (auth.currentUser) {
       await signOut(auth);
@@ -7030,6 +7745,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const seedSampleDemoData = useCallback(async (): Promise<{ added: number }> => {
+    if (isProductionEnvironment) {
+      return { added: 0 };
+    }
     if (isReadOnlyDemo) {
       triggerReadOnlyBlock();
       return { added: 0 };
@@ -7200,6 +7918,23 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     refreshOfflinePendingCount,
   ]);
 
+  const loginMethodsState = useMemo(() => {
+    const activeAuthUser =
+      auth.currentUser && user && auth.currentUser.uid === user.uid
+        ? auth.currentUser
+        : user;
+    if (!activeAuthUser) {
+      return resolveLoginMethodsState(null);
+    }
+    return resolveLoginMethodsState({
+      uid: activeAuthUser.uid,
+      email: activeAuthUser.email,
+      emailVerified: activeAuthUser.emailVerified,
+      providerData: activeAuthUser.providerData,
+      enrolledFactors: readEnrolledFactorsSafe(activeAuthUser),
+    });
+  }, [user, authStateVersion]);
+
   const value: DataContextValue = {
     user,
     liveAuthUid,
@@ -7207,6 +7942,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     cloudDataLoaded,
     cloudSyncError,
     clearCloudSyncError,
+    firebaseSetupError,
     isDemoMode,
     isReadOnlyDemo,
     readOnlyBlockedNotice,
@@ -7253,11 +7989,27 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     feedbackList: isDemoMode || !user ? demoState.feedback || [] : fbFeedback,
     publishedAnnouncements: fbAnnouncements,
     isAdminUser: isVerifiedAdmin,
+    loginMethodsState,
+    mfaAvailability,
+    refreshMfaAvailability,
+    pendingGoogleLink,
+    completePendingGoogleLinkWithPassword,
+    cancelPendingGoogleLink,
+    pendingMfaChallenge,
+    completeMfaSignIn,
+    cancelMfaSignIn,
     loginWithGoogle,
     loginWithCredentials,
     signUpWithCredentials,
     sendPasswordReset,
+    setAccountPassword,
     changeUserPassword,
+    linkGoogleAccount,
+    unlinkGoogleAccount,
+    startTotpEnrollment,
+    confirmTotpEnrollment,
+    disableTotpEnrollment,
+    sendVerificationEmailToCurrentUser,
     needsOnboarding: !isReadOnlyDemo && needsOnboarding,
     isManualSetupMode,
     isProfileSetupIncomplete,

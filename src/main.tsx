@@ -2,7 +2,19 @@ import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { TestModeBanner } from './components/TestModeBanner';
+import {
+  formatEnvironmentDocumentTitle,
+  resolveFirebaseEnvironmentName,
+} from './utils/firebaseEnvironment';
 import './index.css';
+
+if (typeof document !== 'undefined') {
+  document.title = formatEnvironmentDocumentTitle(
+    document.title,
+    resolveFirebaseEnvironmentName()
+  );
+}
 
 function isResetPasswordPathname(): boolean {
   if (typeof window === 'undefined') return false;
@@ -100,26 +112,32 @@ const RootRouter: React.FC = () => {
 
   if (isResetRoute) {
     return (
-      <ErrorBoundary>
-        <Suspense fallback={fallback}>
-          <LazyResetPasswordView
-            onGoToLogin={handleGoToLogin}
-            onGoToForgotPassword={handleGoToForgotPassword}
-          />
-        </Suspense>
-      </ErrorBoundary>
+      <>
+        <TestModeBanner />
+        <ErrorBoundary>
+          <Suspense fallback={fallback}>
+            <LazyResetPasswordView
+              onGoToLogin={handleGoToLogin}
+              onGoToForgotPassword={handleGoToForgotPassword}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      </>
     );
   }
 
   return (
-    <Suspense fallback={fallback}>
-      <LazyApp
-        openForgotPasswordOnAuth={openForgotPasswordOnAuth}
-        onForgotPasswordHandled={handleForgotPasswordHandled}
-        signOutAfterReset={signOutAfterReset}
-        onSignOutAfterResetHandled={handleSignOutAfterResetHandled}
-      />
-    </Suspense>
+    <>
+      <TestModeBanner />
+      <Suspense fallback={fallback}>
+        <LazyApp
+          openForgotPasswordOnAuth={openForgotPasswordOnAuth}
+          onForgotPasswordHandled={handleForgotPasswordHandled}
+          signOutAfterReset={signOutAfterReset}
+          onSignOutAfterResetHandled={handleSignOutAfterResetHandled}
+        />
+      </Suspense>
+    </>
   );
 };
 

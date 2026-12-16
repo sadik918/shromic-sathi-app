@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
+import { isTestHostname } from '../utils/firebaseEnvironment';
 import {
   Activity,
   AlertTriangle,
@@ -2144,7 +2145,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
         <header
           data-testid="admin-top-header"
           onWheel={handleDesktopFixedChromeWheel}
-          className="sticky top-0 z-20 lg:static shrink-0 h-14 lg:h-16 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 sm:px-6 flex items-center justify-between gap-2.5"
+          className={`sticky ${
+            isTestHostname() ? 'top-8' : 'top-0'
+          } z-20 lg:static shrink-0 h-14 lg:h-16 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 sm:px-6 flex items-center justify-between gap-2.5`}
         >
           <div className="flex items-center gap-2 min-w-0">
             <button

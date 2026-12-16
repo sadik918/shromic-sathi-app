@@ -1,4 +1,5 @@
 import React, { Suspense, useEffect, useState } from 'react';
+import { isTestHostname } from '../utils/firebaseEnvironment';
 import {
   Banknote,
   Bell,
@@ -12,8 +13,6 @@ import {
   Copy,
   Download,
   Edit2,
-  Eye,
-  EyeOff,
   FileSpreadsheet,
   FolderLock,
   HelpCircle,
@@ -21,8 +20,6 @@ import {
   Calculator as CalcIcon,
   Check,
   History,
-  KeyRound,
-  Lock,
   LogOut,
   Megaphone,
   Menu,
@@ -54,6 +51,7 @@ import { AlarmView } from './AlarmView';
 import { CalculatorView } from './CalculatorView';
 import { PersonalLoanView } from './PersonalLoanView';
 import { AdminDashboardView } from './AdminDashboardView';
+import { LoginSecurityCard } from './LoginSecurityCard';
 import { PWAInstallButton } from './PWAInstallButton';
 import { ShareAppModal } from './ShareAppModal';
 import { UserSubscriptionView } from './UserSubscriptionView';
@@ -133,7 +131,6 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
     resolveFeedback,
     importBackupNonDestructive,
     deleteAccountAndData,
-    changeUserPassword,
     logout,
     syncOfflineDataToCloud,
     pendingWritesCount,
@@ -177,82 +174,6 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [isManualSyncing, setIsManualSyncing] = useState(false);
-
-  // Password Change state & handler (Requires currentPassword verification)
-  const [showChangePasswordForm, setShowChangePasswordForm] = useState(false);
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [showCurrentPassword, setShowCurrentPassword] = useState(false);
-  const [newPassword, setNewPassword] = useState('');
-  const [showNewPassword, setShowNewPassword] = useState(false);
-  const [confirmNewPassword, setConfirmNewPassword] = useState('');
-  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
-  const [isUpdatingPass, setIsUpdatingPass] = useState(false);
-  const [changePassError, setChangePassError] = useState('');
-  const [changePassSuccess, setChangePassSuccess] = useState('');
-
-  const handlePasswordChangeSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setChangePassError('');
-    setChangePassSuccess('');
-
-    if (!currentPassword.trim()) {
-      setChangePassError(
-        lang === 'bn'
-          ? 'অনুগ্রহ করে আপনার বর্তমান পাসওয়ার্ডটি লিখুন।'
-          : 'Please enter your current password.'
-      );
-      return;
-    }
-
-    if (newPassword.length < 8) {
-      setChangePassError(
-        lang === 'bn'
-          ? 'নতুন পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে।'
-          : 'New password must be at least 8 characters long.'
-      );
-      return;
-    }
-
-    if (currentPassword.trim() === newPassword.trim()) {
-      setChangePassError(
-        lang === 'bn'
-          ? 'নতুন পাসওয়ার্ডটি বর্তমান পাসওয়ার্ড থেকে ভিন্ন হতে হবে।'
-          : 'New password must be different from current password.'
-      );
-      return;
-    }
-
-    if (newPassword !== confirmNewPassword) {
-      setChangePassError(
-        lang === 'bn'
-          ? 'উভয় ঘরে নতুন পাসওয়ার্ড মিলছে না। অনুগ্রহ করে যাচাই করে পুনরায় লিখুন।'
-          : 'New passwords do not match. Please verify and re-enter.'
-      );
-      return;
-    }
-
-    setIsUpdatingPass(true);
-    try {
-      await changeUserPassword(currentPassword, newPassword);
-      setChangePassSuccess(
-        lang === 'bn'
-          ? 'পাসওয়ার্ড সফলভাবে পরিবর্তন করা হয়েছে!'
-          : 'Password changed successfully!'
-      );
-      setCurrentPassword('');
-      setNewPassword('');
-      setConfirmNewPassword('');
-      setTimeout(() => {
-        setShowChangePasswordForm(false);
-        setChangePassSuccess('');
-      }, 3000);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setChangePassError(msg);
-    } finally {
-      setIsUpdatingPass(false);
-    }
-  };
 
   useEffect(() => {
     if (openDrawerTrigger > 0 && typeof window !== 'undefined' && window.innerWidth < 768) {
@@ -909,7 +830,9 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
         <aside
           data-testid="more-desktop-subnav"
           aria-label={lang === 'bn' ? 'আরও মেনু নেভিগেশন' : 'More Navigation'}
-          className="hidden md:flex md:flex-col w-60 lg:w-64 xl:w-[272px] shrink-0 md:sticky md:top-18 bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl p-3 shadow-2xs no-print max-h-[calc(100vh-5.5rem)] overflow-y-auto [scrollbar-width:none]"
+          className={`hidden md:flex md:flex-col w-60 lg:w-64 xl:w-[272px] shrink-0 md:sticky ${
+            isTestHostname() ? 'md:top-24' : 'md:top-18'
+          } bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl p-3 shadow-2xs no-print max-h-[calc(100vh-5.5rem)] overflow-y-auto [scrollbar-width:none]`}
         >
           {/* Compact Worker Identity Strip */}
           <div className="flex items-center gap-2.5 px-2 pb-3 mb-2 border-b border-slate-100 dark:border-slate-800">
@@ -1223,7 +1146,8 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
 
       {/* 1. WORKER PROFILE SUBVIEW */}
       {activeSubView === 'profile' && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 space-y-6">
+        <div className="space-y-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 space-y-6">
           <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800 whitespace-nowrap overflow-hidden">
             <div className="flex items-center gap-2.5 min-w-0 truncate">
               {/* User Profile Photo Avatar */}
@@ -1455,195 +1379,15 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
                 </div>
               )}
             </div>
+          </div>
+          </div>
 
-            {/* ACCOUNT & PASSWORD SECURITY (পাসওয়ার্ড পরিবর্তন) */}
-            <div
-              data-testid="profile-password-security-section"
-              className="p-3.5 sm:p-4 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 space-y-3"
-            >
-              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-8 h-8 rounded-lg bg-emerald-100 dark:bg-emerald-950/80 flex items-center justify-center shrink-0">
-                    <KeyRound className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-                  </div>
-                  <div className="min-w-0">
-                    <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
-                      {lang === 'bn' ? 'অ্যাকাউন্ট ও পাসওয়ার্ড নিরাপত্তা' : 'Account & Password Security'}
-                    </h3>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                      {user?.email || profile.userId || (lang === 'bn' ? 'লগইন অ্যাকাউন্ট' : 'Active Account')}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  data-testid="toggle-change-password-btn"
-                  onClick={() => {
-                    setShowChangePasswordForm((v) => !v);
-                    setChangePassError('');
-                    setChangePassSuccess('');
-                  }}
-                  className="w-full sm:w-auto min-h-[40px] sm:min-h-0 px-3 py-2 rounded-xl border border-emerald-300 dark:border-emerald-800/80 bg-white dark:bg-slate-800 text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-slate-700 inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-colors"
-                >
-                  <Lock className="w-3.5 h-3.5" />
-                  <span>
-                    {showChangePasswordForm
-                      ? lang === 'bn' ? 'বাতিল করুন' : 'Cancel'
-                      : lang === 'bn' ? 'পাসওয়ার্ড পরিবর্তন করুন' : 'Change Password'}
-                  </span>
-                </button>
-              </div>
+          <div className="-mx-3 px-4 sm:mx-0 sm:px-0">
+            <LoginSecurityCard />
+          </div>
 
-              {showChangePasswordForm && (
-                <form
-                  onSubmit={handlePasswordChangeSubmit}
-                  noValidate
-                  className="pt-3 border-t border-slate-200/60 dark:border-slate-700/60 space-y-3.5"
-                >
-                  <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 leading-relaxed bg-white/70 dark:bg-slate-800/50 p-2.5 rounded-lg border border-slate-200/60 dark:border-slate-700/60">
-                    {lang === 'bn'
-                      ? 'নিরাপত্তার স্বার্থে প্রথমে আপনার আগের কারেন্ট পাসওয়ার্ড দিন। নতুন পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে।'
-                      : 'For your security, enter your current password first. New password must be at least 8 characters.'}
-                  </p>
-
-                  {changePassError && (
-                    <div
-                      role="alert"
-                      className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-300 flex items-start gap-2"
-                    >
-                      <span className="shrink-0 font-bold">⚠️</span>
-                      <span className="break-words">{changePassError}</span>
-                    </div>
-                  )}
-                  {changePassSuccess && (
-                    <div
-                      role="alert"
-                      className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold text-emerald-700 dark:text-emerald-300 flex items-center gap-2"
-                    >
-                      <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                      <span className="break-words">{changePassSuccess}</span>
-                    </div>
-                  )}
-
-                  {/* 1. CURRENT PASSWORD FIELD (কারেন্ট পাসওয়ার্ড) */}
-                  <div className="space-y-1">
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                      {lang === 'bn' ? 'বর্তমান পাসওয়ার্ড (কারেন্ট পাসওয়ার্ড)' : 'Current Password'}
-                      <span className="text-rose-500 ml-1">*</span>
-                    </label>
-                    <div className="relative flex items-center">
-                      <input
-                        data-testid="current-password-input"
-                        type={showCurrentPassword ? 'text' : 'password'}
-                        required
-                        value={currentPassword}
-                        onChange={(e) => setCurrentPassword(e.target.value)}
-                        placeholder={lang === 'bn' ? 'আপনার আগের কারেন্ট পাসওয়ার্ডটি দিন' : 'Enter your current password'}
-                        className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 pl-3.5 pr-11 text-xs sm:text-sm font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600 dark:focus:ring-emerald-500 transition-all"
-                      />
-                      <button
-                        type="button"
-                        data-testid="toggle-current-password-visibility"
-                        onClick={() => setShowCurrentPassword((prev) => !prev)}
-                        aria-label={showCurrentPassword ? 'Hide current password' : 'Show current password'}
-                        className="absolute right-1 top-1/2 -translate-y-1/2 p-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer rounded-lg transition-colors"
-                      >
-                        {showCurrentPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* 2 & 3. NEW PASSWORD & CONFIRM NEW PASSWORD (মোবাইল রেসপনসিভ গ্রিড) */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                    <div className="space-y-1">
-                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                        {lang === 'bn' ? 'নতুন পাসওয়ার্ড' : 'New Password'}
-                        <span className="text-rose-500 ml-1">*</span>
-                      </label>
-                      <div className="relative flex items-center">
-                        <input
-                          data-testid="new-password-input"
-                          type={showNewPassword ? 'text' : 'password'}
-                          required
-                          value={newPassword}
-                          onChange={(e) => setNewPassword(e.target.value)}
-                          placeholder={lang === 'bn' ? 'কমপক্ষে ৮ অক্ষর লিখুন' : 'At least 8 chars'}
-                          className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 pl-3.5 pr-11 text-xs sm:text-sm font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600 dark:focus:ring-emerald-500 transition-all"
-                        />
-                        <button
-                          type="button"
-                          data-testid="toggle-new-password-visibility"
-                          onClick={() => setShowNewPassword((prev) => !prev)}
-                          aria-label={showNewPassword ? 'Hide new password' : 'Show new password'}
-                          className="absolute right-1 top-1/2 -translate-y-1/2 p-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer rounded-lg transition-colors"
-                        >
-                          {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="space-y-1">
-                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                        {lang === 'bn' ? 'নতুন পাসওয়ার্ড নিশ্চিত করুন' : 'Confirm New Password'}
-                        <span className="text-rose-500 ml-1">*</span>
-                      </label>
-                      <div className="relative flex items-center">
-                        <input
-                          data-testid="confirm-new-password-input"
-                          type={showConfirmPassword ? 'text' : 'password'}
-                          required
-                          value={confirmNewPassword}
-                          onChange={(e) => setConfirmNewPassword(e.target.value)}
-                          placeholder={lang === 'bn' ? 'নতুন পাসওয়ার্ডটি আবার লিখুন' : 'Re-enter new password'}
-                          className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 pl-3.5 pr-11 text-xs sm:text-sm font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600 dark:focus:ring-emerald-500 transition-all"
-                        />
-                        <button
-                          type="button"
-                          data-testid="toggle-confirm-password-visibility"
-                          onClick={() => setShowConfirmPassword((prev) => !prev)}
-                          aria-label={showConfirmPassword ? 'Hide confirmed password' : 'Show confirmed password'}
-                          className="absolute right-1 top-1/2 -translate-y-1/2 p-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer rounded-lg transition-colors"
-                        >
-                          {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* ACTION BUTTONS (মোবাইলে ফুল-উইডথ ও ট্যাপ-বান্ধব) */}
-                  <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2 pt-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowChangePasswordForm(false);
-                        setCurrentPassword('');
-                        setNewPassword('');
-                        setConfirmNewPassword('');
-                        setChangePassError('');
-                        setChangePassSuccess('');
-                      }}
-                      className="w-full sm:w-auto min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm font-semibold text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white text-center cursor-pointer transition-colors"
-                    >
-                      {lang === 'bn' ? 'বাতিল' : 'Cancel'}
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={isUpdatingPass}
-                      data-testid="submit-change-password-btn"
-                      className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 active:scale-[0.99] disabled:opacity-60 text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-all cursor-pointer shadow-sm"
-                    >
-                      <Lock className="w-4 h-4 shrink-0" />
-                      <span>
-                        {isUpdatingPass
-                          ? lang === 'bn' ? 'আপডেট হচ্ছে...' : 'Updating...'
-                          : lang === 'bn' ? 'পাসওয়ার্ড নিশ্চিত করুন' : 'Confirm & Update Password'}
-                      </span>
-                    </button>
-                  </div>
-                </form>
-              )}
-            </div>
-
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 space-y-6">
+          <div className="space-y-6">
             {/* SECTION 2: JOB & DESIGNATION DETAILS */}
             <div className="p-4 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 space-y-4">
               <div className="flex items-center justify-between gap-2">
@@ -2233,6 +1977,7 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
               </div>
             </div>
           </div>
+        </div>
         </div>
       )}
 

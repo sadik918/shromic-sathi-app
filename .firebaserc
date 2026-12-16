@@ -1,0 +1,23 @@
+{
+  "projects": {
+    "default": "gen-lang-client-0524311670",
+    "test": "gen-lang-client-0524311670",
+    "production": "shromik-sathi"
+  },
+  "targets": {
+    "gen-lang-client-0524311670": {
+      "hosting": {
+        "test": [
+          "gen-lang-client-0524311670"
+        ]
+      }
+    },
+    "shromik-sathi": {
+      "hosting": {
+        "production": [
+          "shromik-sathi"
+        ]
+      }
+    }
+  }
+}

@@ -19,6 +19,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useData } from '../context/DataContext';
+import { isProductionEnvironment } from '../firebase';
 import type { AttendanceStatus, LeaveCategory } from '../types';
 import {
   formatBDT,
@@ -820,7 +821,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ onExportCSV }) => {
             onActionClick={() => openAttendanceModalForDate()}
             actionLabelBn="হাজিরা দিন"
             actionLabelEn="Mark Attendance"
-            onSeedSampleData={!isReadOnlyDemo ? () => void seedSampleDemoData() : undefined}
+            onSeedSampleData={
+              !isReadOnlyDemo && !isProductionEnvironment
+                ? () => void seedSampleDemoData()
+                : undefined
+            }
             dataTestId="reports-attendance-pie-card"
           />
 
@@ -983,7 +988,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ onExportCSV }) => {
             onActionClick={() => openAttendanceModalForDate()}
             actionLabelBn="ছুটি যোগ করুন"
             actionLabelEn="Log Leave"
-            onSeedSampleData={!isReadOnlyDemo ? () => void seedSampleDemoData() : undefined}
+            onSeedSampleData={
+              !isReadOnlyDemo && !isProductionEnvironment
+                ? () => void seedSampleDemoData()
+                : undefined
+            }
             dataTestId="reports-leave-pie-card"
           />
 

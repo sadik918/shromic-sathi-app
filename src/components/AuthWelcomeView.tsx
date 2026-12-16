@@ -23,6 +23,11 @@ import { validateSignupTermsAcceptance } from '../utils/termsContent';
 import { LoginFeaturesSection } from './LoginFeaturesSection';
 import { LoginFooter } from './LoginFooter';
 import { LoginPhoneShowcase } from './LoginPhoneShowcase';
+import {
+  MIN_ACCOUNT_PASSWORD_LENGTH,
+  isValidTotpCode,
+  sanitizeTotpCodeInput,
+} from '../utils/authSecurityLogic';
 
 export interface AuthWelcomeViewProps {
   openForgotPasswordOnMount?: boolean;
@@ -38,12 +43,19 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
     loginWithCredentials,
     signUpWithCredentials,
     sendPasswordReset,
+    pendingGoogleLink,
+    completePendingGoogleLinkWithPassword,
+    cancelPendingGoogleLink,
+    pendingMfaChallenge,
+    completeMfaSignIn,
+    cancelMfaSignIn,
     initialAuthMode,
     clearInitialAuthMode,
     lang,
     setLang,
     darkMode,
     toggleDarkMode,
+    firebaseSetupError,
   } = useData();
 
   const [authMode, setAuthMode] = useState<'signin' | 'signup'>(initialAuthMode || 'signin');
@@ -61,6 +73,17 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
   const [isGoogleSubmitting, setIsGoogleSubmitting] = useState(false);
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [showTermsModal, setShowTermsModal] = useState(false);
+
+  // Pending Google Account Link Password Modal State
+  const [linkPassword, setLinkPassword] = useState('');
+  const [showLinkPassword, setShowLinkPassword] = useState(false);
+  const [linkSubmitting, setLinkSubmitting] = useState(false);
+  const [linkError, setLinkError] = useState('');
+
+  // Pending Real Firebase 2FA (TOTP) Sign-In Modal State
+  const [mfaCode, setMfaCode] = useState('');
+  const [mfaSubmitting, setMfaSubmitting] = useState(false);
+  const [mfaError, setMfaError] = useState('');
 
   // Forgot Password modal state
   const [showResetModal, setShowResetModal] = useState(false);
@@ -192,11 +215,11 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
     if (!password) {
       nextFieldErrors.password =
         lang === 'bn' ? 'অনুগ্রহ করে পাসওয়ার্ড লিখুন।' : 'Please enter your password.';
-    } else if (authMode === 'signup' && password.length < 8) {
+    } else if (authMode === 'signup' && password.length < MIN_ACCOUNT_PASSWORD_LENGTH) {
       nextFieldErrors.password =
         lang === 'bn'
-          ? 'পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে।'
-          : 'Password must be at least 8 characters long.';
+          ? 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।'
+          : 'Password must be at least 6 characters long.';
     }
 
     if (Object.keys(nextFieldErrors).length > 0) {
@@ -259,6 +282,48 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
       setResetError(err instanceof Error ? err.message : String(err));
     } finally {
       setResetSubmitting(false);
+    }
+  };
+
+  const handlePendingGoogleLinkSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLinkError('');
+    if (!linkPassword) {
+      setLinkError(
+        lang === 'bn' ? 'অনুগ্রহ করে আপনার অ্যাকাউন্টের পাসওয়ার্ড লিখুন।' : 'Please enter your account password.'
+      );
+      return;
+    }
+    setLinkSubmitting(true);
+    try {
+      await completePendingGoogleLinkWithPassword(linkPassword);
+      setLinkPassword('');
+    } catch (err) {
+      setLinkError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLinkSubmitting(false);
+    }
+  };
+
+  const handlePendingMfaSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMfaError('');
+    if (!isValidTotpCode(mfaCode)) {
+      setMfaError(
+        lang === 'bn'
+          ? 'Authenticator অ্যাপের ৬ সংখ্যার কোডটি লিখুন।'
+          : 'Enter the 6-digit code from your authenticator app.'
+      );
+      return;
+    }
+    setMfaSubmitting(true);
+    try {
+      await completeMfaSignIn(mfaCode);
+      setMfaCode('');
+    } catch (err) {
+      setMfaError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setMfaSubmitting(false);
     }
   };
 
@@ -466,6 +531,16 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
                 </p>
               </div>
 
+              {firebaseSetupError && (
+                <div
+                  role="alert"
+                  data-testid="firebase-setup-error-banner"
+                  className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 text-xs font-semibold text-amber-950 dark:text-amber-200 leading-relaxed"
+                >
+                  {lang === 'bn' ? firebaseSetupError.messageBn : firebaseSetupError.messageEn}
+                </div>
+              )}
+
               {authError && (
                 <div
                   role="alert"
@@ -672,8 +747,8 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
                       placeholder={
                         authMode === 'signup'
                           ? lang === 'bn'
-                            ? 'কমপক্ষে ৮ অক্ষরের পাসওয়ার্ড দিন'
-                            : 'At least 8 characters'
+                            ? 'কমপক্ষে ৬ অক্ষরের পাসওয়ার্ড দিন'
+                            : 'At least 6 characters'
                           : lang === 'bn'
                           ? 'পাসওয়ার্ড লিখুন'
                           : 'Enter password'
@@ -699,7 +774,7 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
                       data-testid="password-rule-hint"
                       className="mt-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400"
                     >
-                      {lang === 'bn' ? 'কমপক্ষে ৮ অক্ষর' : 'Minimum 8 characters'}
+                      {lang === 'bn' ? 'কমপক্ষে ৬ অক্ষর' : 'Minimum 6 characters'}
                     </p>
                   )}
                   {fieldErrors.password && (
@@ -970,6 +1045,201 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
         }}
         onClose={() => setShowTermsModal(false)}
       />
+
+      {/* Google Account Linking Password Prompt (account-exists-with-different-credential) */}
+      {pendingGoogleLink && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="pending-google-link-modal"
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-[20px] p-4 shadow-xl space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/70 flex items-center justify-center">
+                  <Lock className="w-4 h-4 text-[#059669] dark:text-emerald-400" />
+                </div>
+                <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                  {lang === 'bn' ? 'একই অ্যাকাউন্টে Google যুক্ত করুন' : 'Connect Google to Your Account'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => {
+                  setLinkPassword('');
+                  setLinkError('');
+                  cancelPendingGoogleLink();
+                }}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs font-medium text-slate-600 dark:text-slate-300 leading-relaxed">
+              {lang === 'bn'
+                ? `${pendingGoogleLink.email} ইমেইলে আগে থেকে পাসওয়ার্ড অ্যাকাউন্ট আছে। একই অ্যাকাউন্ট খুলতে ও Google যুক্ত করতে একবার আপনার অ্যাকাউন্টের পাসওয়ার্ড দিন।`
+                : `An account with ${pendingGoogleLink.email} already exists. Enter your account password once to sign in and connect Google to the same account.`}
+            </p>
+
+            {linkError && (
+              <div
+                role="alert"
+                data-testid="pending-google-link-error"
+                className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-300"
+              >
+                {linkError}
+              </div>
+            )}
+
+            <form noValidate onSubmit={handlePendingGoogleLinkSubmit} className="space-y-3">
+              <div className="relative">
+                <input
+                  type={showLinkPassword ? 'text' : 'password'}
+                  data-testid="pending-google-link-password-input"
+                  autoComplete="current-password"
+                  value={linkPassword}
+                  onChange={(e) => setLinkPassword(e.target.value)}
+                  placeholder={lang === 'bn' ? 'অ্যাকাউন্টের পাসওয়ার্ড লিখুন' : 'Enter account password'}
+                  className="w-full min-h-[48px] pl-3.5 pr-11 rounded-2xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#059669]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowLinkPassword((v) => !v)}
+                  aria-label={showLinkPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  {showLinkPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+
+              <div className="flex flex-col-reverse sm:flex-row gap-2">
+                <button
+                  type="button"
+                  data-testid="pending-google-link-cancel-btn"
+                  onClick={() => {
+                    setLinkPassword('');
+                    setLinkError('');
+                    cancelPendingGoogleLink();
+                  }}
+                  className="w-full sm:w-auto min-h-[52px] px-4 rounded-[16px] border border-slate-200 dark:border-slate-700 text-sm font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  {lang === 'bn' ? 'বাতিল' : 'Cancel'}
+                </button>
+                <button
+                  type="submit"
+                  data-testid="pending-google-link-submit-btn"
+                  disabled={linkSubmitting}
+                  className="w-full sm:flex-1 min-h-[52px] px-5 rounded-[16px] bg-[#059669] hover:bg-[#047857] disabled:opacity-60 text-white text-sm font-bold cursor-pointer"
+                >
+                  {linkSubmitting
+                    ? lang === 'bn'
+                      ? 'যুক্ত হচ্ছে...'
+                      : 'Connecting...'
+                    : lang === 'bn'
+                    ? 'লগইন ও Google যুক্ত করুন'
+                    : 'Sign in & Connect Google'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Real Firebase 2FA Sign-In Challenge Modal (Only for Enrolled Users) */}
+      {pendingMfaChallenge && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="pending-mfa-challenge-modal"
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-[20px] p-4 shadow-xl space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/70 flex items-center justify-center">
+                  <KeyRound className="w-4 h-4 text-[#059669] dark:text-emerald-400" />
+                </div>
+                <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                  {lang === 'bn' ? 'টু-ফ্যাক্টর কোড দিন' : 'Enter Two-Factor Code'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => {
+                  setMfaCode('');
+                  setMfaError('');
+                  cancelMfaSignIn();
+                }}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs font-medium text-slate-600 dark:text-slate-300 leading-relaxed">
+              {lang === 'bn'
+                ? `${pendingMfaChallenge.emailHint ? `${pendingMfaChallenge.emailHint} অ্যাকাউন্টে প্রবেশ করতে ` : ''}আপনার Authenticator অ্যাপের ৬ সংখ্যার কোডটি লিখুন।`
+                : `Enter the 6-digit code from your authenticator app${pendingMfaChallenge.emailHint ? ` for ${pendingMfaChallenge.emailHint}` : ''}.`}
+            </p>
+
+            {mfaError && (
+              <div
+                role="alert"
+                data-testid="pending-mfa-error"
+                className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-300"
+              >
+                {mfaError}
+              </div>
+            )}
+
+            <form noValidate onSubmit={handlePendingMfaSubmit} className="space-y-3">
+              <input
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                data-testid="pending-mfa-code-input"
+                value={mfaCode}
+                onChange={(e) => setMfaCode(sanitizeTotpCodeInput(e.target.value))}
+                placeholder="123456"
+                className="w-full min-h-[48px] px-3.5 rounded-2xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono text-center tracking-[0.25em] text-base font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#059669]"
+              />
+
+              <div className="flex flex-col-reverse sm:flex-row gap-2">
+                <button
+                  type="button"
+                  data-testid="pending-mfa-cancel-btn"
+                  onClick={() => {
+                    setMfaCode('');
+                    setMfaError('');
+                    cancelMfaSignIn();
+                  }}
+                  className="w-full sm:w-auto min-h-[52px] px-4 rounded-[16px] border border-slate-200 dark:border-slate-700 text-sm font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  {lang === 'bn' ? 'বাতিল' : 'Cancel'}
+                </button>
+                <button
+                  type="submit"
+                  data-testid="pending-mfa-submit-btn"
+                  disabled={mfaSubmitting}
+                  className="w-full sm:flex-1 min-h-[52px] px-5 rounded-[16px] bg-[#059669] hover:bg-[#047857] disabled:opacity-60 text-white text-sm font-bold cursor-pointer"
+                >
+                  {mfaSubmitting
+                    ? lang === 'bn'
+                      ? 'যাচাই হচ্ছে...'
+                      : 'Verifying...'
+                    : lang === 'bn'
+                    ? 'যাচাই ও লগইন'
+                    : 'Verify & Sign In'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

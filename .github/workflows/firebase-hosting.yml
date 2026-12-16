@@ -1,5 +1,4 @@
-
-name: Deploy Shromik Sathi to Firebase Hosting
+name: Deploy Shromik Sathi TEST
 
 on:
   push:
@@ -12,7 +11,7 @@ permissions:
   contents: read
 
 jobs:
-  build_and_deploy:
+  build_and_deploy_test:
     runs-on: ubuntu-latest
 
     steps:
@@ -27,13 +26,30 @@ jobs:
       - name: Install dependencies
         run: npm install --legacy-peer-deps
 
-      - name: Build application
-        run: npm run build
+      - name: Typecheck and build application
+        run: |
+          npm run lint
+          npm run build
 
-      - name: Deploy to Firebase Hosting
-        uses: FirebaseExtended/action-hosting-deploy@v0
-        with:
-          repoToken: ${{ secrets.GITHUB_TOKEN }}
-          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
-          channelId: live
-          projectId: gen-lang-client-0524311670
+      - name: Install Firebase CLI
+        run: npm install -g firebase-tools
+
+      - name: Deploy Hosting and Firestore Rules to TEST
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_TEST }}
+        run: |
+          if [ -z "$FIREBASE_SERVICE_ACCOUNT_JSON" ]; then
+            echo "Missing required secret FIREBASE_SERVICE_ACCOUNT_TEST" >&2
+            exit 1
+          fi
+          SA_FILE="$RUNNER_TEMP/firebase-sa-test.json"
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$SA_FILE"
+          export GOOGLE_APPLICATION_CREDENTIALS="$SA_FILE"
+          firebase deploy \
+            --only "hosting:test,firestore:ai-studio-bcf4f937-8686-4b7f-8375-af9589cd1cf0" \
+            --project test \
+            --non-interactive
+
+      - name: Clean up temporary credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/firebase-sa-test.json"

@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { DataProvider, useData } from './context/DataContext';
+import { isTestEnvironment } from './firebase';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { BrandWordmark } from './components/BrandWordmark';
 import { AuthWelcomeView } from './components/AuthWelcomeView';
@@ -124,6 +125,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     cloudDataLoaded,
     cloudSyncError,
     clearCloudSyncError,
+    firebaseSetupError,
     isDemoMode,
     needsOnboarding,
     pendingWritesCount,
@@ -628,7 +630,11 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
   if (isAdminModeActive) {
     return (
-      <div className="min-h-screen lg:fixed lg:inset-0 lg:h-dvh lg:w-screen lg:overflow-hidden bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+      <div
+        className={`min-h-screen lg:fixed lg:inset-x-0 lg:bottom-0 lg:w-screen lg:overflow-hidden bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 ${
+          isTestEnvironment ? 'lg:top-8 lg:h-[calc(100dvh-32px)]' : 'lg:inset-0 lg:h-dvh'
+        }`}
+      >
         <Suspense
           fallback={
             <div className="min-h-screen flex items-center justify-center text-xs font-bold text-slate-500">
@@ -658,7 +664,11 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col pb-20 md:pb-8">
       {/* Top Navigation Bar: Logo + App Title + Sync/Offline Status on Left, Desktop Nav in Center, Month + Lang Icon + Theme Icon on Right */}
-      <header className="sticky top-0 z-30 h-14 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 no-print">
+      <header
+        className={`sticky ${
+          isTestEnvironment ? 'top-8' : 'top-0'
+        } z-30 h-14 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 no-print`}
+      >
         <div className="max-w-7xl mx-auto h-full px-2.5 sm:px-6 lg:px-8 flex items-center justify-between gap-1.5 sm:gap-4 lg:gap-6">
           {/* Zone 1: Brand Emblem + Wordmark + Offline Status Badge / Sync Status Icon */}
           <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink-0">
@@ -853,7 +863,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       {toastMsg && (
         <div
           role="status"
-          className="fixed top-16 left-4 right-4 sm:left-auto sm:right-4 sm:max-w-md z-50 rounded-xl bg-emerald-800 dark:bg-emerald-900 border border-emerald-700/60 text-white px-4 py-2.5 text-xs font-semibold shadow-lg no-print"
+          className={`fixed ${
+            isTestEnvironment ? 'top-24' : 'top-16'
+          } left-4 right-4 sm:left-auto sm:right-4 sm:max-w-md z-50 rounded-xl bg-emerald-800 dark:bg-emerald-900 border border-emerald-700/60 text-white px-4 py-2.5 text-xs font-semibold shadow-lg no-print`}
         >
           {toastMsg}
         </div>
@@ -959,6 +971,18 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
       {/* Main Content Area */}
       <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-3 sm:py-5 overflow-x-clip">
+        {firebaseSetupError && (
+          <div
+            role="alert"
+            data-testid="firebase-setup-error-banner"
+            className="mb-3 rounded-2xl border border-rose-200 dark:border-rose-800/80 bg-rose-50 dark:bg-rose-950/50 px-3.5 py-3 text-xs text-rose-900 dark:text-rose-200 flex items-center gap-2.5 no-print"
+          >
+            <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+            <span className="font-semibold leading-snug">
+              {lang === 'bn' ? firebaseSetupError.messageBn : firebaseSetupError.messageEn}
+            </span>
+          </div>
+        )}
         {cloudSyncError && isOnline && (
           <div
             role="alert"

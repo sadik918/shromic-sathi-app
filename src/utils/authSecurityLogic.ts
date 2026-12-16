@@ -1,0 +1,380 @@
+import type { Language } from '../types';
+import { resolveVerifiedAdminSession } from './cloudSyncHelpers';
+
+export const MIN_ACCOUNT_PASSWORD_LENGTH = 6;
+
+export const IDENTITY_PLATFORM_MFA_REQUIRED_NOTE_BN =
+  '2FA চালু করতে Firebase-এ Identity Platform সক্রিয় করতে হবে';
+export const IDENTITY_PLATFORM_MFA_REQUIRED_NOTE_EN =
+  'To enable 2FA, Identity Platform must be activated in Firebase';
+
+export type SupportedLoginProviderId = 'google.com' | 'password';
+
+export interface AuthProviderSummary {
+  providerId: string;
+}
+
+export interface EnrolledMfaFactorSummary {
+  uid: string;
+  factorId: string;
+  displayName?: string | null;
+  enrollmentTime?: string;
+}
+
+export interface AuthUserSecuritySnapshot {
+  uid?: string | null;
+  email?: string | null;
+  emailVerified?: boolean;
+  providerData?: ReadonlyArray<AuthProviderSummary> | null;
+  enrolledFactors?: ReadonlyArray<EnrolledMfaFactorSummary> | null;
+}
+
+export interface LoginMethodsState {
+  email: string;
+  emailVerified: boolean;
+  providerIds: string[];
+  hasGoogle: boolean;
+  hasPassword: boolean;
+  canLinkGoogle: boolean;
+  canUnlinkGoogle: boolean;
+  canSetPassword: boolean;
+  canChangePassword: boolean;
+  googleStatusLabelBn: string;
+  googleStatusLabelEn: string;
+  passwordStatusLabelBn: string;
+  passwordStatusLabelEn: string;
+  enrolledTotpFactors: EnrolledMfaFactorSummary[];
+  isTotpEnrolled: boolean;
+}
+
+/**
+ * Extracts normalized unique provider IDs from a Firebase user's `providerData`
+ * (or fallback array). Never fabricates providers when none exist.
+ */
+export function extractProviderIds(
+  providerData?: ReadonlyArray<{ providerId?: string | null }> | null
+): string[] {
+  if (!Array.isArray(providerData)) return [];
+  const seen = new Set<string>();
+  for (const entry of providerData) {
+    const id = typeof entry?.providerId === 'string' ? entry.providerId.trim() : '';
+    if (id) {
+      seen.add(id);
+    }
+  }
+  return Array.from(seen);
+}
+
+/**
+ * Ensures at least one login method ALWAYS remains on the account.
+ * Unlinking Google is permitted strictly when `'password'` is already linked
+ * (and more than one provider remains).
+ */
+export function canUnlinkProvider(
+  targetProviderId: SupportedLoginProviderId,
+  providerIds: ReadonlyArray<string>
+): boolean {
+  const normalized = new Set(
+    providerIds.map((id) => (typeof id === 'string' ? id.trim() : '')).filter(Boolean)
+  );
+  if (!normalized.has(targetProviderId)) {
+    return false;
+  }
+  if (normalized.size <= 1) {
+    return false;
+  }
+  if (targetProviderId === 'google.com') {
+    return normalized.has('password');
+  }
+  return normalized.has('google.com');
+}
+
+/**
+ * Derives truthful Login Methods & 2FA state from the real Firebase auth user snapshot.
+ */
+export function resolveLoginMethodsState(
+  snapshot: AuthUserSecuritySnapshot | null | undefined
+): LoginMethodsState {
+  const email = (snapshot?.email || '').trim();
+  const providerIds = extractProviderIds(snapshot?.providerData);
+  const hasGoogle = providerIds.includes('google.com');
+  const hasPassword = providerIds.includes('password');
+  const enrolledTotpFactors = Array.isArray(snapshot?.enrolledFactors)
+    ? snapshot.enrolledFactors.filter((f) => f && typeof f.uid === 'string' && f.uid.length > 0)
+    : [];
+
+  return {
+    email,
+    emailVerified: Boolean(snapshot?.emailVerified),
+    providerIds,
+    hasGoogle,
+    hasPassword,
+    canLinkGoogle: !hasGoogle,
+    canUnlinkGoogle: canUnlinkProvider('google.com', providerIds),
+    canSetPassword: Boolean(email) && !hasPassword,
+    canChangePassword: hasPassword,
+    googleStatusLabelBn: hasGoogle ? 'সংযুক্ত' : 'সংযুক্ত নয়',
+    googleStatusLabelEn: hasGoogle ? 'Connected' : 'Not connected',
+    passwordStatusLabelBn: hasPassword ? 'সেট করা আছে' : 'সেট করা নেই',
+    passwordStatusLabelEn: hasPassword ? 'Set' : 'Not set',
+    enrolledTotpFactors,
+    isTotpEnrolled: enrolledTotpFactors.length > 0,
+  };
+}
+
+export interface PasswordValidationResult {
+  valid: boolean;
+  errorBn?: string;
+  errorEn?: string;
+}
+
+/**
+ * Validates setting a password for a Google-first user (min 6 characters + confirmation match).
+ */
+export function validateSetPasswordInput(params: {
+  newPassword: string;
+  confirmPassword: string;
+}): PasswordValidationResult {
+  const newPass = params.newPassword;
+  const confirmPass = params.confirmPassword;
+
+  if (!newPass) {
+    return {
+      valid: false,
+      errorBn: 'অনুগ্রহ করে নতুন পাসওয়ার্ড লিখুন।',
+      errorEn: 'Please enter a new password.',
+    };
+  }
+  if (newPass.length < MIN_ACCOUNT_PASSWORD_LENGTH) {
+    return {
+      valid: false,
+      errorBn: 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।',
+      errorEn: 'Password must be at least 6 characters long.',
+    };
+  }
+  if (!confirmPass) {
+    return {
+      valid: false,
+      errorBn: 'অনুগ্রহ করে পাসওয়ার্ড নিশ্চিত করুন।',
+      errorEn: 'Please confirm your password.',
+    };
+  }
+  if (newPass !== confirmPass) {
+    return {
+      valid: false,
+      errorBn: 'উভয় ঘরে পাসওয়ার্ড মিলছে না।',
+      errorEn: 'Passwords do not match.',
+    };
+  }
+  return { valid: true };
+}
+
+/**
+ * Validates changing an existing password ("পাসওয়ার্ড বদলান"):
+ * requires current password (when password provider exists), min 6 characters,
+ * new password distinct from current password, and confirmation match.
+ */
+export function validateChangePasswordInput(params: {
+  requiresCurrentPassword: boolean;
+  currentPassword: string;
+  newPassword: string;
+  confirmPassword: string;
+}): PasswordValidationResult {
+  const currentPass = params.currentPassword;
+  const newPass = params.newPassword;
+  const confirmPass = params.confirmPassword;
+
+  if (params.requiresCurrentPassword && !currentPass) {
+    return {
+      valid: false,
+      errorBn: 'অনুগ্রহ করে বর্তমান পাসওয়ার্ড লিখুন।',
+      errorEn: 'Please enter your current password.',
+    };
+  }
+  if (!newPass) {
+    return {
+      valid: false,
+      errorBn: 'অনুগ্রহ করে নতুন পাসওয়ার্ড লিখুন।',
+      errorEn: 'Please enter a new password.',
+    };
+  }
+  if (newPass.length < MIN_ACCOUNT_PASSWORD_LENGTH) {
+    return {
+      valid: false,
+      errorBn: 'নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।',
+      errorEn: 'New password must be at least 6 characters long.',
+    };
+  }
+  if (params.requiresCurrentPassword && currentPass === newPass) {
+    return {
+      valid: false,
+      errorBn: 'নতুন পাসওয়ার্ড বর্তমান পাসওয়ার্ড থেকে ভিন্ন হতে হবে।',
+      errorEn: 'New password must be different from your current password.',
+    };
+  }
+  if (!confirmPass) {
+    return {
+      valid: false,
+      errorBn: 'নতুন পাসওয়ার্ড নিশ্চিত করুন।',
+      errorEn: 'Please confirm your new password.',
+    };
+  }
+  if (newPass !== confirmPass) {
+    return {
+      valid: false,
+      errorBn: 'নতুন পাসওয়ার্ড দুটি মিলছে না।',
+      errorEn: 'New passwords do not match.',
+    };
+  }
+  return { valid: true };
+}
+
+export type MfaAvailabilityStatus =
+  | 'available'
+  | 'identity_platform_required'
+  | 'unverified_email'
+  | 'requires_recent_login'
+  | 'unknown_error';
+
+export interface MfaAvailabilityClassification {
+  status: MfaAvailabilityStatus;
+  mfaAvailable: boolean;
+  messageBn: string;
+  messageEn: string;
+}
+
+/**
+ * Classifies errors from Firebase Multi-Factor (`multiFactor(user).getSession()`,
+ * `TotpMultiFactorGenerator.generateSecret`, `enroll`, `unenroll`).
+ * Strictly flags `identity_platform_required` with the exact Bangla note when
+ * Identity Platform / MFA TOTP is not enabled on the Firebase project.
+ */
+export function classifyMfaAvailabilityError(err: unknown): MfaAvailabilityClassification {
+  const rawCode = String((err as { code?: unknown })?.code || '')
+    .trim()
+    .toLowerCase();
+  const rawMessage = String((err as { message?: unknown })?.message || '')
+    .trim()
+    .toLowerCase();
+
+  if (rawCode === 'auth/unverified-email' || rawMessage.includes('unverified_email')) {
+    return {
+      status: 'unverified_email',
+      mfaAvailable: true,
+      messageBn: '2FA চালু করার আগে আপনার ইমেইল যাচাই (Verify) করতে হবে।',
+      messageEn: 'Please verify your email address before enabling 2FA.',
+    };
+  }
+
+  if (rawCode === 'auth/requires-recent-login' || rawMessage.includes('requires_recent_login')) {
+    return {
+      status: 'requires_recent_login',
+      mfaAvailable: true,
+      messageBn: 'নিরাপত্তার জন্য পুনরায় লগইন যাচাই করতে হবে।',
+      messageEn: 'Please re-authenticate before continuing.',
+    };
+  }
+
+  const isIdentityPlatformDisabled =
+    rawCode === 'auth/operation-not-allowed' ||
+    rawCode === 'auth/admin-restricted-operation' ||
+    rawCode === 'auth/unsupported-first-factor' ||
+    rawCode === 'auth/missing-multi-factor-info' ||
+    rawCode === 'auth/configuration-not-found' ||
+    rawMessage.includes('operation_not_allowed') ||
+    rawMessage.includes('totp mfa is not enabled') ||
+    rawMessage.includes('mfa is not enabled') ||
+    rawMessage.includes('multi-factor') ||
+    rawMessage.includes('identity platform') ||
+    rawMessage.includes('insufficient_permission');
+
+  if (isIdentityPlatformDisabled) {
+    return {
+      status: 'identity_platform_required',
+      mfaAvailable: false,
+      messageBn: IDENTITY_PLATFORM_MFA_REQUIRED_NOTE_BN,
+      messageEn: IDENTITY_PLATFORM_MFA_REQUIRED_NOTE_EN,
+    };
+  }
+
+  return {
+    status: 'unknown_error',
+    mfaAvailable: false,
+    messageBn: IDENTITY_PLATFORM_MFA_REQUIRED_NOTE_BN,
+    messageEn: IDENTITY_PLATFORM_MFA_REQUIRED_NOTE_EN,
+  };
+}
+
+export function classifyTotpVerificationError(err: unknown, lang: Language): string {
+  const code = String((err as { code?: unknown })?.code || '')
+    .trim()
+    .toLowerCase();
+  const msg = String((err as { message?: unknown })?.message || '')
+    .trim()
+    .toLowerCase();
+
+  if (
+    code === 'auth/invalid-verification-code' ||
+    code === 'auth/totp-challenge-expired' ||
+    msg.includes('invalid_code') ||
+    msg.includes('invalid_verification_code')
+  ) {
+    return lang === 'bn'
+      ? '৬ সংখ্যার কোডটি সঠিক নয় বা মেয়াদ শেষ হয়েছে। আবার চেষ্টা করুন।'
+      : 'The 6-digit code is invalid or expired. Please try again.';
+  }
+  if (code === 'auth/code-expired' || code === 'auth/multi-factor-session-expired') {
+    return lang === 'bn'
+      ? 'সেশন মেয়াদ শেষ হয়েছে। অনুগ্রহ করে আবার শুরু করুন।'
+      : 'Verification session expired. Please start again.';
+  }
+  if (code === 'auth/maximum-second-factor-count-exceeded') {
+    return lang === 'bn'
+      ? 'সর্বোচ্চ সংখ্যক 2FA মেথড ইতিমধ্যে যুক্ত আছে।'
+      : 'Maximum number of 2FA methods already enrolled.';
+  }
+  if (code === 'auth/requires-recent-login') {
+    return lang === 'bn'
+      ? 'নিরাপত্তার জন্য পুনরায় যাচাই করে আবার চেষ্টা করুন।'
+      : 'Please re-authenticate and try again.';
+  }
+  if (code === 'auth/operation-not-allowed' || msg.includes('operation_not_allowed')) {
+    return lang === 'bn'
+      ? IDENTITY_PLATFORM_MFA_REQUIRED_NOTE_BN
+      : IDENTITY_PLATFORM_MFA_REQUIRED_NOTE_EN;
+  }
+  return lang === 'bn'
+    ? '2FA যাচাই সম্পন্ন করা যায়নি। আবার চেষ্টা করুন।'
+    : '2FA verification could not be completed. Please try again.';
+}
+
+/**
+ * Pure consistency verifier proving role/admin status depends strictly on the
+ * account's identity/Firestore `/admins/{uid}` record and NEVER on login provider.
+ */
+export function resolveRoleIndependentlyOfLoginMethod(params: {
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+  providerData: ReadonlyArray<AuthProviderSummary>;
+  hasAdminsDoc: boolean;
+  isReadOnlyDemo?: boolean;
+}): 'admin' | 'user' {
+  const isAdmin = resolveVerifiedAdminSession({
+    user: {
+      email: params.email,
+      emailVerified: params.emailVerified,
+    },
+    hasAdminsDoc: params.hasAdminsDoc,
+    isReadOnlyDemo: params.isReadOnlyDemo,
+  });
+  return isAdmin ? 'admin' : 'user';
+}
+
+export function sanitizeTotpCodeInput(raw: string): string {
+  return raw.replace(/\D/g, '').slice(0, 6);
+}
+
+export function isValidTotpCode(raw: string): boolean {
+  return /^\d{6}$/.test(raw.trim());
+}

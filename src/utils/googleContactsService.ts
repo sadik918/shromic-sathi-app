@@ -17,12 +17,14 @@ let cachedAccessToken: string | null = null;
 let tokenExpiryTime: number | null = null;
 
 // Clear cached token when auth state changes (e.g., on sign out)
-onAuthStateChanged(auth, (user) => {
-  if (!user) {
-    cachedAccessToken = null;
-    tokenExpiryTime = null;
-  }
-});
+if ((auth as unknown as { app?: unknown })?.app) {
+  onAuthStateChanged(auth, (user) => {
+    if (!user) {
+      cachedAccessToken = null;
+      tokenExpiryTime = null;
+    }
+  });
+}
 
 /**
  * Requests or retrieves a cached OAuth access token for Google Contacts API.

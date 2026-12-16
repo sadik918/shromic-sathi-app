@@ -7,7 +7,7 @@ import { toBengaliDigits } from './calculations';
 
 export type AnnouncementStatus = PlatformAnnouncement['status'];
 
-export type AdminSettingsSubTab = 'notices' | 'features' | 'policy' | 'social' | 'demo';
+export type AdminSettingsSubTab = 'notices' | 'features' | 'policy' | 'social' | 'security' | 'demo';
 
 export interface NoticeTemplate {
   id: string;

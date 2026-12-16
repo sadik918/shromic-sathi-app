@@ -704,6 +704,16 @@ export function mapFirebaseAuthError(err: unknown, lang: Language): string {
       ? 'ইমেইল/পাসওয়ার্ড সাইন-ইন সক্রিয় নেই। Google দিয়ে সাইন-ইন করুন অথবা Firebase Console থেকে Email/Password চালু করুন।'
       : 'Email/Password sign-in is not enabled. Use Google Sign-In or enable Email/Password in Firebase Console.';
   }
+  if (code === 'auth/configuration-not-found' || message.includes('CONFIGURATION_NOT_FOUND')) {
+    return lang === 'bn'
+      ? 'এই প্রোজেক্টের Firebase Authentication এখনো চালু করা হয়নি। অনুগ্রহ করে অ্যাডমিনকে Firebase Console থেকে Authentication সক্রিয় করতে বলুন।'
+      : 'Firebase Authentication is not enabled for this project yet. Please enable Authentication in Firebase Console.';
+  }
+  if (code === 'auth/project-not-found' || code === 'auth/invalid-api-key') {
+    return lang === 'bn'
+      ? 'ফায়ারবেস প্রোজেক্ট কনফিগারেশন সঠিক নয় বা প্রোজেক্ট পাওয়া যায়নি।'
+      : 'Firebase project configuration is invalid or the project was not found.';
+  }
 
   return lang === 'bn'
     ? 'লগইন বা রেজিস্ট্রেশন সম্পন্ন করা যায়নি। আবার চেষ্টা করুন।'

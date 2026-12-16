@@ -36,6 +36,7 @@ import {
 } from '../utils/adminSystemHelpers';
 import { AdminCalculatorGovernanceSection } from './AdminCalculatorGovernanceSection';
 import { AdminSocialLinksCard } from './AdminSocialLinksCard';
+import { LoginSecurityCard } from './LoginSecurityCard';
 
 interface AdminSettingsSectionProps {
   store: AdminStoreState;
@@ -198,6 +199,12 @@ export const AdminSettingsSection: React.FC<AdminSettingsSectionProps> = ({
       labelBn: 'সোশ্যাল লিংক',
       labelEn: 'Social Links',
       icon: <Share2 className="w-4 h-4 shrink-0" />,
+    },
+    {
+      id: 'security',
+      labelBn: 'লগইন ও নিরাপত্তা',
+      labelEn: 'Login & Security',
+      icon: <ShieldCheck className="w-4 h-4 shrink-0" />,
     },
   ];
 
@@ -963,6 +970,15 @@ export const AdminSettingsSection: React.FC<AdminSettingsSectionProps> = ({
       {subTab === 'social' && (
         <div className="max-w-xl">
           <AdminSocialLinksCard lang={lang} />
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 5: লগইন ও নিরাপত্তা (LOGIN & SECURITY) */}
+      {/* ================================================================= */}
+      {subTab === 'security' && (
+        <div className="-mx-3 px-4 sm:mx-0 sm:px-0">
+          <LoginSecurityCard />
         </div>
       )}
     </div>
