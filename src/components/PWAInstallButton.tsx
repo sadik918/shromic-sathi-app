@@ -268,7 +268,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
           disabled={isInstalling}
           onClick={handleInstallClick}
           aria-label={lang === 'bn' ? 'অ্যাপ ইনস্টল করুন' : 'Install App'}
-          className="w-full min-h-[46px] px-5 py-2.5 rounded-2xl border border-white/35 hover:border-white/60 bg-white/10 hover:bg-white/18 active:scale-[0.99] text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-all whitespace-nowrap cursor-pointer backdrop-blur-xs disabled:opacity-60"
+          className="w-full min-h-[48px] px-5 py-2.5 rounded-2xl border border-white/35 hover:border-white/60 bg-white/12 hover:bg-white/20 active:scale-[0.98] text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-all whitespace-nowrap cursor-pointer backdrop-blur-xs disabled:opacity-60"
         >
           {isInstalling ? (
             <Loader2 className="w-4 h-4 animate-spin shrink-0" />

@@ -416,7 +416,7 @@ export const LoginExtraFeatureCards: React.FC<LoginExtraFeatureCardsProps> = ({ 
   return (
     <div
       data-testid="extra-feature-cards-grid"
-      className={`mt-6 lg:mt-7 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 lg:gap-7 transition-[opacity,transform] duration-400 ease-out motion-reduce:transition-none ${
+      className={`mt-[14px] sm:mt-5 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-[14px] sm:gap-5 transition-[opacity,transform] duration-400 ease-out motion-reduce:transition-none ${
         visible ? 'opacity-100' : 'opacity-0 translate-y-3'
       }`}
     >

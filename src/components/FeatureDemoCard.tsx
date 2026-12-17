@@ -115,10 +115,10 @@ export const FeatureDemoCard: React.FC<FeatureDemoCardProps> = ({ feature, lang 
       data-testid={`feature-card-${feature.id}`}
       data-active-step={String(activeStep)}
       data-demo-paused={isDemoActive ? 'false' : 'true'}
-      className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/85 dark:border-slate-800 shadow-[0_14px_36px_-22px_rgba(15,23,42,0.14)] dark:shadow-[0_14px_36px_-20px_rgba(0,0,0,0.55)] overflow-hidden flex flex-col"
+      className="wow-fade-rise bg-white dark:bg-slate-900 rounded-[24px] border border-[#D1FAE5] dark:border-emerald-900/50 shadow-[0_14px_34px_-20px_rgba(6,78,59,0.14)] dark:shadow-[0_14px_36px_-20px_rgba(0,0,0,0.55)] overflow-hidden flex flex-col"
     >
       {/* 1. Feature Name Header (Logical Stack Order: Name -> Phone -> Description -> Steps) */}
-      <div className="px-5 pt-5 pb-3.5 text-center sm:text-left border-b border-slate-100/90 dark:border-slate-800/80">
+      <div className="px-[18px] pt-[18px] pb-3.5 text-center sm:text-left border-b border-[#D1FAE5]/70 dark:border-slate-800/80">
         <div className="flex items-baseline justify-center sm:justify-start gap-2">
           <span className="text-xs font-extrabold text-[#047857] dark:text-emerald-400 tabular-nums shrink-0">
             {isBn ? feature.indexBn : feature.indexEn}.
@@ -130,7 +130,7 @@ export const FeatureDemoCard: React.FC<FeatureDemoCardProps> = ({ feature, lang 
       </div>
 
       {/* 2. Medium Real-Phone Live Demo Stage */}
-      <div className="bg-emerald-50/55 dark:bg-slate-800/50 border-b border-slate-100 dark:border-slate-800/90 py-5 px-4 flex flex-col items-center">
+      <div className="bg-emerald-50/60 dark:bg-slate-800/50 border-b border-[#D1FAE5]/70 dark:border-slate-800/90 py-5 px-4 flex flex-col items-center">
         <div
           role="button"
           tabIndex={0}
@@ -208,7 +208,7 @@ export const FeatureDemoCard: React.FC<FeatureDemoCardProps> = ({ feature, lang 
             />
           ))}
           {isPausedByUser && (
-            <span className="ml-1.5 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+            <span className="ml-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
               {isBn ? 'বিরতি' : 'Paused'}
             </span>
           )}
@@ -216,13 +216,13 @@ export const FeatureDemoCard: React.FC<FeatureDemoCardProps> = ({ feature, lang 
       </div>
 
       {/* 3. Description + 4. Synced "How to Use" Steps */}
-      <div className="p-5 sm:p-6 flex-1 flex flex-col">
-        <p className="mb-4 text-[13px] text-slate-600 dark:text-slate-300 leading-relaxed text-center sm:text-left">
+      <div className="p-[18px] sm:p-5 flex-1 flex flex-col gap-[14px]">
+        <p className="text-[13px] text-slate-600 dark:text-slate-300 leading-relaxed text-center sm:text-left">
           {isBn ? feature.descBn : feature.descEn}
         </p>
 
-        <div className="mt-auto pt-3.5 border-t border-slate-100 dark:border-slate-800">
-          <p className="text-[11px] font-bold text-[#047857] dark:text-emerald-400 mb-2">
+        <div className="mt-auto pt-3.5 border-t border-[#D1FAE5]/70 dark:border-slate-800">
+          <p className="text-xs font-bold text-[#047857] dark:text-emerald-400 mb-2">
             {isBn ? 'কীভাবে ব্যবহার করবেন' : 'How to use'}
           </p>
           <ol className="space-y-1.5 text-xs leading-snug">
@@ -238,17 +238,17 @@ export const FeatureDemoCard: React.FC<FeatureDemoCardProps> = ({ feature, lang 
                   <button
                     type="button"
                     onClick={() => setActiveStep(i)}
-                    className={`w-full text-left flex items-start gap-2 rounded-xl px-2.5 py-2 transition-colors duration-200 cursor-pointer ${
+                    className={`w-full min-h-[48px] text-left flex items-center gap-2.5 rounded-2xl px-3 py-2 transition-all duration-200 active:scale-[0.98] cursor-pointer ${
                       isStepActive
-                        ? 'bg-emerald-50/90 dark:bg-emerald-950/55 ring-1 ring-[#047857]/25 dark:ring-emerald-400/30 text-slate-900 dark:text-white font-semibold'
-                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                        ? 'bg-emerald-50/90 dark:bg-emerald-950/55 ring-1 ring-[#059669]/30 dark:ring-emerald-400/30 text-slate-900 dark:text-white font-semibold'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-emerald-50/40 dark:hover:bg-slate-800/50'
                     }`}
                   >
                     <span
-                      className={`w-5 h-5 rounded-full text-[10.5px] font-extrabold flex items-center justify-center tabular-nums shrink-0 mt-0.5 transition-colors duration-200 ${
+                      className={`w-5 h-5 rounded-full text-[11px] font-extrabold flex items-center justify-center tabular-nums shrink-0 transition-colors duration-200 ${
                         isStepActive
-                          ? 'bg-[#047857] dark:bg-emerald-500 text-white'
-                          : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                          ? 'bg-[#059669] dark:bg-emerald-500 text-white'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
                       }`}
                     >
                       {isBn ? BN_STEP_NUMS[i] : i + 1}

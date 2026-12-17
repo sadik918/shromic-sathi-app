@@ -2,9 +2,9 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Award,
-  BarChart3,
-  Bell,
   Calendar,
+  CalendarCheck2,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
@@ -12,141 +12,86 @@ import {
   ChevronUp,
   Clock,
   Edit2,
-  Flag,
-  Moon,
+  FileBarChart2,
+  Flame,
+  Lock,
+  Minus,
+  Plus,
+  RotateCcw,
+  Settings,
   Sparkles,
-  Sun,
+  StickyNote,
+  Target,
   Trash2,
+  TrendingDown,
+  TrendingUp,
   X,
 } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import type {
   AttendanceRecord,
   AttendanceStatus,
+  Language,
   LeaveApplication,
-  LeaveApplicationStatus,
   LeaveApplicationType,
   LeaveCategory,
-  WorkShiftPattern,
+  OvertimeRecord,
 } from '../types';
-import { computeYearlyLeaveSummary, normalizeLeaveStatus } from '../utils/featureHelpers';
 import {
-  BANGLADESH_PUBLIC_HOLIDAYS,
   addHoursToTime,
-  calculateAttendanceBonusEligibility,
   calculateOvertimeEstimate,
-  evaluateCheckInPunctuality,
   evaluateMonthlyBonusLockForDate,
   formatBDT,
   formatNumber,
   getDefaultDateForMonth,
   getMissingRecordsForMonth,
   getPublicHolidayForDate,
-  getPublicHolidaysForMonth,
   isFutureDate,
   isFutureMonth,
+  isWeeklyOrPublicHoliday,
   resolveWorkerShiftForDate,
   roundCurrency,
-  summarizeAttendanceForMonth,
   toBengaliDigits,
   validateNotBeforeJoiningDate,
-  willDraftCrossLateBonusLimit,
 } from '../utils/calculations';
-import { formatDateReadable, formatDateSlashDMY, formatMonthLabel, T } from '../utils/i18n';
+import { stepMonthISO } from '../utils/calendarReminders';
 import {
-  getCalendarCellBadgeMeta,
-  getRemindersForCalendarDate,
-  stepMonthISO,
-} from '../utils/calendarReminders';
-import { CalendarDateReminderSection } from './CalendarDateReminderSection';
+  formatDateWithWeekday,
+  formatMonthLabel,
+} from '../utils/i18n';
+import { parseIncrementEntriesFromDocuments } from '../utils/salaryV2';
+import {
+  buildAttendanceCalendarGrid,
+  buildLeaveAllowanceDocumentPayload,
+  buildOvertimeMonthHeatmap,
+  buildOvertimeRateFormulaLine,
+  buildOtGoalDocumentPayload,
+  computeOtEntryCalculation,
+  computeOtGoalProgress,
+  computePreviousMonthOtComparison,
+  computeStrictLeaveForecast,
+  computeUnifiedAttendanceSummary,
+  computeUnifiedBonusState,
+  evaluateFridayWorkNote,
+  getLeaveAllowanceStorageKey,
+  getOtGoalStorageKey,
+  LEAVE_ALLOWANCE_DOC_MIME,
+  OT_GOAL_DOC_MIME,
+  parseLeaveAllowanceFromDocuments,
+  parseOtGoalFromDocuments,
+  type AttendanceCalendarCell,
+  type MonthlyOtGoalConfig,
+  type YearlyLeaveAllowanceConfig,
+} from '../utils/attendanceV2';
 import { DateInputDMY } from './DateInputDMY';
-import { MissingRecordsSection } from './MissingRecordsSection';
-import { AttendancePieChartCard } from './AnalyticsChartCards';
-import { buildHomeOverviewAnalytics } from '../utils/homeAnalytics';
-import { slicePreviewRecords } from '../utils/listPreview';
-import {
-  buildRecentAttendanceRows,
-  filterRecentAttendanceRows,
-  type RecentAttendanceFilter,
-  type RecentAttendanceRowStatus,
-} from '../utils/recentAttendanceTable';
-import {
-  TransparentSeeMoreFooter,
-  useResponsiveListLimit,
-} from './TransparentSeeMoreFooter';
 
-interface AttendanceViewProps {
+export interface AttendanceViewProps {
   initialSelectedDate?: string;
+  initialSubTab?: 'attendance' | 'overtime';
+  onSubTabChange?: (tab: 'attendance' | 'overtime') => void;
+  onOpenSettings?: () => void;
   onOpenReports?: () => void;
 }
-
-const STATUS_OPTIONS: Array<{
-  id: AttendanceStatus;
-  labelBn: string;
-  labelEn: string;
-  shortBn: string;
-  badgeColor: string;
-  cellColor: string;
-}> = [
-  {
-    id: 'present',
-    labelBn: 'উপস্থিত (Present)',
-    labelEn: 'Present',
-    shortBn: 'উপস্থিত',
-    badgeColor: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300',
-    cellColor: 'bg-emerald-500 text-white border-emerald-600',
-  },
-  {
-    id: 'late',
-    labelBn: 'দেরিতে উপস্থিত (Late)',
-    labelEn: 'Late',
-    shortBn: 'দেরি',
-    badgeColor: 'bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300',
-    cellColor: 'bg-amber-500 text-white border-amber-600',
-  },
-  {
-    id: 'approved_leave',
-    labelBn: 'অনুমোদিত ছুটি (Leave)',
-    labelEn: 'Approved Leave',
-    shortBn: 'ছুটি',
-    badgeColor: 'bg-blue-100 text-blue-800 dark:bg-blue-950/80 dark:text-blue-300',
-    cellColor: 'bg-blue-500 text-white border-blue-600',
-  },
-  {
-    id: 'weekly_holiday',
-    labelBn: 'সাপ্তাহিক ছুটি (শুক্রবার)',
-    labelEn: 'Weekly Holiday (Friday)',
-    shortBn: 'শুক্রবার ছুটি',
-    badgeColor: 'bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-300',
-    cellColor: 'bg-slate-600 text-white border-slate-700',
-  },
-  {
-    id: 'public_holiday',
-    labelBn: 'সরকারি ও উৎসব ছুটি',
-    labelEn: 'Public / Govt Holiday',
-    shortBn: 'সরকারি ছুটি',
-    badgeColor: 'bg-orange-100 text-orange-800 dark:bg-orange-950/80 dark:text-orange-300',
-    cellColor: 'bg-orange-500 text-white border-orange-600',
-  },
-  {
-    id: 'absent',
-    labelBn: 'অনুপস্থিত (Absent)',
-    labelEn: 'Absent',
-    shortBn: 'অনুপস্থিত',
-    badgeColor: 'bg-rose-100 text-rose-800 dark:bg-rose-950/80 dark:text-rose-300',
-    cellColor: 'bg-rose-500 text-white border-rose-600',
-  },
-];
-
-const LEAVE_CATEGORIES: Array<{ id: LeaveCategory; labelBn: string; labelEn: string }> = [
-  { id: 'none', labelBn: 'প্রযোজ্য নয়', labelEn: 'Not Applicable' },
-  { id: 'casual', labelBn: 'নৈমিত্তিক ছুটি (Casual - ১০ দিন)', labelEn: 'Casual Leave (10d)' },
-  { id: 'sick', labelBn: 'অসুস্থতাজনিত ছুটি (Sick - ১৪ দিন)', labelEn: 'Sick Leave (14d)' },
-  { id: 'festival', labelBn: 'উৎসব ছুটি (Festival - ১১ দিন)', labelEn: 'Festival Leave (11d)' },
-  { id: 'earned', labelBn: 'অর্জিত ছুটি (Earned Leave)', labelEn: 'Earned Leave' },
-  { id: 'maternity', labelBn: 'মাতৃত্বকালীন ছুটি (Maternity)', labelEn: 'Maternity Leave' },
-  { id: 'unpaid', labelBn: 'বিনা বেতনে ছুটি (Without Pay)', labelEn: 'Leave Without Pay' },
-];
 
 const WEEKDAY_HEADERS: Array<{ bn: string; en: string; isFriday?: boolean }> = [
   { bn: 'শনি', en: 'Sat' },
@@ -158,404 +103,571 @@ const WEEKDAY_HEADERS: Array<{ bn: string; en: string; isFriday?: boolean }> = [
   { bn: 'শুক্র', en: 'Fri', isFriday: true },
 ];
 
+const ATTENDANCE_STATUS_CHOICES: Array<{
+  id: AttendanceStatus;
+  labelBn: string;
+  labelEn: string;
+  shortBn: string;
+  shortEn: string;
+}> = [
+  { id: 'present', labelBn: 'উপস্থিত', labelEn: 'Present', shortBn: 'উপস্থিত', shortEn: 'Present' },
+  { id: 'late', labelBn: 'দেরি', labelEn: 'Late', shortBn: 'দেরি', shortEn: 'Late' },
+  { id: 'absent', labelBn: 'অনুপস্থিত', labelEn: 'Absent', shortBn: 'অনুপস্থিত', shortEn: 'Absent' },
+  {
+    id: 'approved_leave',
+    labelBn: 'অনুমোদিত ছুটি',
+    labelEn: 'Approved Leave',
+    shortBn: 'ছুটি',
+    shortEn: 'Leave',
+  },
+  {
+    id: 'weekly_holiday',
+    labelBn: 'সাপ্তাহিক ছুটি',
+    labelEn: 'Weekly Holiday',
+    shortBn: 'সাপ্তাহিক ছুটি',
+    shortEn: 'Weekly Off',
+  },
+  {
+    id: 'public_holiday',
+    labelBn: 'সরকারি ছুটি',
+    labelEn: 'Public Holiday',
+    shortBn: 'সরকারি ছুটি',
+    shortEn: 'Public Off',
+  },
+];
+
+const LEAVE_CATEGORY_OPTIONS: Array<{ id: LeaveCategory; labelBn: string; labelEn: string }> = [
+  { id: 'casual', labelBn: 'নৈমিত্তিক ছুটি', labelEn: 'Casual Leave' },
+  { id: 'sick', labelBn: 'অসুস্থতার ছুটি', labelEn: 'Sick Leave' },
+  { id: 'festival', labelBn: 'উৎসব ছুটি', labelEn: 'Festival Leave' },
+  { id: 'earned', labelBn: 'অর্জিত ছুটি', labelEn: 'Earned Leave' },
+  { id: 'maternity', labelBn: 'মাতৃত্বকালীন ছুটি', labelEn: 'Maternity Leave' },
+  { id: 'unpaid', labelBn: 'বিনা বেতনে ছুটি', labelEn: 'Unpaid Leave' },
+];
+
+const PLANNED_LEAVE_TYPE_OPTIONS: Array<{
+  id: LeaveApplicationType;
+  labelBn: string;
+  labelEn: string;
+}> = [
+  { id: 'casual', labelBn: 'নৈমিত্তিক ছুটি', labelEn: 'Casual' },
+  { id: 'sick', labelBn: 'অসুস্থতা ছুটি', labelEn: 'Sick' },
+  { id: 'festival', labelBn: 'উৎসব ছুটি', labelEn: 'Festival' },
+  { id: 'earned', labelBn: 'অর্জিত ছুটি', labelEn: 'Earned' },
+];
+
+function usePrefersReducedMotion(): boolean {
+  const [reduced, setReduced] = useState(false);
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    setReduced(mq.matches);
+    const onChange = (e: MediaQueryListEvent) => setReduced(e.matches);
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
+  return reduced;
+}
+
+function useCountUpNumber(target: number, durationMs = 600): number {
+  const reducedMotion = usePrefersReducedMotion();
+  const [value, setValue] = useState(() => (Number.isFinite(target) ? target : 0));
+  const rafRef = useRef<number | null>(null);
+  const startValRef = useRef<number>(target);
+
+  useEffect(() => {
+    const safeTarget = Number.isFinite(target) ? target : 0;
+    if (reducedMotion || typeof window === 'undefined') {
+      startValRef.current = safeTarget;
+      setValue(safeTarget);
+      return;
+    }
+
+    const from = startValRef.current;
+    if (Math.abs(safeTarget - from) < 0.01) {
+      setValue(safeTarget);
+      return;
+    }
+
+    const startTime = performance.now();
+    const tick = (now: number) => {
+      const elapsed = now - startTime;
+      const t = Math.min(1, elapsed / durationMs);
+      const eased = 1 - Math.pow(1 - t, 3);
+      const current = from + (safeTarget - from) * eased;
+      setValue(current);
+      if (t < 1) {
+        rafRef.current = window.requestAnimationFrame(tick);
+      } else {
+        startValRef.current = safeTarget;
+        setValue(safeTarget);
+      }
+    };
+
+    rafRef.current = window.requestAnimationFrame(tick);
+    return () => {
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+      }
+      startValRef.current = safeTarget;
+    };
+  }, [target, durationMs, reducedMotion]);
+
+  return value;
+}
+
+function formatOtHoursText(hours: number, totalMinutes: number | undefined, lang: Language): string {
+  const mins =
+    totalMinutes && totalMinutes > 0
+      ? Math.round(totalMinutes)
+      : Math.round((Number(hours) || 0) * 60);
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  if (m === 0) {
+    return `${formatNumber(h, lang)} ${lang === 'bn' ? 'ঘণ্টা' : 'hrs'}`;
+  }
+  if (h === 0) {
+    return `${formatNumber(m, lang)} ${lang === 'bn' ? 'মিনিট' : 'mins'}`;
+  }
+  return `${formatNumber(h, lang)} ${lang === 'bn' ? 'ঘণ্টা' : 'hrs'} ${formatNumber(m, lang)} ${
+    lang === 'bn' ? 'মিনিট' : 'mins'
+  }`;
+}
+
+function getStatusBadgeMeta(status: AttendanceStatus, lang: Language): {
+  label: string;
+  pillClass: string;
+} {
+  switch (status) {
+    case 'present':
+      return {
+        label: lang === 'bn' ? 'উপস্থিত' : 'Present',
+        pillClass:
+          'bg-emerald-100 text-[#064E3B] border-emerald-200 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-800',
+      };
+    case 'late':
+      return {
+        label: lang === 'bn' ? 'দেরি' : 'Late',
+        pillClass:
+          'bg-amber-100 text-amber-900 border-amber-200 dark:bg-amber-950/70 dark:text-amber-300 dark:border-amber-800',
+      };
+    case 'absent':
+      return {
+        label: lang === 'bn' ? 'অনুপস্থিত' : 'Absent',
+        pillClass:
+          'bg-rose-100 text-[#DC2626] border-rose-200 dark:bg-rose-950/70 dark:text-rose-300 dark:border-rose-800',
+      };
+    case 'approved_leave':
+      return {
+        label: lang === 'bn' ? 'অনুমোদিত ছুটি' : 'Approved Leave',
+        pillClass:
+          'bg-amber-100 text-amber-900 border-amber-200 dark:bg-amber-950/70 dark:text-amber-200 dark:border-amber-800',
+      };
+    case 'weekly_holiday':
+      return {
+        label: lang === 'bn' ? 'সাপ্তাহিক ছুটি' : 'Weekly Off',
+        pillClass:
+          'bg-emerald-50 text-slate-700 border-[#D1FAE5] dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
+      };
+    case 'public_holiday':
+      return {
+        label: lang === 'bn' ? 'সরকারি ছুটি' : 'Public Holiday',
+        pillClass:
+          'bg-amber-100 text-amber-950 border-amber-200 dark:bg-amber-950/70 dark:text-amber-200 dark:border-amber-800',
+      };
+  }
+}
+
 export const AttendanceView: React.FC<AttendanceViewProps> = ({
   initialSelectedDate,
+  initialSubTab,
+  onSubTabChange,
+  onOpenSettings,
   onOpenReports,
 }) => {
   const {
+    user,
+    cloudDataLoaded,
+    isDemoMode,
     todayISO,
     currentMonthISO,
     selectedMonth,
     setSelectedMonth,
     lang,
     profile,
-    overtime,
     attendance,
+    overtime,
     leaveApplications,
-    reminders,
+    salaryRecords,
+    payments,
+    documents,
     isProfileSetupIncomplete,
     reopenOnboarding,
     saveAttendance,
-    saveLeaveApplication,
-    updateLeaveApplicationStatus,
-    deleteLeaveApplication,
+    deleteAttendance,
     saveOvertime,
     deleteOvertime,
-    updateProfile,
-    saveReminder,
+    saveLeaveApplication,
+    deleteLeaveApplication,
+    saveVaultDocument,
+    deleteVaultDocument,
   } = useData();
-  const dict = T[lang];
 
-  // Sub-tab: Attendance Calendar vs Leave Records (ছুটির হিসাব)
-  const [attendanceTab, setAttendanceTab] = useState<'calendar' | 'leave_apps'>('calendar');
-  const [leaveStartDate, setLeaveStartDate] = useState(todayISO);
-  const [leaveEndDate, setLeaveEndDate] = useState(todayISO);
-  const [leaveAppType, setLeaveAppType] = useState<LeaveApplicationType>('casual');
-  const [leaveAppStatus, setLeaveAppStatus] = useState<'taken' | 'planned'>('taken');
-  const [leaveAppReason, setLeaveAppReason] = useState('');
-  const [leaveAppError, setLeaveAppError] = useState('');
-  const [editingLeaveId, setEditingLeaveId] = useState<string | null>(null);
-  const [leaveSummaryYear, setLeaveSummaryYear] = useState<number>(
-    () => Number(selectedMonth.slice(0, 4)) || Number(todayISO.slice(0, 4)) || 2026
-  );
-  const [confirmDeleteLeaveId, setConfirmDeleteLeaveId] = useState<string | null>(null);
+  const [subTab, setSubTab] = useState<'attendance' | 'overtime'>(initialSubTab || 'attendance');
 
   useEffect(() => {
-    const y = Number(selectedMonth.slice(0, 4));
-    if (Number.isFinite(y) && y > 2000) setLeaveSummaryYear(y);
-  }, [selectedMonth]);
+    if (initialSubTab && initialSubTab !== subTab) {
+      setSubTab(initialSubTab);
+    }
+  }, [initialSubTab]);
 
-  const yearlyLeaveBalances = useMemo(
+  const handleChangeSubTab = (next: 'attendance' | 'overtime') => {
+    setSubTab(next);
+    onSubTabChange?.(next);
+  };
+
+  type OtUndoAction =
+    | { kind: 'create'; date: string; approvedHours: number; estimatedEarnings: number }
+    | { kind: 'update'; id: string; prevRecord: OvertimeRecord };
+
+  const [toastMsg, setToastMsg] = useState('');
+  const [otUndoAction, setOtUndoAction] = useState<OtUndoAction | null>(null);
+  const [otUndoBusy, setOtUndoBusy] = useState(false);
+  const toastTimerRef = useRef<number | null>(null);
+  const showLocalToast = (msg: string, undoAction?: OtUndoAction | null, durationMs = 3600) => {
+    setToastMsg(msg);
+    setOtUndoAction(undoAction || null);
+    if (toastTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    if (typeof window !== 'undefined') {
+      toastTimerRef.current = window.setTimeout(() => {
+        setToastMsg('');
+        setOtUndoAction(null);
+        toastTimerRef.current = null;
+      }, durationMs);
+    }
+  };
+
+  const increments = useMemo(() => parseIncrementEntriesFromDocuments(documents), [documents]);
+
+  const summary = useMemo(
     () =>
-      computeYearlyLeaveSummary({
-        year: leaveSummaryYear,
+      computeUnifiedAttendanceSummary({
+        month: selectedMonth,
+        profile,
+        attendance,
+        overtime,
         leaveApplications,
-        attendance,
-        joiningDate: profile.joiningDate,
+        salaryRecords,
+        payments,
+        increments,
       }),
-    [leaveSummaryYear, leaveApplications, attendance, profile.joiningDate]
+    [selectedMonth, profile, attendance, overtime, leaveApplications, salaryRecords, payments, increments]
   );
 
-  const groupedLeaveApps = useMemo(() => {
-    const map = new Map<string, LeaveApplication[]>();
-    const sorted = [...leaveApplications].sort((a, b) => b.startDate.localeCompare(a.startDate));
-    for (const app of sorted) {
-      const mKey = (app.startDate || '').slice(0, 7) || selectedMonth;
-      const list = map.get(mKey) || [];
-      list.push(app);
-      map.set(mKey, list);
-    }
-    return Array.from(map.entries()).sort((a, b) => b[0].localeCompare(a[0]));
-  }, [leaveApplications, selectedMonth]);
-
-  const attAnalytics = useMemo(
+  const bonusState = useMemo(
     () =>
-      buildHomeOverviewAnalytics({
-        selectedMonth,
+      computeUnifiedBonusState({
+        month: selectedMonth,
+        profile,
+        attendance,
+      }),
+    [selectedMonth, profile, attendance]
+  );
+
+  const calendarGrid = useMemo(
+    () =>
+      buildAttendanceCalendarGrid({
+        month: selectedMonth,
+        todayISO,
         lang,
-        profile,
         attendance,
         overtime,
-        salaryRecords: [],
-        payments: [],
-        expenses: [],
-        savings: [],
-        loans: [],
+        leaveApplications,
+        weeklyHolidayDay: profile.weeklyHolidayDay || 'friday',
       }),
-    [selectedMonth, lang, profile, attendance, overtime]
+    [selectedMonth, todayISO, lang, attendance, overtime, leaveApplications, profile.weeklyHolidayDay]
   );
 
-  const isUpcomingMonth = isFutureMonth(selectedMonth, currentMonthISO);
-  const [selectedDate, setSelectedDate] = useState(() =>
-    initialSelectedDate && initialSelectedDate.startsWith(selectedMonth)
-      ? initialSelectedDate
-      : getDefaultDateForMonth(selectedMonth, todayISO)
-  );
-  const [status, setStatus] = useState<AttendanceStatus>('present');
-  const [leaveCategory, setLeaveCategory] = useState<LeaveCategory>('none');
-  const [checkIn, setCheckIn] = useState('08:00');
-  const [checkOut, setCheckOut] = useState('17:00');
-  const [notes, setNotes] = useState('');
-  const [entryOtHours, setEntryOtHours] = useState<number>(0);
-  const [entryHasBonus, setEntryHasBonus] = useState<boolean>(true);
-  const [isEditingAttendance, setIsEditingAttendance] = useState(false);
-  const [feedback, setFeedback] = useState('');
-  const [showShiftConfig, setShowShiftConfig] = useState(false);
-  const [showBonusConfig, setShowBonusConfig] = useState(false);
-  const [showAllAnnualHolidays, setShowAllAnnualHolidays] = useState(false);
-  const [isRecentListExpanded, setIsRecentListExpanded] = useState(false);
-  const [recentListFilter, setRecentListFilter] = useState<RecentAttendanceFilter>('all');
-  const attendancePreviewLimit = useResponsiveListLimit('attendance');
-  const editorFormRef = useRef<HTMLDivElement | null>(null);
-  const recentTableCardRef = useRef<HTMLDivElement | null>(null);
-  const autoPopulatedMonthsRef = useRef<Set<string>>(new Set());
-
-  useEffect(() => {
-    setIsRecentListExpanded(false);
-    setRecentListFilter('all');
-  }, [selectedMonth]);
-
-  useEffect(() => {
-    if (initialSelectedDate && initialSelectedDate.startsWith(selectedMonth)) {
-      setSelectedDate(initialSelectedDate);
-    }
-  }, [initialSelectedDate, selectedMonth]);
-
-  useEffect(() => {
-    if (!selectedDate.startsWith(selectedMonth)) {
-      if (initialSelectedDate && initialSelectedDate.startsWith(selectedMonth)) {
-        setSelectedDate(initialSelectedDate);
-      } else {
-        setSelectedDate(getDefaultDateForMonth(selectedMonth, todayISO));
-      }
-    }
-  }, [selectedMonth, todayISO, selectedDate, initialSelectedDate]);
-
-  const isSelectedDateFuture = isFutureDate(selectedDate, todayISO);
-  const isEntryLocked = isUpcomingMonth || isSelectedDateFuture;
-
-  const shiftPattern: WorkShiftPattern = profile.shiftPattern || 'day';
-  const dayShiftStart = profile.dayShiftStartTime || '08:00';
-  const nightShiftStart = profile.nightShiftStartTime || '20:00';
-  const rotationStart = profile.rotationStartDate || `${selectedMonth}-01`;
-
-  const resolvedShift = resolveWorkerShiftForDate(profile, selectedDate, 0);
-  const scheduledShiftForSelectedDate = {
-    activeShift: resolvedShift.activeShift,
-    startTime: resolvedShift.officeStartTime,
-    endTime: resolvedShift.defaultEndTime,
-    labelBn: resolvedShift.shiftLabelBn,
-    labelEn: resolvedShift.shiftLabelEn,
-  };
-
-  const monthAttendance = attendance
-    .filter((a) => a.month === selectedMonth)
-    .sort((a, b) => b.date.localeCompare(a.date));
-
-  const summary = summarizeAttendanceForMonth(monthAttendance);
-  const monthPublicHolidays = getPublicHolidaysForMonth(selectedMonth);
-  const selectedDateHoliday = getPublicHolidayForDate(selectedDate);
-  const missingEntries = getMissingRecordsForMonth(
-    selectedMonth,
-    attendance,
-    overtime,
-    profile.joiningDate,
-    todayISO
-  );
-
-  // Evaluate Attendance Bonus Eligibility
-  const bonusEvaluation = calculateAttendanceBonusEligibility({
-    recordsForMonth: monthAttendance,
-    profile,
-  });
-
-  // Evaluate whether THIS month's attendance bonus is already forfeited by OTHER dates in this month
-  const selectedDateBonusLock = useMemo(
+  const missingPastEntries = useMemo(
     () =>
-      evaluateMonthlyBonusLockForDate({
-        targetDate: selectedDate,
-        recordsForMonth: monthAttendance,
-        profile,
-      }),
-    [selectedDate, monthAttendance, profile]
-  );
-
-  const entryCrossesLateLimit = useMemo(
-    () =>
-      willDraftCrossLateBonusLimit({
-        lock: selectedDateBonusLock,
-        draftStatus: status,
-        draftCheckIn: checkIn,
-        targetDate: selectedDate,
-        profile,
-      }),
-    [selectedDateBonusLock, status, checkIn, selectedDate, profile]
-  );
-
-  const activeShiftCutoffTime =
-    scheduledShiftForSelectedDate.activeShift === 'night'
-      ? profile.nightBonusCutoffTime || profile.attendanceWindowEndNight || '20:05'
-      : profile.dayBonusCutoffTime || profile.attendanceWindowEndDay || '08:05';
-
-  // Evaluate Check-in Punctuality
-  const punctuality = evaluateCheckInPunctuality({
-    checkInTime: checkIn,
-    shiftStartTime: scheduledShiftForSelectedDate.startTime,
-    bonusCutoffTime: activeShiftCutoffTime,
-  });
-
-  // Selected date Attendance & Overtime records
-  const selectedDateAttendance = monthAttendance.find((a) => a.date === selectedDate);
-  const selectedDateOvertimeList = overtime.filter((o) => o.date === selectedDate);
-  const selectedDateOtHours = roundCurrency(
-    selectedDateOvertimeList.reduce((sum, o) => sum + (Number(o.approvedHours) || 0), 0)
-  );
-  const selectedDateOtEarnings = roundCurrency(
-    selectedDateOvertimeList.reduce((sum, o) => sum + (Number(o.estimatedEarnings) || 0), 0)
-  );
-
-  // Unified Recent Attendance Table (recorded statuses + unrecorded missing workdays + bonus-miss flags)
-  const recentAttendanceTable = useMemo(
-    () =>
-      buildRecentAttendanceRows({
+      getMissingRecordsForMonth(
         selectedMonth,
-        monthAttendance,
+        attendance,
         overtime,
-        missingEntries,
-        profile,
+        profile.joiningDate,
+        todayISO
+      ).filter((item) => item.isAttendanceMissing),
+    [selectedMonth, attendance, overtime, profile.joiningDate, todayISO]
+  );
+
+  const selectedYear = Number(selectedMonth.slice(0, 4)) || Number(todayISO.slice(0, 4)) || 2026;
+
+  // Leave Allowance & Strict Forecast
+  const [allowanceRefreshTick, setAllowanceRefreshTick] = useState(0);
+  const savedAllowance = useMemo(
+    () =>
+      parseLeaveAllowanceFromDocuments({
+        documents,
+        year: selectedYear,
+        uid: user?.uid,
       }),
-    [selectedMonth, monthAttendance, overtime, missingEntries, profile]
+    [documents, selectedYear, user?.uid, allowanceRefreshTick]
   );
 
-  const filteredRecentRows = useMemo(
-    () => filterRecentAttendanceRows(recentAttendanceTable.rows, recentListFilter),
-    [recentAttendanceTable.rows, recentListFilter]
+  const leaveForecast = useMemo(
+    () =>
+      computeStrictLeaveForecast({
+        year: selectedYear,
+        allowanceConfig: savedAllowance,
+        attendance,
+        leaveApplications,
+      }),
+    [selectedYear, savedAllowance, attendance, leaveApplications]
   );
 
-  const {
-    visibleItems: visibleRecentAttendanceRows,
-    hiddenCount: hiddenRecentAttendanceCount,
-    hasMore: hasMoreRecentAttendance,
-  } = useMemo(
-    () => slicePreviewRecords(filteredRecentRows, isRecentListExpanded, attendancePreviewLimit),
-    [filteredRecentRows, isRecentListExpanded, attendancePreviewLimit]
-  );
+  const [isLeaveCardExpanded, setIsLeaveCardExpanded] = useState(false);
+  const [isQuotaFormOpen, setIsQuotaFormOpen] = useState(false);
+  const [quotaCasual, setQuotaCasual] = useState('');
+  const [quotaSick, setQuotaSick] = useState('');
+  const [quotaFestival, setQuotaFestival] = useState('');
+  const [quotaEarned, setQuotaEarned] = useState('');
+  const [quotaError, setQuotaError] = useState('');
+  const [quotaSaving, setQuotaSaving] = useState(false);
 
-  const getRecentRowStatusMeta = (rowStatus: RecentAttendanceRowStatus) => {
-    if (rowStatus === 'missing') {
-      return {
-        labelBn: 'হাজিরা মিসিং',
-        labelEn: 'Attendance Missing',
-        badgeColor:
-          'bg-rose-100 text-rose-800 dark:bg-rose-950/90 dark:text-rose-200 border border-rose-200 dark:border-rose-800/80',
-      };
-    }
-    const found = STATUS_OPTIONS.find((s) => s.id === rowStatus);
-    return {
-      labelBn: found?.shortBn || 'উপস্থিত',
-      labelEn: found?.labelEn || 'Present',
-      badgeColor: found?.badgeColor || 'bg-slate-100 text-slate-800',
-    };
+  const handleOpenQuotaForm = () => {
+    setQuotaCasual(savedAllowance ? String(savedAllowance.casual) : '');
+    setQuotaSick(savedAllowance ? String(savedAllowance.sick) : '');
+    setQuotaFestival(savedAllowance ? String(savedAllowance.festival) : '');
+    setQuotaEarned(savedAllowance ? String(savedAllowance.earned) : '');
+    setQuotaError('');
+    setIsQuotaFormOpen(true);
   };
 
-  const showToast = (msg: string) => {
-    setFeedback(msg);
-    setTimeout(() => setFeedback(''), 3000);
-  };
-
-  const handleSelectDate = (dateStr: string) => {
-    setSelectedDate(dateStr);
-    setIsEditingAttendance(false);
-    const existing = monthAttendance.find((a) => a.date === dateStr);
-    const pubHoliday = getPublicHolidayForDate(dateStr);
-    const dayObj = new Date(`${dateStr}T00:00:00`);
-    const isFriday = dayObj.getDay() === 5;
-
-    // Prefill existing overtime hours for this date if present
-    const existingOtList = overtime.filter((o) => o.date === dateStr);
-    const otHours = existingOtList.reduce((s, o) => s + (Number(o.approvedHours) || 0), 0);
-    setEntryOtHours(otHours);
-
-    if (existing) {
-      setStatus(existing.status);
-      setLeaveCategory(existing.leaveCategory);
-      setCheckIn(existing.checkIn);
-      setCheckOut(existing.checkOut);
-      setNotes(existing.notes);
-      setEntryHasBonus(existing.hasAttendanceBonus !== false);
-    } else if (pubHoliday) {
-      setStatus('public_holiday');
-      setLeaveCategory('festival');
-      setCheckIn('');
-      setCheckOut('');
-      setNotes(lang === 'bn' ? pubHoliday.titleBn : pubHoliday.titleEn);
-      setEntryHasBonus(true);
-    } else if (isFriday) {
-      setStatus('weekly_holiday');
-      setLeaveCategory('none');
-      setCheckIn('');
-      setCheckOut('');
-      setNotes(lang === 'bn' ? 'শুক্রবার সাপ্তাহিক ছুটি' : 'Friday Weekly Holiday');
-      setEntryHasBonus(true);
-    } else {
-      setStatus('present');
-      setLeaveCategory('none');
-      setCheckIn('08:00');
-      setCheckOut('17:00');
-      setNotes('');
-      setEntryHasBonus(true);
-    }
-  };
-
-  const handleQuickAddOt = async (hours: number) => {
-    if (isProfileSetupIncomplete) {
-      try {
-        localStorage.setItem(
-          'shromik_sathi_pending_quick_entry_v1',
-          JSON.stringify({
-            source: 'attendance',
-            date: selectedDate,
-            status: 'present',
-            leaveCategory: 'none',
-            checkIn: checkIn || '08:00',
-            checkOut: checkOut || '17:00',
-            otHours: hours,
-            hasBonus: entryHasBonus,
-            notes: 'হাজিরা থেকে সরাসরি ওটি যোগ',
-          })
-        );
-      } catch {
-        // ignore storage errors
-      }
-      reopenOnboarding();
-      return;
-    }
-    if (isFutureMonth(selectedDate.slice(0, 7), currentMonthISO) || isFutureDate(selectedDate, todayISO)) {
-      showToast(
-        lang === 'bn'
-          ? 'আসন্ন মাস বা ভবিষ্যতের তারিখে ওভারটাইম যোগ করা যাবে না।'
-          : 'Cannot add overtime for future dates.'
-      );
-      return;
-    }
-    const preJoinOt = validateNotBeforeJoiningDate(selectedDate, profile.joiningDate, lang);
-    if (!preJoinOt.valid) {
-      showToast(preJoinOt.error || '');
-      return;
-    }
-    const wageBase = profile.otWageBase === 'gross' ? profile.grossSalary : profile.basicSalary;
-    const customRate = profile.otCalculationMode === 'manual' ? profile.otCustomHourlyRate : undefined;
-    const { hourlyRate, estimatedEarnings } = calculateOvertimeEstimate(
-      wageBase,
-      profile.otDivisor || 208,
-      profile.otMultiplier || 2,
-      hours,
-      customRate
-    );
-    const existingOt = overtime.find((o) => o.date === selectedDate);
-    const outTime = checkOut || '17:00';
-    await saveOvertime(
-      {
-        date: selectedDate,
-        month: selectedDate.slice(0, 7),
-        startTime: outTime,
-        endTime: addHoursToTime(outTime, hours),
-        breakMinutes: 0,
-        totalMinutes: Math.round(hours * 60),
-        approvedHours: hours,
-        basicSalarySnapshot: wageBase,
-        divisorSnapshot: profile.otDivisor || 208,
-        multiplierSnapshot: profile.otMultiplier || 2,
-        hourlyRateSnapshot: hourlyRate,
-        estimatedEarnings,
-        notes: 'হাজিরা থেকে সরাসরি ওটি যোগ',
-      },
-      existingOt?.id
-    );
-    setEntryOtHours(hours);
-    showToast(
-      lang === 'bn'
-        ? `${formatNumber(hours, 'bn', 1)} ঘণ্টা ওভারটাইম যোগ হয়েছে (+ ${formatBDT(estimatedEarnings, 'bn')})!`
-        : `Added ${hours}h overtime (+ ${formatBDT(estimatedEarnings, 'en')})!`
-    );
-  };
-
-  const handleSave = async (e: React.FormEvent) => {
+  const handleSaveQuota = async (e: React.FormEvent) => {
     e.preventDefault();
+    const parseNonNeg = (raw: string) => {
+      if (!raw.trim()) return 0;
+      const num = Number(raw);
+      return Number.isFinite(num) && num >= 0 ? Math.min(365, Math.round(num)) : NaN;
+    };
+    const casual = parseNonNeg(quotaCasual);
+    const sick = parseNonNeg(quotaSick);
+    const festival = parseNonNeg(quotaFestival);
+    const earned = parseNonNeg(quotaEarned);
+    if ([casual, sick, festival, earned].some((n) => Number.isNaN(n))) {
+      setQuotaError(
+        lang === 'bn' ? 'সঠিক দিনের সংখ্যা লিখুন (০ বা বেশি)।' : 'Enter valid non-negative days.'
+      );
+      return;
+    }
+    if (casual + sick + festival + earned === 0) {
+      setQuotaError(
+        lang === 'bn'
+          ? 'অন্তত একটি ছুটির কোটা ০-এর বেশি দিন লিখুন।'
+          : 'Please enter at least one leave quota greater than 0.'
+      );
+      return;
+    }
+
+    setQuotaSaving(true);
+    setQuotaError('');
+    try {
+      const config: YearlyLeaveAllowanceConfig = {
+        year: selectedYear,
+        casual,
+        sick,
+        festival,
+        earned,
+        updatedAtISO: new Date().toISOString(),
+      };
+      if (typeof window !== 'undefined') {
+        localStorage.setItem(getLeaveAllowanceStorageKey(user?.uid, selectedYear), JSON.stringify(config));
+      }
+      const existingDocs = documents.filter((d) => {
+        if (d.fileType !== LEAVE_ALLOWANCE_DOC_MIME) return false;
+        try {
+          const parsed = JSON.parse(d.fileData || '{}') as { year?: number };
+          return Number(parsed.year) === selectedYear;
+        } catch {
+          return false;
+        }
+      });
+      for (const oldDoc of existingDocs) {
+        await deleteVaultDocument(oldDoc.id);
+      }
+      await saveVaultDocument(buildLeaveAllowanceDocumentPayload(config));
+      setAllowanceRefreshTick((t) => t + 1);
+      setIsQuotaFormOpen(false);
+      showLocalToast(
+        lang === 'bn'
+          ? `${toBengaliDigits(selectedYear)} সালের ছুটির কোটা সংরক্ষিত হয়েছে।`
+          : `Leave quota saved for ${selectedYear}.`
+      );
+    } finally {
+      setQuotaSaving(false);
+    }
+  };
+
+  // ==================== DAY BOTTOM SHEET / MODAL STATE ====================
+  const [sheetDate, setSheetDate] = useState<string | null>(null);
+  const [isSheetEditing, setIsSheetEditing] = useState(true);
+  const [sheetStatus, setSheetStatus] = useState<AttendanceStatus>('present');
+  const [sheetLeaveCat, setSheetLeaveCat] = useState<LeaveCategory>('casual');
+  const [sheetOtHours, setSheetOtHours] = useState<number>(0);
+  const [sheetHasBonus, setSheetHasBonus] = useState<boolean>(true);
+  const [sheetNotes, setSheetNotes] = useState<string>('');
+  const [sheetPlannedLeaveType, setSheetPlannedLeaveType] = useState<LeaveApplicationType>('casual');
+  const [sheetPlannedReason, setSheetPlannedReason] = useState<string>('');
+  const [sheetError, setSheetError] = useState<string>('');
+  const [sheetSaving, setSheetSaving] = useState<boolean>(false);
+  const [confirmDeleteSheet, setConfirmDeleteSheet] = useState<boolean>(false);
+
+  const dedupedMonthAttendance = useMemo(() => {
+    const map = new Map<string, AttendanceRecord>();
+    for (const cell of calendarGrid.cells) {
+      if (cell.savedRecord) {
+        map.set(cell.dateISO, cell.savedRecord);
+      }
+    }
+    return map;
+  }, [calendarGrid.cells]);
+
+  const otByDateMap = useMemo(() => {
+    const map = new Map<string, OvertimeRecord[]>();
+    for (const rec of overtime) {
+      if (!rec.date) continue;
+      const arr = map.get(rec.date) || [];
+      arr.push(rec);
+      map.set(rec.date, arr);
+    }
+    return map;
+  }, [overtime]);
+
+  const plannedByDateMap = useMemo(() => {
+    const map = new Map<string, LeaveApplication>();
+    for (const cell of calendarGrid.cells) {
+      if (cell.plannedLeave) {
+        map.set(cell.dateISO, cell.plannedLeave);
+      }
+    }
+    return map;
+  }, [calendarGrid.cells]);
+
+  const openDaySheet = (dateISO: string) => {
+    if (!dateISO || !/^\d{4}-\d{2}-\d{2}$/.test(dateISO)) return;
+    const m = dateISO.slice(0, 7);
+    if (m !== selectedMonth) {
+      setSelectedMonth(m);
+    }
+    const existingAtt = dedupedMonthAttendance.get(dateISO) || attendance.find((a) => a.date === dateISO);
+    const existingOts = otByDateMap.get(dateISO) || [];
+    const existingPlanned = plannedByDateMap.get(dateISO);
+    const isFuture = isFutureDate(dateISO, todayISO);
+    const holidayCheck = isWeeklyOrPublicHoliday(dateISO, profile.weeklyHolidayDay || 'friday');
+
+    setSheetDate(dateISO);
+    setSheetError('');
+    setConfirmDeleteSheet(false);
+
+    if (isFuture) {
+      if (existingPlanned) {
+        setIsSheetEditing(false);
+        setSheetPlannedLeaveType(existingPlanned.leaveType || 'casual');
+        setSheetPlannedReason(existingPlanned.reason || '');
+      } else {
+        setIsSheetEditing(true);
+        setSheetPlannedLeaveType('casual');
+        setSheetPlannedReason('');
+      }
+      return;
+    }
+
+    if (existingAtt) {
+      setIsSheetEditing(false);
+      setSheetStatus(existingAtt.status);
+      setSheetLeaveCat(
+        existingAtt.leaveCategory && existingAtt.leaveCategory !== 'none'
+          ? existingAtt.leaveCategory
+          : 'casual'
+      );
+      const totalDayOt = roundCurrency(
+        existingOts.reduce((s, r) => s + (Number(r.approvedHours) || 0), 0)
+      );
+      setSheetOtHours(totalDayOt);
+      setSheetHasBonus(
+        bonusState.isEnabled ? existingAtt.hasAttendanceBonus !== false : false
+      );
+      setSheetNotes(existingAtt.notes || '');
+    } else {
+      setIsSheetEditing(true);
+      const defaultStatus: AttendanceStatus = holidayCheck.isWeeklyHoliday
+        ? 'weekly_holiday'
+        : holidayCheck.isPublicHoliday
+        ? 'public_holiday'
+        : 'present';
+      setSheetStatus(defaultStatus);
+      setSheetLeaveCat('casual');
+      setSheetOtHours(0);
+      setSheetHasBonus(bonusState.isEnabled);
+      setSheetNotes('');
+    }
+  };
+
+  useEffect(() => {
+    if (initialSelectedDate && /^\d{4}-\d{2}-\d{2}$/.test(initialSelectedDate)) {
+      if (subTab === 'overtime') {
+        setOtDate(initialSelectedDate);
+      } else {
+        openDaySheet(initialSelectedDate);
+      }
+    }
+  }, [initialSelectedDate]);
+
+  const sheetIsFuture = sheetDate ? isFutureDate(sheetDate, todayISO) : false;
+  const sheetExistingAtt = sheetDate && !sheetIsFuture
+    ? dedupedMonthAttendance.get(sheetDate) || attendance.find((a) => a.date === sheetDate)
+    : undefined;
+  const sheetExistingPlanned = sheetDate ? plannedByDateMap.get(sheetDate) : undefined;
+  const sheetExistingOts = sheetDate ? otByDateMap.get(sheetDate) || [] : [];
+  const sheetPublicHoliday = sheetDate ? getPublicHolidayForDate(sheetDate) : undefined;
+  const sheetBonusLock = useMemo(() => {
+    if (!sheetDate || !bonusState.isEnabled) return { isAlreadyMissedInMonth: false };
+    return evaluateMonthlyBonusLockForDate({
+      targetDate: sheetDate,
+      recordsForMonth: attendance,
+      profile,
+    });
+  }, [sheetDate, bonusState.isEnabled, attendance, profile]);
+
+  const sheetFridayWorkNote = useMemo(() => {
+    if (!sheetDate || sheetIsFuture) return null;
+    return evaluateFridayWorkNote({
+      dateISO: sheetDate,
+      status: sheetStatus,
+      weeklyHolidayDay: profile.weeklyHolidayDay || 'friday',
+      lang,
+    }).softNote;
+  }, [sheetDate, sheetIsFuture, sheetStatus, profile.weeklyHolidayDay, lang]);
+
+  const handleSaveDaySheet = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!sheetDate) return;
+    setSheetError('');
+
     if (isProfileSetupIncomplete) {
       try {
         localStorage.setItem(
           'shromik_sathi_pending_quick_entry_v1',
           JSON.stringify({
             source: 'attendance',
-            date: selectedDate,
-            status,
-            leaveCategory: status === 'approved_leave' ? leaveCategory : 'none',
-            checkIn: status === 'present' || status === 'late' ? checkIn : '',
-            checkOut: status === 'present' || status === 'late' ? checkOut : '',
-            otHours: status === 'present' || status === 'late' ? entryOtHours : 0,
-            hasBonus: entryHasBonus,
-            notes: notes.trim(),
+            date: sheetDate,
+            status: sheetStatus,
+            leaveCategory: sheetStatus === 'approved_leave' ? sheetLeaveCat : 'none',
+            otHours: sheetOtHours,
+            hasBonus: bonusState.isEnabled ? sheetHasBonus : undefined,
+            notes: sheetNotes.trim(),
           })
         );
       } catch {
@@ -564,90 +676,129 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       reopenOnboarding();
       return;
     }
-    if (isFutureMonth(selectedDate.slice(0, 7), currentMonthISO) || isFutureDate(selectedDate, todayISO)) {
-      showToast(
-        lang === 'bn'
-          ? 'আসন্ন মাস বা ভবিষ্যতের তারিখে উপস্থিতি যোগ বা এডিট করা যাবে না।'
-          : 'Cannot add or edit attendance for upcoming months or future dates.'
-      );
+
+    const joiningGuard = validateNotBeforeJoiningDate(sheetDate, profile.joiningDate, lang);
+    if (!joiningGuard.valid) {
+      setSheetError(joiningGuard.error || '');
       return;
     }
-    const preJoinAtt = validateNotBeforeJoiningDate(selectedDate, profile.joiningDate, lang);
-    if (!preJoinAtt.valid) {
-      showToast(preJoinAtt.error || '');
-      return;
-    }
-    const existing = monthAttendance.find((a) => a.date === selectedDate);
-    const effectiveBonusToSave =
-      status === 'present' || status === 'late'
-        ? selectedDateBonusLock.isAlreadyMissedInMonth || entryCrossesLateLimit
-          ? true
-          : entryHasBonus
-        : undefined;
 
-    await saveAttendance(
-      {
-        date: selectedDate,
-        month: selectedDate.slice(0, 7),
-        status,
-        leaveCategory: status === 'approved_leave' ? leaveCategory : 'none',
-        checkIn: status === 'present' || status === 'late' ? checkIn : '',
-        checkOut: status === 'present' || status === 'late' ? checkOut : '',
-        notes: notes.trim(),
-        hasAttendanceBonus: effectiveBonusToSave,
-      },
-      existing?.id
-    );
-
-    // If marked absent, remove any existing overtime on this date as overtime cannot occur when absent
-    if (status === 'absent') {
-      const existingOt = overtime.find((o) => o.date === selectedDate);
-      if (existingOt) {
-        await deleteOvertime(existingOt.id);
+    setSheetSaving(true);
+    try {
+      if (sheetIsFuture) {
+        await saveLeaveApplication(
+          {
+            startDate: sheetDate,
+            endDate: sheetDate,
+            totalDays: 1,
+            leaveType: sheetPlannedLeaveType,
+            reason: sheetPlannedReason.trim(),
+            status: 'planned',
+          },
+          sheetExistingPlanned?.id
+        );
+        setSheetDate(null);
+        showLocalToast(
+          lang === 'bn'
+            ? `${formatDateWithWeekday(sheetDate, 'bn')} তারিখের পরিকল্পিত ছুটি সংরক্ষিত হয়েছে।`
+            : `Planned leave saved for ${formatDateWithWeekday(sheetDate, 'en')}.`
+        );
+        return;
       }
-    }
 
-    // Also record overtime if hours specified and status is present/late
-    if (entryOtHours > 0 && (status === 'present' || status === 'late')) {
-      const wageBase = profile.otWageBase === 'gross' ? profile.grossSalary : profile.basicSalary;
-      const customRate = profile.otCalculationMode === 'manual' ? profile.otCustomHourlyRate : undefined;
-      const { hourlyRate, estimatedEarnings } = calculateOvertimeEstimate(
-        wageBase,
-        profile.otDivisor || 208,
-        profile.otMultiplier || 2,
-        entryOtHours,
-        customRate
-      );
-      const existingOt = overtime.find((o) => o.date === selectedDate);
-      const outTime = checkOut || '17:00';
-      await saveOvertime(
+      const isWorking = sheetStatus === 'present' || sheetStatus === 'late';
+      const shiftInfo = resolveWorkerShiftForDate(profile, sheetDate, sheetOtHours);
+      const effectiveBonus =
+        bonusState.isEnabled && !sheetBonusLock.isAlreadyMissedInMonth && isWorking
+          ? sheetHasBonus
+          : undefined;
+
+      await saveAttendance(
         {
-          date: selectedDate,
-          month: selectedDate.slice(0, 7),
-          startTime: outTime,
-          endTime: addHoursToTime(outTime, entryOtHours),
-          breakMinutes: 0,
-          totalMinutes: Math.round(entryOtHours * 60),
-          approvedHours: entryOtHours,
-          basicSalarySnapshot: wageBase,
-          divisorSnapshot: profile.otDivisor || 208,
-          multiplierSnapshot: profile.otMultiplier || 2,
-          hourlyRateSnapshot: hourlyRate,
-          estimatedEarnings,
-          notes: notes.trim() || 'হাজিরার সাথে যুক্ত ওভারটাইম',
+          date: sheetDate,
+          month: sheetDate.slice(0, 7),
+          status: sheetStatus,
+          leaveCategory: sheetStatus === 'approved_leave' ? sheetLeaveCat : 'none',
+          checkIn: isWorking ? shiftInfo.officeStartTime : '',
+          checkOut: isWorking ? shiftInfo.defaultEndTime : '',
+          notes: sheetNotes.trim(),
+          hasAttendanceBonus: effectiveBonus,
         },
-        existingOt?.id
+        sheetExistingAtt?.id
       );
-    }
 
-    setIsEditingAttendance(false);
-    showToast(
-      lang === 'bn'
-        ? `হাজিরা সংরক্ষিত হয়েছে${entryOtHours > 0 ? ` (ওভারটাইম: ${formatNumber(entryOtHours, 'bn', 1)} ঘণ্টা)` : ''}!`
-        : `Attendance saved${entryOtHours > 0 ? ` with ${entryOtHours}h overtime` : ''}!`
-    );
+      // Handle OT from the day sheet cleanly with exact-to-paisa calculation
+      if (isWorking && sheetOtHours > 0) {
+        const calc = computeOtEntryCalculation({
+          profile,
+          hours: sheetOtHours,
+          isHolidayDouble: false,
+        });
+        const primaryOt = sheetExistingOts[0];
+        await saveOvertime(
+          {
+            date: sheetDate,
+            month: sheetDate.slice(0, 7),
+            startTime: shiftInfo.officeStartTime,
+            endTime: addHoursToTime(shiftInfo.officeStartTime, 9 + sheetOtHours),
+            breakMinutes: 0,
+            totalMinutes: Math.round(sheetOtHours * 60),
+            approvedHours: sheetOtHours,
+            basicSalarySnapshot: calc.wageBase,
+            divisorSnapshot: calc.divisor,
+            multiplierSnapshot: calc.multiplier,
+            hourlyRateSnapshot: calc.hourlyRate,
+            estimatedEarnings: calc.estimatedEarnings,
+            notes: primaryOt?.notes || sheetNotes.trim(),
+          },
+          primaryOt?.id
+        );
+      } else if ((!isWorking || sheetOtHours === 0) && sheetExistingOts.length > 0 && isSheetEditing) {
+        // If user explicitly set OT to 0 or changed status to Absent/Leave/Holiday while editing
+        for (const otRec of sheetExistingOts) {
+          await deleteOvertime(otRec.id);
+        }
+      }
+
+      setSheetDate(null);
+      showLocalToast(
+        lang === 'bn'
+          ? `${formatDateWithWeekday(sheetDate, 'bn')} তারিখের হাজিরা সংরক্ষিত হয়েছে।`
+          : `Attendance saved for ${formatDateWithWeekday(sheetDate, 'en')}.`
+      );
+    } finally {
+      setSheetSaving(false);
+    }
   };
 
+  const handleConfirmDeleteSheet = async () => {
+    if (!sheetDate) return;
+    setSheetSaving(true);
+    try {
+      if (sheetIsFuture && sheetExistingPlanned) {
+        await deleteLeaveApplication(sheetExistingPlanned.id);
+        setSheetDate(null);
+        showLocalToast(
+          lang === 'bn' ? 'পরিকল্পিত ছুটি মুছে ফেলা হয়েছে।' : 'Planned leave deleted.'
+        );
+        return;
+      }
+      if (sheetExistingAtt) {
+        await deleteAttendance(sheetExistingAtt.id);
+      }
+      for (const otRec of sheetExistingOts) {
+        await deleteOvertime(otRec.id);
+      }
+      setSheetDate(null);
+      showLocalToast(
+        lang === 'bn' ? 'হাজিরার তথ্য মুছে ফেলা হয়েছে।' : 'Attendance entry deleted.'
+      );
+    } finally {
+      setSheetSaving(false);
+    }
+  };
+
+  // Resume pending quick entry after onboarding completion
   useEffect(() => {
     if (isProfileSetupIncomplete) return;
     let raw: string | null = null;
@@ -664,1814 +815,2499 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         date?: string;
         status?: AttendanceStatus;
         leaveCategory?: LeaveCategory;
-        checkIn?: string;
-        checkOut?: string;
         otHours?: number;
         hasBonus?: boolean;
         notes?: string;
       };
-      if (pending.source !== 'attendance') return;
+      if (pending.source !== 'attendance' && pending.source !== 'overtime') return;
       localStorage.removeItem('shromik_sathi_pending_quick_entry_v1');
-      const targetDate = pending.date || selectedDate;
+      const targetDate = pending.date || todayISO;
+      if (isFutureDate(targetDate, todayISO)) return;
+
       const targetStatus: AttendanceStatus = pending.status || 'present';
-      const targetLeave: LeaveCategory = pending.leaveCategory || 'none';
       const targetHours = Number(pending.otHours) || 0;
-      const existingAtt = attendance.find((a) => a.date === targetDate);
-      const existingOt = overtime.find((o) => o.date === targetDate);
+      const shiftInfo = resolveWorkerShiftForDate(profile, targetDate, targetHours);
 
       void (async () => {
-        await saveAttendance(
-          {
-            date: targetDate,
-            month: targetDate.slice(0, 7),
-            status: targetStatus,
-            leaveCategory: targetStatus === 'approved_leave' ? targetLeave : 'none',
-            checkIn: targetStatus === 'present' || targetStatus === 'late' ? pending.checkIn || '08:00' : '',
-            checkOut: targetStatus === 'present' || targetStatus === 'late' ? pending.checkOut || '17:00' : '',
-            notes: pending.notes || '',
-            hasAttendanceBonus:
-              targetStatus === 'present' || targetStatus === 'late' ? pending.hasBonus ?? true : undefined,
-          },
-          existingAtt?.id
-        );
-
-        if (targetHours > 0 && (targetStatus === 'present' || targetStatus === 'late')) {
+        if (pending.source === 'attendance') {
+          const existingAtt = attendance.find((a) => a.date === targetDate);
+          await saveAttendance(
+            {
+              date: targetDate,
+              month: targetDate.slice(0, 7),
+              status: targetStatus,
+              leaveCategory: targetStatus === 'approved_leave' ? pending.leaveCategory || 'casual' : 'none',
+              checkIn: targetStatus === 'present' || targetStatus === 'late' ? shiftInfo.officeStartTime : '',
+              checkOut: targetStatus === 'present' || targetStatus === 'late' ? shiftInfo.defaultEndTime : '',
+              notes: pending.notes || '',
+              hasAttendanceBonus:
+                bonusState.isEnabled && (targetStatus === 'present' || targetStatus === 'late')
+                  ? pending.hasBonus ?? true
+                  : undefined,
+            },
+            existingAtt?.id
+          );
+        }
+        if (targetHours > 0) {
           const wageBase = profile.otWageBase === 'gross' ? profile.grossSalary : profile.basicSalary;
-          const customRate = profile.otCalculationMode === 'manual' ? profile.otCustomHourlyRate : undefined;
-          const { hourlyRate, estimatedEarnings } = calculateOvertimeEstimate(
+          const customRate =
+            profile.otCalculationMode === 'manual' && (profile.otCustomHourlyRate || 0) > 0
+              ? profile.otCustomHourlyRate
+              : undefined;
+          const est = calculateOvertimeEstimate(
             wageBase,
             profile.otDivisor || 208,
             profile.otMultiplier || 2,
             targetHours,
             customRate
           );
-          const outTime = pending.checkOut || '17:00';
+          const existingOt = overtime.find((o) => o.date === targetDate);
           await saveOvertime(
             {
               date: targetDate,
               month: targetDate.slice(0, 7),
-              startTime: outTime,
-              endTime: addHoursToTime(outTime, targetHours),
+              startTime: shiftInfo.officeStartTime,
+              endTime: addHoursToTime(shiftInfo.officeStartTime, 9 + targetHours),
               breakMinutes: 0,
               totalMinutes: Math.round(targetHours * 60),
               approvedHours: targetHours,
               basicSalarySnapshot: wageBase,
               divisorSnapshot: profile.otDivisor || 208,
               multiplierSnapshot: profile.otMultiplier || 2,
-              hourlyRateSnapshot: hourlyRate,
-              estimatedEarnings,
-              notes: pending.notes || 'হাজিরার সাথে যুক্ত ওভারটাইম',
+              hourlyRateSnapshot: est.hourlyRate,
+              estimatedEarnings: est.estimatedEarnings,
+              notes: pending.notes || '',
             },
             existingOt?.id
           );
         }
-        setIsEditingAttendance(false);
-        showToast(
-          lang === 'bn'
-            ? `সেটআপ সম্পন্ন হয়েছে এবং হাজিরা${targetHours > 0 ? ` ও ${formatNumber(targetHours, 'bn', 1)} ঘণ্টা ওভারটাইম` : ''} সংরক্ষিত হয়েছে!`
-            : `Setup completed and attendance saved!`
-        );
       })();
     } catch {
-      // ignore parse errors
+      // ignore malformed pending entry
     }
-  }, [
-    isProfileSetupIncomplete,
-    selectedDate,
-    attendance,
-    overtime,
-    saveAttendance,
-    saveOvertime,
-    profile.otWageBase,
-    profile.grossSalary,
-    profile.basicSalary,
-    profile.otCalculationMode,
-    profile.otCustomHourlyRate,
-    profile.otDivisor,
-    profile.otMultiplier,
-    lang,
-  ]);
+  }, [isProfileSetupIncomplete]);
 
-  // Quick 1-Tap Cross on a Present record to mark it Absent (অনুপস্থিত)
-  const handleQuickMarkAbsent = async (rec: AttendanceRecord) => {
-    if (isFutureMonth(rec.month, currentMonthISO) || isFutureDate(rec.date, todayISO)) {
-      showToast(
-        lang === 'bn'
-          ? 'আসন্ন মাস বা ভবিষ্যতের তারিখে উপস্থিতি এডিট করা যাবে না।'
-          : 'Cannot edit attendance for future dates.'
-      );
-      return;
-    }
-    await saveAttendance(
-      {
-        date: rec.date,
-        month: rec.month,
-        status: 'absent',
-        leaveCategory: 'none',
-        checkIn: '',
-        checkOut: '',
-        notes:
-          lang === 'bn'
-            ? 'উপস্থিত থেকে অনুপস্থিত হিসেবে পরিবর্তন করা হয়েছে'
-            : 'Changed from Present to Absent',
-      },
-      rec.id
-    );
-    if (selectedDate === rec.date) {
-      setStatus('absent');
-      setCheckIn('');
-      setCheckOut('');
-    }
-    showToast(
-      lang === 'bn'
-        ? `${formatDateReadable(rec.date, lang)} তারিখটি অনুপস্থিত হিসেবে আপডেট হয়েছে!`
-        : `${rec.date} marked as Absent!`
-    );
-  };
+  // ==================== MONTHLY ATTENDANCE LOG LIST ====================
+  const monthlyLogItems = useMemo(() => {
+    const items: Array<
+      | { kind: 'attendance'; date: string; record: AttendanceRecord; otHours: number }
+      | { kind: 'planned'; date: string; leave: LeaveApplication }
+    > = [];
 
-  // Quick 1-Tap status toggle for the currently selected date
-  const handleQuickStatusForSelectedDate = async (newStatus: AttendanceStatus) => {
-    if (isFutureMonth(selectedDate.slice(0, 7), currentMonthISO) || isFutureDate(selectedDate, todayISO)) {
-      showToast(
-        lang === 'bn'
-          ? 'আসন্ন মাস বা ভবিষ্যতের তারিখে উপস্থিতি যোগ বা এডিট করা যাবে না।'
-          : 'Cannot mark attendance for upcoming months or future dates.'
-      );
-      return;
-    }
-    const existing = monthAttendance.find((a) => a.date === selectedDate);
-    await saveAttendance(
-      {
-        date: selectedDate,
-        month: selectedDate.slice(0, 7),
-        status: newStatus,
-        leaveCategory: 'none',
-        checkIn: newStatus === 'present' || newStatus === 'late' ? checkIn || '08:00' : '',
-        checkOut: newStatus === 'present' || newStatus === 'late' ? checkOut || '17:00' : '',
-        notes:
-          newStatus === 'absent'
-            ? lang === 'bn'
-              ? 'অনুপস্থিত'
-              : 'Absent'
-            : notes.trim(),
-      },
-      existing?.id
-    );
-    setStatus(newStatus);
-    showToast(
-      lang === 'bn'
-        ? `${formatDateReadable(selectedDate, lang)} তারিখের হাজিরা আপডেট হয়েছে!`
-        : 'Attendance status updated!'
-    );
-  };
-
-  const handleAutoPopulateHolidays = async (silent = false) => {
-    if (isUpcomingMonth) {
-      if (!silent) {
-        showToast(
-          lang === 'bn'
-            ? 'আসন্ন মাসে অটো ছুটি যোগ করা যাবে না।'
-            : 'Cannot auto-populate holidays for an upcoming month.'
-        );
-      }
-      return;
-    }
-    const [yearStr, monthStr] = selectedMonth.split('-');
-    const year = Number(yearStr);
-    const month = Number(monthStr);
-    const daysInMonth = new Date(year, month, 0).getDate();
-
-    let addedCount = 0;
-
-    for (let d = 1; d <= daysInMonth; d++) {
-      const dateStr = `${selectedMonth}-${String(d).padStart(2, '0')}`;
-      if (isFutureDate(dateStr, todayISO)) continue;
-      const existing = monthAttendance.find((a) => a.date === dateStr);
-      if (existing) continue;
-
-      const pubHoliday = getPublicHolidayForDate(dateStr);
-      const dayOfWeek = new Date(year, month - 1, d).getDay();
-
-      if (pubHoliday) {
-        await saveAttendance({
-          date: dateStr,
-          month: selectedMonth,
-          status: 'public_holiday',
-          leaveCategory: 'none',
-          checkIn: '',
-          checkOut: '',
-          notes: lang === 'bn' ? pubHoliday.titleBn : pubHoliday.titleEn,
+    for (const cell of calendarGrid.cells) {
+      if (cell.savedRecord) {
+        items.push({
+          kind: 'attendance',
+          date: cell.dateISO,
+          record: cell.savedRecord,
+          otHours: cell.otHours,
         });
-        addedCount++;
-      } else if (dayOfWeek === 5) {
-        await saveAttendance({
-          date: dateStr,
-          month: selectedMonth,
-          status: 'weekly_holiday',
-          leaveCategory: 'none',
-          checkIn: '',
-          checkOut: '',
-          notes: lang === 'bn' ? 'শুক্রবার সাপ্তাহিক ছুটি' : 'Friday Weekly Holiday',
+      } else if (cell.plannedLeave) {
+        items.push({
+          kind: 'planned',
+          date: cell.dateISO,
+          leave: cell.plannedLeave,
         });
-        addedCount++;
       }
     }
 
-    if (!silent) {
-      showToast(
-        lang === 'bn'
-          ? addedCount > 0
-            ? `${formatNumber(addedCount, lang)}টি সরকারি ও শুক্রবার ছুটি ক্যালেন্ডারে যুক্ত হয়েছে!`
-            : 'এই মাসের সকল সরকারি ও শুক্রবার ছুটি ইতিমধ্যে বসানো আছে।'
-          : `${addedCount} holidays added to calendar!`
-      );
-    }
-  };
+    return items.sort((a, b) => b.date.localeCompare(a.date));
+  }, [calendarGrid.cells]);
 
-  // Automatically populate unmarked Fridays & Public Holidays up to today once when month is viewed
+  // ==================== OVERTIME SUB-TAB STATE ====================
+  const reducedMotion = usePrefersReducedMotion();
+  const latestOvertimeRef = useRef<OvertimeRecord[]>(overtime);
+  latestOvertimeRef.current = overtime;
+
+  const defaultOtDate = getDefaultDateForMonth(selectedMonth, todayISO);
+  const [otDate, setOtDate] = useState<string>(defaultOtDate);
+  const [otEditingId, setOtEditingId] = useState<string | null>(null);
+  const [otIsUnlocked, setOtIsUnlocked] = useState<boolean>(true);
+  const [otHours, setOtHours] = useState<number>(2);
+  const [otHolidayDouble, setOtHolidayDouble] = useState<boolean>(false);
+  const [otNotes, setOtNotes] = useState<string>('');
+  const [otError, setOtError] = useState<string>('');
+  const [otSaving, setOtSaving] = useState<boolean>(false);
+  const [confirmDeleteOtId, setConfirmDeleteOtId] = useState<string | null>(null);
+  const otFormRef = useRef<HTMLFormElement | null>(null);
+
+  // OT Goal state (user-set only — never invented)
+  const [otGoalTick, setOtGoalTick] = useState(0);
+  const [isOtGoalFormOpen, setIsOtGoalFormOpen] = useState(false);
+  const [otGoalInput, setOtGoalInput] = useState('');
+  const [otGoalError, setOtGoalError] = useState('');
+  const [otGoalSaving, setOtGoalSaving] = useState(false);
+  const [showOtGoalConfetti, setShowOtGoalConfetti] = useState(false);
+  const [isOtHeatmapExpanded, setIsOtHeatmapExpanded] = useState(false);
+  const prevGoalCompletedRef = useRef<boolean>(false);
+
+  const savedOtGoal = useMemo(
+    () =>
+      parseOtGoalFromDocuments({
+        documents,
+        month: selectedMonth,
+        uid: user?.uid,
+      }),
+    [documents, selectedMonth, user?.uid, otGoalTick]
+  );
+
+  const otGoalProgress = useMemo(
+    () =>
+      computeOtGoalProgress({
+        currentHours: summary.otHours,
+        targetHours: savedOtGoal?.targetHours,
+      }),
+    [summary.otHours, savedOtGoal?.targetHours]
+  );
+
+  // Trigger lightweight confetti burst ONCE per goal completion
   useEffect(() => {
-    if (isUpcomingMonth) return;
-    if (autoPopulatedMonthsRef.current.has(selectedMonth)) return;
-    const hasHolidayMarked = monthAttendance.some(
-      (a) => a.status === 'weekly_holiday' || a.status === 'public_holiday'
-    );
-    if (!hasHolidayMarked && monthAttendance.length > 0) {
-      autoPopulatedMonthsRef.current.add(selectedMonth);
-      void handleAutoPopulateHolidays(true);
-    }
-  }, [selectedMonth, monthAttendance.length, isUpcomingMonth]);
-
-  const handleSetShiftReminder = async () => {
-    const title =
-      lang === 'bn'
-        ? `${scheduledShiftForSelectedDate.labelBn} ডিউটি রিমাইন্ডার (${scheduledShiftForSelectedDate.startTime})`
-        : `${scheduledShiftForSelectedDate.labelEn} Reminder (${scheduledShiftForSelectedDate.startTime})`;
-    await saveReminder({
-      title,
-      category: 'other',
-      dueDate: selectedDate,
-      isCompleted: false,
-      notes:
-        lang === 'bn'
-          ? `ডিউটি শুরু: ${scheduledShiftForSelectedDate.startTime}, শেষ: ${scheduledShiftForSelectedDate.endTime}`
-          : `Shift: ${scheduledShiftForSelectedDate.startTime} - ${scheduledShiftForSelectedDate.endTime}`,
-    });
-    showToast(
-      lang === 'bn'
-        ? 'শিফট রিমাইন্ডার সফলভাবে সেট করা হয়েছে!'
-        : 'Shift reminder added successfully!'
-    );
-  };
-
-  // Build calendar cells aligned to Saturday-first grid (standard in Bangladesh)
-  const [yearNum, monthNum] = selectedMonth.split('-').map(Number);
-  const daysInMonth = new Date(yearNum, monthNum, 0).getDate();
-  const firstDayJs = new Date(yearNum, monthNum - 1, 1).getDay();
-  const leadingEmptyDays = (firstDayJs + 1) % 7;
-
-  const calendarDays = Array.from({ length: daysInMonth }, (_, i) => {
-    const day = i + 1;
-    const dateStr = `${selectedMonth}-${String(day).padStart(2, '0')}`;
-    const existing = monthAttendance.find((a) => a.date === dateStr);
-    const pubHoliday = getPublicHolidayForDate(dateStr);
-    const dayOfWeek = new Date(yearNum, monthNum - 1, day).getDay();
-    const isFriday = dayOfWeek === 5;
-    const dayOvertimeHours = roundCurrency(
-      overtime
-        .filter((o) => o.date === dateStr)
-        .reduce((acc, o) => acc + (Number(o.approvedHours) || 0), 0)
-    );
-    return {
-      day,
-      dateStr,
-      existing,
-      pubHoliday,
-      isFriday,
-      dayOvertimeHours,
-    };
-  });
-
-  const handleEditLeaveApplication = (app: LeaveApplication) => {
-    setEditingLeaveId(app.id);
-    setLeaveStartDate(app.startDate);
-    setLeaveEndDate(app.endDate || app.startDate);
-    setLeaveAppType(app.leaveType);
-    setLeaveAppStatus(normalizeLeaveStatus(app.status));
-    setLeaveAppReason(app.reason || '');
-    setLeaveAppError('');
-  };
-
-  const resetLeaveForm = () => {
-    setEditingLeaveId(null);
-    setLeaveStartDate(todayISO);
-    setLeaveEndDate(todayISO);
-    setLeaveAppType('casual');
-    setLeaveAppStatus('taken');
-    setLeaveAppReason('');
-    setLeaveAppError('');
-  };
-
-  const handleSubmitLeaveApplication = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLeaveAppError('');
-    if (!leaveStartDate) {
-      setLeaveAppError(lang === 'bn' ? 'শুরুর তারিখ নির্বাচন করুন।' : 'Please select start date.');
+    const celebKey = `shromik_sathi_ot_goal_celebrated_${user?.uid || 'local'}_${selectedMonth}_${
+      savedOtGoal?.targetHours || 0
+    }`;
+    if (!otGoalProgress.hasGoal || !otGoalProgress.isCompleted) {
+      prevGoalCompletedRef.current = false;
+      setShowOtGoalConfetti(false);
       return;
     }
-    if (leaveEndDate && leaveEndDate < leaveStartDate) {
-      setLeaveAppError(
+
+    let alreadyCelebrated = false;
+    try {
+      alreadyCelebrated = sessionStorage.getItem(celebKey) === '1';
+    } catch {
+      alreadyCelebrated = false;
+    }
+
+    if (!prevGoalCompletedRef.current && !alreadyCelebrated && !reducedMotion) {
+      prevGoalCompletedRef.current = true;
+      try {
+        sessionStorage.setItem(celebKey, '1');
+      } catch {
+        // ignore storage restrictions
+      }
+      setShowOtGoalConfetti(true);
+      const timer = window.setTimeout(() => {
+        setShowOtGoalConfetti(false);
+      }, 1900);
+      return () => window.clearTimeout(timer);
+    }
+    prevGoalCompletedRef.current = true;
+  }, [otGoalProgress.hasGoal, otGoalProgress.isCompleted, selectedMonth, savedOtGoal?.targetHours, user?.uid, reducedMotion]);
+
+  useEffect(() => {
+    setIsOtGoalFormOpen(false);
+    setOtGoalError('');
+  }, [selectedMonth]);
+
+  const handleOpenOtGoalForm = () => {
+    setOtGoalInput(savedOtGoal ? String(savedOtGoal.targetHours) : '');
+    setOtGoalError('');
+    setIsOtGoalFormOpen(true);
+  };
+
+  const handleSaveOtGoal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsed = roundCurrency(Number(otGoalInput));
+    if (!Number.isFinite(parsed) || parsed < 0.5 || parsed > 400) {
+      setOtGoalError(
         lang === 'bn'
-          ? 'শেষ তারিখ শুরুর তারিখের আগে হতে পারবে না।'
-          : 'End date cannot be earlier than start date.'
+          ? 'সঠিক লক্ষ্য ঘণ্টা লিখুন (০.৫ থেকে ৪০০ ঘণ্টা)।'
+          : 'Enter valid target hours (0.5 to 400 hrs).'
       );
       return;
     }
-    const resolvedEnd = leaveEndDate || leaveStartDate;
-    const preJoinCheck = validateNotBeforeJoiningDate(leaveStartDate, profile.joiningDate, lang);
-    if (!preJoinCheck.valid) {
-      setLeaveAppError(preJoinCheck.error || '');
-      return;
-    }
-    const startDt = new Date(`${leaveStartDate}T00:00:00Z`);
-    const endDt = new Date(`${resolvedEnd}T00:00:00Z`);
-    const totalDays =
-      !Number.isNaN(startDt.getTime()) && !Number.isNaN(endDt.getTime()) && endDt >= startDt
-        ? Math.floor((endDt.getTime() - startDt.getTime()) / (24 * 60 * 60 * 1000)) + 1
-        : 1;
 
-    const statusToSave: LeaveApplicationStatus = leaveAppStatus;
-    await saveLeaveApplication(
-      {
-        startDate: leaveStartDate,
-        endDate: resolvedEnd,
-        totalDays,
-        leaveType: leaveAppType,
-        reason: leaveAppReason.trim(),
-        status: statusToSave,
-      },
-      editingLeaveId || undefined
-    );
-    const wasEditing = Boolean(editingLeaveId);
-    resetLeaveForm();
-    showToast(
-      lang === 'bn'
-        ? wasEditing
-          ? 'ছুটির রেকর্ড আপডেট হয়েছে।'
-          : 'ছুটির রেকর্ড সংরক্ষিত হয়েছে এবং ক্যালেন্ডারে যুক্ত হয়েছে।'
-        : wasEditing
-        ? 'Leave record updated.'
-        : 'Leave record saved and synced to calendar.'
-    );
+    setOtGoalSaving(true);
+    setOtGoalError('');
+    try {
+      const config: MonthlyOtGoalConfig = {
+        month: selectedMonth,
+        targetHours: parsed,
+        updatedAtISO: new Date().toISOString(),
+      };
+      if (typeof window !== 'undefined') {
+        localStorage.setItem(getOtGoalStorageKey(user?.uid, selectedMonth), JSON.stringify(config));
+      }
+      const existingDocs = documents.filter((d) => {
+        if (d.fileType !== OT_GOAL_DOC_MIME) return false;
+        try {
+          const item = JSON.parse(d.fileData || '{}') as { month?: string };
+          return item.month === selectedMonth;
+        } catch {
+          return false;
+        }
+      });
+      for (const oldDoc of existingDocs) {
+        await deleteVaultDocument(oldDoc.id);
+      }
+      await saveVaultDocument(buildOtGoalDocumentPayload(config));
+      setOtGoalTick((t) => t + 1);
+      setIsOtGoalFormOpen(false);
+      showLocalToast(
+        lang === 'bn'
+          ? `${formatMonthLabel(selectedMonth, 'bn')} মাসের ওভারটাইম লক্ষ্য (${formatNumber(
+              parsed,
+              'bn',
+              1
+            )} ঘণ্টা) সংরক্ষিত হয়েছে।`
+          : `Overtime goal (${formatNumber(parsed, 'en', 1)} hrs) saved for ${formatMonthLabel(
+              selectedMonth,
+              'en'
+            )}.`
+      );
+    } finally {
+      setOtGoalSaving(false);
+    }
   };
 
-  const selectedBalanceRow = yearlyLeaveBalances.find((row) => row.type === leaveAppType);
-  const draftDaysPreview = useMemo(() => {
-    if (!leaveStartDate) return 0;
-    const resolvedEnd = leaveEndDate && leaveEndDate >= leaveStartDate ? leaveEndDate : leaveStartDate;
-    const s = new Date(`${leaveStartDate}T00:00:00Z`).getTime();
-    const en = new Date(`${resolvedEnd}T00:00:00Z`).getTime();
-    if (Number.isNaN(s) || Number.isNaN(en) || en < s) return 1;
-    return Math.floor((en - s) / (24 * 60 * 60 * 1000)) + 1;
-  }, [leaveStartDate, leaveEndDate]);
+  const handleClearOtGoal = async () => {
+    setOtGoalSaving(true);
+    try {
+      if (typeof window !== 'undefined') {
+        localStorage.removeItem(getOtGoalStorageKey(user?.uid, selectedMonth));
+      }
+      const existingDocs = documents.filter((d) => {
+        if (d.fileType !== OT_GOAL_DOC_MIME) return false;
+        try {
+          const item = JSON.parse(d.fileData || '{}') as { month?: string };
+          return item.month === selectedMonth;
+        } catch {
+          return false;
+        }
+      });
+      for (const oldDoc of existingDocs) {
+        await deleteVaultDocument(oldDoc.id);
+      }
+      setOtGoalTick((t) => t + 1);
+      setIsOtGoalFormOpen(false);
+      showLocalToast(lang === 'bn' ? 'ওভারটাইম লক্ষ্য মুছে ফেলা হয়েছে।' : 'Overtime goal cleared.');
+    } finally {
+      setOtGoalSaving(false);
+    }
+  };
 
-  const willExceedLeaveQuota =
-    leaveAppStatus === 'taken' &&
-    selectedBalanceRow !== undefined &&
-    selectedBalanceRow.remaining - draftDaysPreview < 0;
+  useEffect(() => {
+    if (!otEditingId && !otDate.startsWith(selectedMonth)) {
+      setOtDate(getDefaultDateForMonth(selectedMonth, todayISO));
+    }
+  }, [selectedMonth, todayISO, otEditingId, otDate]);
+
+  const existingOtForSelectedDate = useMemo(
+    () => overtime.find((r) => r.date === otDate && r.id !== otEditingId),
+    [overtime, otDate, otEditingId]
+  );
+
+  useEffect(() => {
+    if (otEditingId) {
+      setOtIsUnlocked(true);
+    } else if (existingOtForSelectedDate) {
+      setOtIsUnlocked(false);
+    } else {
+      setOtIsUnlocked(true);
+    }
+  }, [otDate, otEditingId, existingOtForSelectedDate?.id]);
+
+  useEffect(() => {
+    setOtHolidayDouble(false);
+  }, [otDate]);
+
+  const otHolidayCheck = useMemo(
+    () => isWeeklyOrPublicHoliday(otDate, profile.weeklyHolidayDay || 'friday'),
+    [otDate, profile.weeklyHolidayDay]
+  );
+  const otIsFutureDate = isFutureDate(otDate, todayISO);
+  const otIsMarkedAbsent = useMemo(
+    () => attendance.some((a) => a.date === otDate && a.status === 'absent'),
+    [attendance, otDate]
+  );
+
+  const otShiftInfo = useMemo(
+    () => resolveWorkerShiftForDate(profile, otDate, otHours),
+    [profile, otDate, otHours]
+  );
+
+  const otEntryCalc = useMemo(
+    () =>
+      computeOtEntryCalculation({
+        profile,
+        hours: otHours,
+        isHolidayDouble: otHolidayDouble && otHolidayCheck.isHoliday,
+      }),
+    [profile, otHours, otHolidayDouble, otHolidayCheck.isHoliday]
+  );
+
+  const otRateFormulaLine = useMemo(
+    () => buildOvertimeRateFormulaLine({ profile, lang }),
+    [profile, lang]
+  );
+
+  const monthOvertimeEntries = useMemo(
+    () =>
+      overtime
+        .filter((r) => (r.month || r.date?.slice(0, 7)) === selectedMonth)
+        .sort((a, b) => b.date.localeCompare(a.date)),
+    [overtime, selectedMonth]
+  );
+
+  const otHeatmap = useMemo(
+    () =>
+      buildOvertimeMonthHeatmap({
+        month: selectedMonth,
+        todayISO,
+        overtime,
+      }),
+    [selectedMonth, todayISO, overtime]
+  );
+
+  const prevMonthComparison = useMemo(
+    () =>
+      computePreviousMonthOtComparison({
+        month: selectedMonth,
+        currentHours: summary.otHours,
+        currentEarnings: summary.otEarnings,
+        overtime,
+        salaryRecords,
+      }),
+    [selectedMonth, summary.otHours, summary.otEarnings, overtime, salaryRecords]
+  );
+
+  const animatedOtHours = useCountUpNumber(summary.otHours);
+  const animatedOtEarnings = useCountUpNumber(summary.otEarnings);
+
+  const handleEditOvertimeRecord = (rec: OvertimeRecord) => {
+    setOtEditingId(rec.id);
+    setOtDate(rec.date);
+    setOtHours(rec.approvedHours || 1);
+    setOtHolidayDouble(rec.notes?.includes('২×') || rec.notes?.includes('2x') || false);
+    setOtNotes(
+      (rec.notes || '')
+        .replace(/^\[ছুটির দিন ২× হার\]\s*/, '')
+        .replace(/^\[Holiday 2x Rate\]\s*/, '')
+    );
+    setOtIsUnlocked(true);
+    setOtError('');
+    if (typeof window !== 'undefined') {
+      otFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  };
+
+  const handleResetOtForm = () => {
+    setOtEditingId(null);
+    setOtHours(2);
+    setOtHolidayDouble(false);
+    setOtNotes('');
+    setOtError('');
+  };
+
+  const handleUndoOvertimeAction = async () => {
+    if (!otUndoAction || otUndoBusy) return;
+    setOtUndoBusy(true);
+    try {
+      if (toastTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+      if (otUndoAction.kind === 'update') {
+        const prev = otUndoAction.prevRecord;
+        await saveOvertime(
+          {
+            date: prev.date,
+            month: prev.month || prev.date.slice(0, 7),
+            startTime: prev.startTime,
+            endTime: prev.endTime,
+            breakMinutes: prev.breakMinutes || 0,
+            totalMinutes: prev.totalMinutes,
+            approvedHours: prev.approvedHours,
+            basicSalarySnapshot: prev.basicSalarySnapshot,
+            divisorSnapshot: prev.divisorSnapshot,
+            multiplierSnapshot: prev.multiplierSnapshot,
+            hourlyRateSnapshot: prev.hourlyRateSnapshot,
+            estimatedEarnings: prev.estimatedEarnings,
+            notes: prev.notes || '',
+          },
+          otUndoAction.id
+        );
+      } else {
+        const candidates = latestOvertimeRef.current.filter((r) => r.date === otUndoAction.date);
+        const created =
+          candidates.find(
+            (r) =>
+              Math.abs(r.approvedHours - otUndoAction.approvedHours) < 0.01 &&
+              Math.abs(r.estimatedEarnings - otUndoAction.estimatedEarnings) < 0.05
+          ) || candidates[0];
+        if (created) {
+          await deleteOvertime(created.id);
+        }
+      }
+      setOtUndoAction(null);
+      setToastMsg(lang === 'bn' ? 'সর্বশেষ পরিবর্তন ফিরিয়ে নেওয়া হয়েছে।' : 'Last change undone.');
+      if (typeof window !== 'undefined') {
+        toastTimerRef.current = window.setTimeout(() => {
+          setToastMsg('');
+          toastTimerRef.current = null;
+        }, 2800);
+      }
+    } finally {
+      setOtUndoBusy(false);
+    }
+  };
+
+  const handleSaveOvertime = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setOtError('');
+
+    if (isProfileSetupIncomplete) {
+      if (otDate && otHours > 0) {
+        try {
+          localStorage.setItem(
+            'shromik_sathi_pending_quick_entry_v1',
+            JSON.stringify({
+              source: 'overtime',
+              date: otDate,
+              status: 'present',
+              otHours,
+              startTime: otShiftInfo.officeStartTime,
+              endTime: otShiftInfo.defaultEndTime,
+              notes: otNotes.trim(),
+            })
+          );
+        } catch {
+          // ignore
+        }
+      }
+      reopenOnboarding();
+      return;
+    }
+
+    if (!otDate || !/^\d{4}-\d{2}-\d{2}$/.test(otDate)) {
+      setOtError(lang === 'bn' ? 'সঠিক তারিখ নির্বাচন করুন।' : 'Please select a valid date.');
+      return;
+    }
+    if (isFutureMonth(otDate.slice(0, 7), currentMonthISO) || otIsFutureDate) {
+      setOtError(
+        lang === 'bn'
+          ? 'ভবিষ্যতের তারিখে অগ্রিম ওভারটাইম যোগ করা যাবে না।'
+          : 'Overtime cannot be recorded for a future date.'
+      );
+      return;
+    }
+    const joiningCheck = validateNotBeforeJoiningDate(otDate, profile.joiningDate, lang);
+    if (!joiningCheck.valid) {
+      setOtError(joiningCheck.error || '');
+      return;
+    }
+    if (otIsMarkedAbsent) {
+      setOtError(
+        lang === 'bn'
+          ? 'এই তারিখে হাজিরা অনুপস্থিত দেওয়া আছে। আগে হাজিরায় উপস্থিত দিন।'
+          : 'This date is marked absent. Mark present in Attendance first.'
+      );
+      return;
+    }
+    if (!otEditingId && existingOtForSelectedDate) {
+      setOtError(
+        lang === 'bn'
+          ? 'এই তারিখে ইতিমধ্যে ওভারটাইম আছে। পাশের এডিট বাটনে ট্যাপ করে বদলান।'
+          : 'Overtime already exists for this date. Tap Edit to update it.'
+      );
+      return;
+    }
+    if (!otHours || otHours <= 0 || otHours > 24) {
+      setOtError(
+        lang === 'bn' ? 'সঠিক ওভারটাইম ঘণ্টা (০.৫ - ২৪) দিন।' : 'Enter valid OT hours (0.5 - 24).'
+      );
+      return;
+    }
+
+    const previousEditingRecord = otEditingId
+      ? overtime.find((r) => r.id === otEditingId) || null
+      : null;
+
+    const formattedNote =
+      otHolidayCheck.isHoliday && otHolidayDouble
+        ? `${lang === 'bn' ? '[ছুটির দিন ২× হার]' : '[Holiday 2x Rate]'} ${otNotes.trim()}`.trim()
+        : otNotes.trim();
+
+    setOtSaving(true);
+    try {
+      await saveOvertime(
+        {
+          date: otDate,
+          month: otDate.slice(0, 7),
+          startTime: otShiftInfo.officeStartTime,
+          endTime: otShiftInfo.defaultEndTime,
+          breakMinutes: 0,
+          totalMinutes: Math.round(otHours * 60),
+          approvedHours: otHours,
+          basicSalarySnapshot: otEntryCalc.wageBase,
+          divisorSnapshot: otEntryCalc.divisor,
+          multiplierSnapshot: otEntryCalc.multiplier,
+          hourlyRateSnapshot: otEntryCalc.hourlyRate,
+          estimatedEarnings: otEntryCalc.estimatedEarnings,
+          notes: formattedNote,
+        },
+        otEditingId || undefined
+      );
+      const savedDate = otDate;
+      const savedHours = otHours;
+      const savedEarnings = otEntryCalc.estimatedEarnings;
+      const undoPayload: OtUndoAction =
+        otEditingId && previousEditingRecord
+          ? { kind: 'update', id: otEditingId, prevRecord: previousEditingRecord }
+          : {
+              kind: 'create',
+              date: savedDate,
+              approvedHours: savedHours,
+              estimatedEarnings: savedEarnings,
+            };
+
+      handleResetOtForm();
+      showLocalToast(
+        lang === 'bn'
+          ? `${formatDateWithWeekday(savedDate, 'bn')} তারিখের ওভারটাইম সংরক্ষিত হয়েছে।`
+          : `Overtime saved for ${formatDateWithWeekday(savedDate, 'en')}.`,
+        undoPayload,
+        6000
+      );
+    } finally {
+      setOtSaving(false);
+    }
+  };
+
+  // ==================== SKELETON STATE ====================
+  if (!cloudDataLoaded && !isDemoMode) {
+    return (
+      <div className="space-y-3.5" data-testid="attendance-skeleton">
+        <div className="rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 space-y-3">
+          <div className="h-9 w-44 rounded-full wow-shimmer" />
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="h-16 rounded-2xl wow-shimmer" />
+            <div className="h-16 rounded-2xl wow-shimmer" />
+            <div className="h-16 rounded-2xl wow-shimmer" />
+            <div className="h-16 rounded-2xl wow-shimmer" />
+          </div>
+        </div>
+        <div className="h-12 rounded-2xl wow-shimmer" />
+        <div className="h-80 rounded-[24px] wow-shimmer" />
+      </div>
+    );
+  }
+
+  const getCellStyle = (cell: AttendanceCalendarCell): string => {
+    switch (cell.visualStatus) {
+      case 'present':
+        return 'bg-[#059669] border-[#059669] text-white shadow-2xs';
+      case 'late':
+        return 'bg-amber-50 dark:bg-amber-950/60 border-[#F59E0B] text-amber-950 dark:text-amber-200';
+      case 'absent':
+        return 'bg-rose-50 dark:bg-rose-950/60 border-[#DC2626]/70 text-[#DC2626] dark:text-rose-200';
+      case 'approved_leave':
+      case 'public_holiday':
+      case 'default_public_holiday':
+        return 'bg-amber-100/80 dark:bg-amber-950/50 border-[#F59E0B]/70 text-amber-950 dark:text-amber-200';
+      case 'weekly_holiday':
+      case 'default_weekly_holiday':
+        return 'bg-emerald-50/80 dark:bg-slate-800/90 border-[#D1FAE5] dark:border-slate-700 text-slate-700 dark:text-slate-300';
+      case 'planned_leave':
+        return 'border-2 border-dashed border-[#F59E0B] bg-amber-50/70 dark:bg-amber-950/35 text-amber-900 dark:text-amber-200';
+      default:
+        return 'bg-[#FFFBF2] dark:bg-slate-900/70 border-[#D1FAE5] dark:border-slate-800 text-slate-800 dark:text-slate-200';
+    }
+  };
 
   return (
-    <div className="space-y-4">
-      {/* Top Sub-Tab Switcher: Attendance Calendar | Leave Records */}
-      <div
-        role="tablist"
-        aria-label={lang === 'bn' ? 'হাজিরা ও ছুটির হিসাব' : 'Attendance & Leave Records'}
-        className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700"
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={attendanceTab === 'calendar'}
-          data-testid="attendance-tab-calendar"
-          onClick={() => setAttendanceTab('calendar')}
-          className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-            attendanceTab === 'calendar'
-              ? 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 shadow-2xs'
-              : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-          }`}
-        >
-          {lang === 'bn' ? 'হাজিরা ক্যালেন্ডার' : 'Attendance Calendar'}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={attendanceTab === 'leave_apps'}
-          data-testid="attendance-tab-leave-apps"
-          onClick={() => setAttendanceTab('leave_apps')}
-          className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-            attendanceTab === 'leave_apps'
-              ? 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 shadow-2xs'
-              : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-          }`}
-        >
-          <span>{lang === 'bn' ? 'ছুটির হিসাব' : 'Leave Records'}</span>
-          {leaveApplications.length > 0 && (
-            <span className="px-1.5 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 text-[10px] font-extrabold tabular-nums">
-              {lang === 'bn' ? toBengaliDigits(leaveApplications.length) : leaveApplications.length}
-            </span>
-          )}
-        </button>
-      </div>
-
-      {feedback && (
-        <div className="bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 px-3.5 py-2.5 rounded-xl flex items-center gap-2 text-xs font-bold shadow-xs">
-          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-          <span>{feedback}</span>
-        </div>
-      )}
-
-      {attendanceTab === 'leave_apps' && (
-        <section
-          data-testid="leave-applications-section"
-          className="space-y-4"
-        >
-          {/* Yearly Leave Balance Summary Card (Clean, No Subtitles) */}
-          <div
-            data-testid="yearly-leave-summary-card"
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3.5 shadow-2xs"
-          >
-            <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-800">
-              <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
-                {lang === 'bn' ? 'বার্ষিক ছুটির হিসাব' : 'Annual Leave Balance'}
-              </h2>
-              <div className="inline-flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => setLeaveSummaryYear((y) => y - 1)}
-                  aria-label={lang === 'bn' ? 'আগের বছর' : 'Previous year'}
-                  className="w-7 h-7 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center cursor-pointer"
-                >
-                  <ChevronLeft className="w-3.5 h-3.5" />
-                </button>
-                <span className="px-2 text-xs font-extrabold text-slate-900 dark:text-white tabular-nums">
-                  {lang === 'bn' ? toBengaliDigits(leaveSummaryYear) : leaveSummaryYear}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setLeaveSummaryYear((y) => y + 1)}
-                  aria-label={lang === 'bn' ? 'পরের বছর' : 'Next year'}
-                  className="w-7 h-7 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center cursor-pointer"
-                >
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-              {yearlyLeaveBalances.map((row) => (
-                <div
-                  key={row.type}
-                  data-testid={`leave-balance-${row.type}`}
-                  className={`p-3 rounded-xl border space-y-1.5 ${
-                    row.isExceeded
-                      ? 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800'
-                      : 'bg-slate-50/80 dark:bg-slate-800/50 border-slate-200/80 dark:border-slate-700/80'
-                  }`}
-                >
-                  <span className="text-xs font-extrabold text-slate-900 dark:text-white block">
-                    {lang === 'bn' ? row.labelBn : row.labelEn}
-                  </span>
-                  <div className="flex items-baseline justify-between gap-1 text-[11px] tabular-nums">
-                    <span className="text-slate-500 dark:text-slate-400">
-                      {lang === 'bn' ? 'বাকি' : 'Left'}
-                    </span>
-                    <span
-                      className={`text-sm font-black ${
-                        row.isExceeded
-                          ? 'text-amber-700 dark:text-amber-400'
-                          : 'text-emerald-700 dark:text-emerald-400'
-                      }`}
-                    >
-                      {formatNumber(row.remaining, lang)} {lang === 'bn' ? 'দিন' : 'd'}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400 tabular-nums pt-1 border-t border-slate-200/60 dark:border-slate-700/60">
-                    <span>
-                      {lang === 'bn' ? 'প্রাপ্য' : 'Allow'} {formatNumber(row.allowed, lang)}
-                    </span>
-                    <span>
-                      {lang === 'bn' ? 'গৃহীত' : 'Taken'} {formatNumber(row.taken, lang)}
-                    </span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* Add / Edit Leave Record Form (No Subtitle) */}
-          <form
-            noValidate
-            onSubmit={handleSubmitLeaveApplication}
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4 shadow-2xs"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
-                {editingLeaveId
-                  ? lang === 'bn'
-                    ? 'ছুটির রেকর্ড এডিট করুন'
-                    : 'Edit Leave Record'
-                  : lang === 'bn'
-                  ? 'ছুটি যোগ করুন'
-                  : 'Add Leave Record'}
-              </h2>
-              {editingLeaveId && (
-                <button
-                  type="button"
-                  onClick={resetLeaveForm}
-                  className="text-xs font-bold text-slate-500 hover:text-slate-800 dark:text-slate-400 cursor-pointer"
-                >
-                  {lang === 'bn' ? 'বাতিল' : 'Cancel'}
-                </button>
-              )}
-            </div>
-
-            {leaveAppError && (
-              <div
-                role="alert"
-                className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs font-bold text-rose-700 dark:text-rose-300"
-              >
-                {leaveAppError}
-              </div>
-            )}
-
-            {willExceedLeaveQuota && (
-              <div
-                data-testid="leave-quota-soft-warning"
-                className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-xs font-bold text-amber-900 dark:text-amber-200 flex items-center gap-2"
-              >
-                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
-                <span>
-                  {lang === 'bn'
-                    ? 'এই ছুটির বার্ষিক কোটা শেষ হয়েছে, তবুও রেকর্ড সেভ করতে পারবেন।'
-                    : 'Annual quota for this leave type is exceeded, but you can still save.'}
-                </span>
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  {lang === 'bn' ? 'শুরুর তারিখ' : 'Start Date'}
-                  <span className="text-rose-600 ml-0.5">*</span>
-                </label>
-                <DateInputDMY
-                  value={leaveStartDate}
-                  lang={lang}
-                  dataTestId="leave-app-start-date"
-                  onChange={(d) => {
-                    setLeaveStartDate(d);
-                    if (leaveEndDate < d) setLeaveEndDate(d);
-                  }}
-                  className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 text-xs sm:text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  {lang === 'bn' ? 'শেষ তারিখ' : 'End Date'}
-                  <span className="text-rose-600 ml-0.5">*</span>
-                </label>
-                <DateInputDMY
-                  value={leaveEndDate}
-                  lang={lang}
-                  dataTestId="leave-app-end-date"
-                  onChange={setLeaveEndDate}
-                  className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 text-xs sm:text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  {lang === 'bn' ? 'ছুটির ধরন' : 'Leave Type'}
-                </label>
-                <select
-                  data-testid="leave-app-type-select"
-                  value={leaveAppType}
-                  onChange={(e) => setLeaveAppType(e.target.value as LeaveApplicationType)}
-                  className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 text-xs sm:text-sm font-semibold text-slate-900 dark:text-white"
-                >
-                  <option value="casual">{lang === 'bn' ? 'নৈমিত্তিক (১০ দিন)' : 'Casual (10d)'}</option>
-                  <option value="sick">{lang === 'bn' ? 'অসুস্থতা (১৪ দিন)' : 'Sick (14d)'}</option>
-                  <option value="festival">{lang === 'bn' ? 'উৎসব (১১ দিন)' : 'Festival (11d)'}</option>
-                  <option value="earned">{lang === 'bn' ? 'অর্জিত ছুটি' : 'Earned Leave'}</option>
-                  <option value="maternity">{lang === 'bn' ? 'মাতৃত্বকালীন (১১২ দিন)' : 'Maternity (112d)'}</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  {lang === 'bn' ? 'অবস্থা' : 'Status'}
-                </label>
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button
-                    type="button"
-                    data-testid="leave-status-taken-btn"
-                    onClick={() => setLeaveAppStatus('taken')}
-                    className={`min-h-[42px] rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
-                      leaveAppStatus === 'taken'
-                        ? 'bg-emerald-700 text-white border-emerald-700'
-                        : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700'
-                    }`}
-                  >
-                    {lang === 'bn' ? 'গৃহীত' : 'Taken'}
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="leave-status-planned-btn"
-                    onClick={() => setLeaveAppStatus('planned')}
-                    className={`min-h-[42px] rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
-                      leaveAppStatus === 'planned'
-                        ? 'bg-emerald-700 text-white border-emerald-700'
-                        : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700'
-                    }`}
-                  >
-                    {lang === 'bn' ? 'পরিকল্পিত' : 'Planned'}
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                {lang === 'bn' ? 'নোট / কারণ (ঐচ্ছিক)' : 'Note / Reason (Optional)'}
-              </label>
-              <input
-                type="text"
-                data-testid="leave-app-reason-input"
-                value={leaveAppReason}
-                onChange={(e) => setLeaveAppReason(e.target.value)}
-                placeholder={
-                  lang === 'bn'
-                    ? 'যেমন: পারিবারিক কাজ বা জ্বর'
-                    : 'e.g., Family matter or fever'
-                }
-                className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 text-xs sm:text-sm text-slate-900 dark:text-white"
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-3 pt-1">
-              <span className="text-xs font-bold text-slate-600 dark:text-slate-400 tabular-nums">
-                {lang === 'bn'
-                  ? `মোট: ${formatNumber(draftDaysPreview, 'bn')} দিন`
-                  : `Total: ${draftDaysPreview} day${draftDaysPreview === 1 ? '' : 's'}`}
-              </span>
-              <button
-                type="submit"
-                data-testid="leave-app-submit-btn"
-                className="min-h-[42px] px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-bold cursor-pointer shadow-2xs"
-              >
-                {editingLeaveId
-                  ? lang === 'bn'
-                    ? 'আপডেট করুন'
-                    : 'Update Record'
-                  : lang === 'bn'
-                  ? 'সংরক্ষণ করুন'
-                  : 'Save Leave'}
-              </button>
-            </div>
-          </form>
-
-          {/* Leave Records Grouped by Month */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
-            <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
-              {lang === 'bn' ? 'সংরক্ষিত ছুটির তালিকা' : 'Saved Leave Records'}
-            </h3>
-            {groupedLeaveApps.length === 0 ? (
-              <p className="text-xs text-slate-500 dark:text-slate-400 py-5 text-center">
-                {lang === 'bn' ? 'এখনো কোনো ছুটি যোগ করা হয়নি।' : 'No leave records added yet.'}
-              </p>
-            ) : (
-              <div className="space-y-4">
-                {groupedLeaveApps.map(([monthKey, monthItems]) => (
-                  <div key={monthKey} className="space-y-2">
-                    <div className="flex items-center justify-between text-xs font-extrabold text-slate-500 dark:text-slate-400 px-1">
-                      <span>{formatMonthLabel(monthKey, lang)}</span>
-                      <span className="tabular-nums">
-                        {formatNumber(
-                          monthItems.reduce((s, item) => s + (Number(item.totalDays) || 0), 0),
-                          lang
-                        )}{' '}
-                        {lang === 'bn' ? 'দিন' : 'days'}
-                      </span>
-                    </div>
-                    <div className="space-y-2">
-                      {monthItems.map((app) => {
-                        const typeLabel =
-                          app.leaveType === 'sick'
-                            ? lang === 'bn'
-                              ? 'অসুস্থতা ছুটি'
-                              : 'Sick Leave'
-                            : app.leaveType === 'festival'
-                            ? lang === 'bn'
-                              ? 'উৎসব ছুটি'
-                              : 'Festival Leave'
-                            : app.leaveType === 'earned'
-                            ? lang === 'bn'
-                              ? 'অর্জিত ছুটি'
-                              : 'Earned Leave'
-                            : app.leaveType === 'maternity'
-                            ? lang === 'bn'
-                              ? 'মাতৃত্বকালীন ছুটি'
-                              : 'Maternity Leave'
-                            : lang === 'bn'
-                            ? 'নৈমিত্তিক ছুটি'
-                            : 'Casual Leave';
-                        const normStatus = normalizeLeaveStatus(app.status);
-                        const isPlanned = normStatus === 'planned';
-                        return (
-                          <div
-                            key={app.id}
-                            data-testid="leave-application-item"
-                            className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
-                          >
-                            <div className="space-y-0.5 min-w-0">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <span className="text-xs font-extrabold text-slate-900 dark:text-white">
-                                  {typeLabel}
-                                </span>
-                                <span
-                                  className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
-                                    isPlanned
-                                      ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
-                                      : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                                  }`}
-                                >
-                                  {isPlanned
-                                    ? lang === 'bn'
-                                      ? 'পরিকল্পিত'
-                                      : 'Planned'
-                                    : lang === 'bn'
-                                    ? 'গৃহীত'
-                                    : 'Taken'}
-                                </span>
-                                <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 tabular-nums">
-                                  {formatNumber(app.totalDays, lang)} {lang === 'bn' ? 'দিন' : 'd'}
-                                </span>
-                              </div>
-                              <p className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-                                {formatDateReadable(app.startDate, lang)}
-                                {app.endDate !== app.startDate
-                                  ? ` — ${formatDateReadable(app.endDate, lang)}`
-                                  : ''}
-                              </p>
-                              {app.reason && (
-                                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                                  {app.reason}
-                                </p>
-                              )}
-                            </div>
-
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void updateLeaveApplicationStatus(
-                                    app.id,
-                                    isPlanned ? 'taken' : 'planned'
-                                  )
-                                }
-                                className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 text-[11px] font-bold cursor-pointer"
-                              >
-                                {isPlanned
-                                  ? lang === 'bn'
-                                    ? 'গৃহীত করুন'
-                                    : 'Mark Taken'
-                                  : lang === 'bn'
-                                  ? 'পরিকল্পিত'
-                                  : 'Set Planned'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleEditLeaveApplication(app)}
-                                aria-label={lang === 'bn' ? 'এডিট করুন' : 'Edit'}
-                                className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                              >
-                                <Edit2 className="w-3.5 h-3.5" />
-                              </button>
-                              {confirmDeleteLeaveId === app.id ? (
-                                <div className="inline-flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      void deleteLeaveApplication(app.id);
-                                      setConfirmDeleteLeaveId(null);
-                                    }}
-                                    className="px-2 py-1 rounded-lg bg-rose-600 text-white text-[10px] font-bold cursor-pointer"
-                                  >
-                                    {lang === 'bn' ? 'নিশ্চিত' : 'Confirm'}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDeleteLeaveId(null)}
-                                    className="px-2 py-1 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-[10px] font-bold cursor-pointer"
-                                  >
-                                    {lang === 'bn' ? 'না' : 'No'}
-                                  </button>
-                                </div>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteLeaveId(app.id)}
-                                  aria-label={lang === 'bn' ? 'মুছুন' : 'Delete'}
-                                  className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </section>
-      )}
-
-      {attendanceTab === 'calendar' && (
-        <>
-
-      {isUpcomingMonth && (
+    <div className="space-y-3.5" data-testid="attendance-v2-root">
+      {/* Toast Feedback Banner + Optional Undo Action */}
+      {toastMsg && (
         <div
-          data-testid="attendance-upcoming-month-banner"
-          className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800/80 text-amber-900 dark:text-amber-200 flex items-center justify-between gap-3 text-xs font-bold"
+          role="status"
+          data-testid="attendance-toast-banner"
+          className="rounded-2xl bg-[#064E3B] text-white px-4 py-3 text-sm font-bold flex flex-wrap items-center justify-between gap-2 shadow-md wow-fade-rise"
         >
-          <div className="flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
-            <span>
-              {lang === 'bn'
-                ? `${formatMonthLabel(selectedMonth, 'bn')} একটি আসন্ন মাস — আসন্ন মাসে উপস্থিতি বা ওভারটাইম যোগ ও এডিট করা যাবে না।`
-                : `${formatMonthLabel(selectedMonth, 'en')} is an upcoming month — attendance cannot be added or edited.`}
-            </span>
+          <span className="flex items-center gap-2 min-w-0">
+            <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0" />
+            <span className="leading-snug">{toastMsg}</span>
+          </span>
+          <div className="flex items-center gap-2 shrink-0 ml-auto">
+            {otUndoAction && (
+              <button
+                type="button"
+                data-testid="ot-undo-toast-btn"
+                disabled={otUndoBusy}
+                onClick={handleUndoOvertimeAction}
+                className="min-h-[36px] px-3 rounded-xl bg-white text-[#064E3B] text-xs font-extrabold inline-flex items-center gap-1.5 hover:bg-emerald-50 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-60"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>{lang === 'bn' ? 'ফিরিয়ে নিন' : 'Undo'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setToastMsg('');
+                setOtUndoAction(null);
+              }}
+              aria-label={lang === 'bn' ? 'বন্ধ করুন' : 'Close'}
+              className="w-8 h-8 rounded-lg hover:bg-white/10 flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => setSelectedMonth(currentMonthISO)}
-            className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shrink-0 cursor-pointer"
-          >
-            {lang === 'bn' ? 'চলতি মাসে ফিরুন' : 'Current Month'}
-          </button>
         </div>
       )}
 
-      {/* 1. COMPACT SINGLE-LINE DUTY SHIFT & ICON-ONLY SHIFT REMINDER */}
-      <div
-        data-testid="shift-schedule-card"
-        className="bg-white dark:bg-slate-900 rounded-2xl px-3.5 py-2.5 border border-slate-200/90 dark:border-slate-800 shadow-xs"
+      {/* 1. MONTH PILL + SINGLE SUMMARY STRIP + BONUS STATUS STRIP */}
+      <section
+        data-testid="attendance-summary-card"
+        className="rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_6px_22px_-10px_rgba(6,78,59,0.12)] space-y-3.5 wow-fade-rise"
       >
-        <div className="flex items-center justify-between gap-2">
-          {/* Left: Compact Title + Current Shift Badge */}
-          <div className="flex items-center gap-2 min-w-0">
-            <div
-              className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
-                scheduledShiftForSelectedDate.activeShift === 'night'
-                  ? 'bg-indigo-100 dark:bg-indigo-950/80 text-indigo-600 dark:text-indigo-300'
-                  : 'bg-amber-100 dark:bg-amber-950/80 text-amber-600 dark:text-amber-300'
-              }`}
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          {/* Month Pill Switcher */}
+          <div className="inline-flex items-center gap-1 rounded-full bg-[#FFFBF2] dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 p-1">
+            <button
+              type="button"
+              data-testid="attendance-prev-month-btn"
+              onClick={() => setSelectedMonth(stepMonthISO(selectedMonth, -1))}
+              aria-label={lang === 'bn' ? 'আগের মাস' : 'Previous month'}
+              className="w-9 h-9 rounded-full hover:bg-[#D1FAE5]/60 dark:hover:bg-slate-700 flex items-center justify-center text-[#064E3B] dark:text-emerald-300 transition-colors cursor-pointer"
             >
-              {scheduledShiftForSelectedDate.activeShift === 'night' ? (
-                <Moon className="w-3.5 h-3.5" />
-              ) : (
-                <Sun className="w-3.5 h-3.5" />
-              )}
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
-                  {lang === 'bn' ? 'ডিউটি শিফট ও রিমাইন্ডার' : 'Shift & Reminder'}
-                </h3>
-                <span className="hidden sm:inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                  {lang === 'bn'
-                    ? scheduledShiftForSelectedDate.labelBn
-                    : scheduledShiftForSelectedDate.labelEn}
-                </span>
-              </div>
-              <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                {scheduledShiftForSelectedDate.startTime} - {scheduledShiftForSelectedDate.endTime}
-              </p>
-            </div>
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <span
+              data-testid="attendance-month-label"
+              className="px-2.5 text-sm font-extrabold text-[#064E3B] dark:text-emerald-200 whitespace-nowrap"
+            >
+              {formatMonthLabel(selectedMonth, lang)}
+            </span>
+            <button
+              type="button"
+              data-testid="attendance-next-month-btn"
+              onClick={() => setSelectedMonth(stepMonthISO(selectedMonth, 1))}
+              aria-label={lang === 'bn' ? 'পরের মাস' : 'Next month'}
+              className="w-9 h-9 rounded-full hover:bg-[#D1FAE5]/60 dark:hover:bg-slate-700 flex items-center justify-center text-[#064E3B] dark:text-emerald-300 transition-colors cursor-pointer"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
           </div>
 
-          {/* Right: Compact Shift Selector + Icon-Only Reminder Button */}
-          <div className="flex items-center gap-1 shrink-0">
-            <div className="inline-flex items-center bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg">
-              {(
-                [
-                  { id: 'day', bn: 'ডে', en: 'Day' },
-                  { id: 'night', bn: 'নাইট', en: 'Night' },
-                  { id: 'weekly_rotation', bn: 'রোটেশন', en: 'Rot.' },
-                ] as const
-              ).map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  data-testid={`shift-mode-${item.id}`}
-                  onClick={() => updateProfile({ shiftPattern: item.id })}
-                  className={`px-2 py-1 rounded-md text-[10px] font-bold transition-all cursor-pointer ${
-                    shiftPattern === item.id
-                      ? 'bg-emerald-600 text-white shadow-2xs'
-                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
-                  }`}
-                >
-                  {lang === 'bn' ? item.bn : item.en}
-                </button>
-              ))}
-            </div>
-
-            {/* Icon-Only Shift Reminder Button */}
-            <button
-              type="button"
-              data-testid="set-shift-reminder-btn"
-              onClick={handleSetShiftReminder}
-              title={lang === 'bn' ? 'শিফট রিমাইন্ডার সেট করুন' : 'Set Shift Reminder'}
-              aria-label={lang === 'bn' ? 'শিফট রিমাইন্ডার সেট করুন' : 'Set Shift Reminder'}
-              className="w-8 h-8 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white flex items-center justify-center transition-all cursor-pointer shadow-2xs shrink-0"
-            >
-              <Bell className="w-3.5 h-3.5" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowShiftConfig((v) => !v)}
-              title={lang === 'bn' ? 'সময় পরিবর্তন' : 'Edit Shift Time'}
-              className="w-7 h-8 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-800 dark:hover:text-white flex items-center justify-center cursor-pointer shrink-0"
-            >
-              <Clock className="w-3.5 h-3.5" />
-            </button>
-
+          <div className="flex items-center gap-2">
+            {selectedMonth !== currentMonthISO && (
+              <button
+                type="button"
+                onClick={() => setSelectedMonth(currentMonthISO)}
+                className="min-h-[38px] px-3 rounded-full bg-[#D1FAE5]/60 dark:bg-emerald-950/60 text-xs font-bold text-[#064E3B] dark:text-emerald-300 hover:bg-[#D1FAE5] transition-colors cursor-pointer"
+              >
+                {lang === 'bn' ? 'চলতি মাসে ফিরুন' : 'Current Month'}
+              </button>
+            )}
             {onOpenReports && (
               <button
                 type="button"
-                data-testid="attendance-open-reports-btn"
                 onClick={onOpenReports}
-                className="h-8 px-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                className="min-h-[38px] px-3 rounded-full border border-[#D1FAE5] dark:border-slate-700 bg-[#FFFBF2] dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 hover:bg-[#D1FAE5]/40 transition-colors cursor-pointer"
               >
-                <BarChart3 className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden sm:inline">
-                  {lang === 'bn' ? 'হাজিরা রিপোর্ট' : 'Reports'}
-                </span>
-                <span className="sm:hidden">
-                  {lang === 'bn' ? 'রিপোর্ট' : 'Report'}
-                </span>
+                <FileBarChart2 className="w-3.5 h-3.5 text-[#059669]" />
+                <span>{lang === 'bn' ? 'রিপোর্ট' : 'Reports'}</span>
               </button>
             )}
           </div>
         </div>
 
-        {showShiftConfig && (
-          <div className="mt-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            <div>
-              <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
-                {lang === 'bn' ? 'ডে শিফট শুরুর সময়' : 'Day Shift Start'}
-              </label>
-              <input
-                type="time"
-                value={dayShiftStart}
-                onChange={(e) => updateProfile({ dayShiftStartTime: e.target.value })}
-                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
-              />
-            </div>
-            <div>
-              <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
-                {lang === 'bn' ? 'নাইট শিফট শুরুর সময়' : 'Night Shift Start'}
-              </label>
-              <input
-                type="time"
-                value={nightShiftStart}
-                onChange={(e) => updateProfile({ nightShiftStartTime: e.target.value })}
-                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
-              />
-            </div>
-            <div>
-              <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
-                {lang === 'bn' ? 'রোটেশন শুরুর তারিখ' : 'Rotation Reference Date'}
-              </label>
-              <DateInputDMY
-                value={rotationStart}
-                onChange={(val) => updateProfile({ rotationStartDate: val })}
-                lang={lang}
-              />
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* ATTENDANCE BONUS CONFIGURATION & LIVE STATUS CARD */}
-      <div
-        data-testid="attendance-bonus-card"
-        className="bg-white dark:bg-slate-900 rounded-2xl p-3 border border-emerald-200/90 dark:border-emerald-800/80 shadow-xs space-y-2.5"
-      >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="w-7 h-7 rounded-lg bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
-              <Award className="w-3.5 h-3.5" />
-            </div>
-            <div className="min-w-0 flex items-center gap-2 flex-wrap">
-              <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
-                {lang === 'bn' ? 'হাজিরা বোনাস সেটিংস' : 'Attendance Bonus Settings'}
-              </h3>
-              <span
-                className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
-                  bonusEvaluation.isEligible
-                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                    : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
-                }`}
-              >
-                {bonusEvaluation.statusBadgeBn}
-              </span>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            data-testid="toggle-bonus-config-btn"
-            onClick={() => setShowBonusConfig((v) => !v)}
-            className="px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-[11px] font-bold transition-all cursor-pointer shrink-0"
-          >
-            {showBonusConfig ? (lang === 'bn' ? 'বন্ধ করুন' : 'Close') : (lang === 'bn' ? 'এডিট সেটিংস' : 'Edit Settings')}
-          </button>
-        </div>
-
-        {/* Live Bonus Progress Summary Bar without extra subtitles */}
-        <div className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 flex items-center justify-between gap-2 text-[11px] font-bold text-slate-700 dark:text-slate-300 flex-wrap">
-          <span>
-            {lang === 'bn' ? 'এক্টিভ দিন:' : 'Active Days:'}{' '}
-            <strong className="text-emerald-600 dark:text-emerald-400">
-              {formatNumber(bonusEvaluation.activeDaysCount, lang)} / {formatNumber(bonusEvaluation.requiredDays, lang)} দিন
-            </strong>
-          </span>
-          <span>
-            {lang === 'bn'
-              ? `অনুপস্থিতি: ${formatNumber(bonusEvaluation.absentDaysCount, lang)} দিন`
-              : `Absent: ${bonusEvaluation.absentDaysCount} days`}
-          </span>
-          <span className="text-emerald-700 dark:text-emerald-400">
-            {lang === 'bn'
-              ? `কাট-অফ টাইম: ${scheduledShiftForSelectedDate.activeShift === 'night' ? 'নাইট' : 'ডে'} ${activeShiftCutoffTime}`
-              : `Cutoff: ${activeShiftCutoffTime}`}
-          </span>
-        </div>
-
-        {/* Inline Bonus Miss Cause & Direct Jump to Recent Attendance Table */}
-        {((!bonusEvaluation.isEligible && bonusEvaluation.hasBonusConfigured) ||
-          recentAttendanceTable.missedSummary.bonusAffectedTotalCount > 0) && (
+        {/* Single Canonical 4-Stat Summary Strip */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
           <div
-            data-testid="attendance-bonus-miss-alert"
-            className="p-2.5 rounded-xl bg-rose-50/90 dark:bg-rose-950/40 border border-rose-200/90 dark:border-rose-800/70 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+            data-testid="attendance-stat-present"
+            className="rounded-2xl bg-[#FFFBF2] dark:bg-slate-800/70 border border-[#D1FAE5] dark:border-slate-700 p-3"
           >
-            <div className="flex items-center gap-1.5 min-w-0 text-rose-800 dark:text-rose-200 font-semibold">
-              <AlertCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
-              <span className="truncate">
-                {recentAttendanceTable.missedSummary.bonusAffectedTotalCount > 0
-                  ? lang === 'bn'
-                    ? 'আপনার হাজিরা বোনাস মিস হওয়ার তারিখ'
-                    : 'Attendance bonus missed dates'
-                  : lang === 'bn'
-                  ? bonusEvaluation.reasonBn || 'আপনার হাজিরা বোনাস মিস হওয়ার তারিখ'
-                  : bonusEvaluation.reasonEn || 'Attendance bonus missed dates'}
-              </span>
-            </div>
-            {recentAttendanceTable.missedSummary.bonusAffectedTotalCount > 0 && (
-              <button
-                type="button"
-                data-testid="jump-to-missed-attendance-btn"
-                onClick={() => {
-                  setRecentListFilter('missed_only');
-                  recentTableCardRef.current?.scrollIntoView({
-                    behavior: 'smooth',
-                    block: 'nearest',
-                  });
-                }}
-                className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold shrink-0 cursor-pointer transition-colors whitespace-nowrap"
-              >
-                {lang === 'bn'
-                  ? `মিস তারিখ দেখুন (${formatNumber(
-                      recentAttendanceTable.missedSummary.bonusAffectedTotalCount,
-                      'bn'
-                    )})`
-                  : `View Missed (${recentAttendanceTable.missedSummary.bonusAffectedTotalCount})`}
-              </button>
-            )}
-          </div>
-        )}
-
-        {/* Editable Settings Fields */}
-        {showBonusConfig && (
-          <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
-            <div className="flex items-center justify-between p-2 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-800">
-              <label className="text-xs font-bold text-slate-900 dark:text-white cursor-pointer">
-                {lang === 'bn' ? 'গার্মেন্টসে হাজিরা বোনাস চালু আছে?' : 'Enable Attendance Bonus?'}
-              </label>
-              <input
-                type="checkbox"
-                checked={profile.hasAttendanceBonus !== false}
-                onChange={(e) => updateProfile({ hasAttendanceBonus: e.target.checked })}
-                className="w-4 h-4 accent-emerald-600 rounded cursor-pointer"
-              />
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              <div>
-                <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
-                  {lang === 'bn' ? 'হাজিরা বোনাসের পরিমাণ (টাকা)' : 'Bonus Amount (BDT)'}
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  step={50}
-                  value={profile.attendanceBonusAmount ?? profile.attendanceBonus ?? 500}
-                  onChange={(e) => {
-                    const val = Math.max(0, Number(e.target.value) || 0);
-                    updateProfile({ attendanceBonusAmount: val, attendanceBonus: val });
-                  }}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
-                  {lang === 'bn' ? 'আবশ্যক এক্টিভ দিন (যেমন: ৩০ বা ২৫)' : 'Required Active Days'}
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={31}
-                  value={profile.attendanceBonusDays || 30}
-                  onChange={(e) => {
-                    const val = Math.max(1, Math.min(31, Number(e.target.value) || 30));
-                    updateProfile({ attendanceBonusDays: val });
-                  }}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
-                  {lang === 'bn' ? 'অনুপস্থিতির সর্বোচ্চ সীমা' : 'Max Consecutive Absences'}
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  max={10}
-                  value={profile.maxConsecutiveAbsences || 0}
-                  onChange={(e) => {
-                    const val = Math.max(0, Number(e.target.value) || 0);
-                    updateProfile({ maxConsecutiveAbsences: val });
-                  }}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white"
-                />
-              </div>
-            </div>
-
-            {/* Late Days Limit Settings (1, 2, 3, 5 or any custom number of days) */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 border-t border-slate-100 dark:border-slate-800 items-end">
-              <div className="flex items-center justify-between p-2 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
-                <label className="text-xs font-bold text-slate-800 dark:text-slate-200 cursor-pointer">
-                  {lang === 'bn' ? 'লেট করলে হাজিরা বোনাস বাতিল' : 'Forfeit Bonus on Late Days'}
-                </label>
-                <input
-                  type="checkbox"
-                  data-testid="attendance-late-penalty-toggle"
-                  checked={Boolean(profile.latePenaltyEnabled)}
-                  onChange={(e) => updateProfile({ latePenaltyEnabled: e.target.checked })}
-                  className="w-4 h-4 accent-emerald-600 rounded cursor-pointer"
-                />
-              </div>
-
-              {profile.latePenaltyEnabled && (
-                <div>
-                  <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
-                    {lang === 'bn' ? 'সর্বোচ্চ লেট সীমা (দিন)' : 'Max Late Days Limit'}
-                  </label>
-                  <input
-                    type="number"
-                    data-testid="attendance-max-late-days-input"
-                    min={1}
-                    max={31}
-                    value={profile.maxLateDaysForBonus || 3}
-                    onChange={(e) => {
-                      const val = Math.max(1, Math.min(31, Number(e.target.value) || 1));
-                      updateProfile({ maxLateDaysForBonus: val });
-                    }}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white"
-                  />
-                </div>
-              )}
-            </div>
-
-            {/* Day & Night Shift Cutoff Times for Punching Card */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 border-t border-slate-100 dark:border-slate-800">
-              <div>
-                <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
-                  {lang === 'bn' ? 'ডে শিফট বোনাস কাট-অফ সময় (যেমন: ০৮:০৫)' : 'Day Shift Bonus Cutoff'}
-                </label>
-                <input
-                  type="time"
-                  value={profile.dayBonusCutoffTime || profile.attendanceWindowEndDay || '08:05'}
-                  onChange={(e) =>
-                    updateProfile({
-                      dayBonusCutoffTime: e.target.value,
-                      attendanceWindowEndDay: e.target.value,
-                    })
-                  }
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
-                  {lang === 'bn' ? 'নাইট শিফট বোনাস কাট-অফ সময় (যেমন: ২০:০৫)' : 'Night Shift Bonus Cutoff'}
-                </label>
-                <input
-                  type="time"
-                  value={profile.nightBonusCutoffTime || profile.attendanceWindowEndNight || '20:05'}
-                  onChange={(e) =>
-                    updateProfile({
-                      nightBonusCutoffTime: e.target.value,
-                      attendanceWindowEndNight: e.target.value,
-                    })
-                  }
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white"
-                />
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Compact Summary Row */}
-      <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
-        <div className="bg-white dark:bg-slate-900 p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800 text-center">
-          <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
-            {dict.presentDays}
-          </p>
-          <p className="text-base sm:text-lg font-extrabold text-emerald-600 dark:text-emerald-400">
-            {formatNumber(summary.presentDays, lang)}
-          </p>
-        </div>
-        <div className="bg-white dark:bg-slate-900 p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800 text-center">
-          <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
-            {dict.lateDays}
-          </p>
-          <p className="text-base sm:text-lg font-extrabold text-amber-600 dark:text-amber-400">
-            {formatNumber(summary.lateDays, lang)}
-          </p>
-        </div>
-        <div className="bg-white dark:bg-slate-900 p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800 text-center">
-          <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
-            {dict.approvedLeaveDays}
-          </p>
-          <p className="text-base sm:text-lg font-extrabold text-blue-600 dark:text-blue-400">
-            {formatNumber(summary.approvedLeaveDays, lang)}
-          </p>
-        </div>
-        <div className="bg-white dark:bg-slate-900 p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800 text-center">
-          <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
-            {lang === 'bn' ? 'শুক্রবার ছুটি' : 'Fridays'}
-          </p>
-          <p className="text-base sm:text-lg font-extrabold text-slate-700 dark:text-slate-300">
-            {formatNumber(summary.weeklyHolidays, lang)}
-          </p>
-        </div>
-        <div className="bg-white dark:bg-slate-900 p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800 text-center">
-          <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
-            {lang === 'bn' ? 'সরকারি ছুটি' : 'Govt Holidays'}
-          </p>
-          <p className="text-base sm:text-lg font-extrabold text-orange-600 dark:text-orange-400">
-            {formatNumber(summary.publicHolidays, lang)}
-          </p>
-        </div>
-        <div className="bg-white dark:bg-slate-900 p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800 text-center">
-          <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
-            {dict.absentDays}
-          </p>
-          <p className="text-base sm:text-lg font-extrabold text-rose-600 dark:text-rose-400">
-            {formatNumber(summary.absentDays, lang)}
-          </p>
-        </div>
-      </div>
-
-      {/* Missing Attendance & Overtime Alert */}
-      <MissingRecordsSection onSelectDate={(dateStr: string) => handleSelectDate(dateStr)} />
-
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* 2. CALENDAR CARD WITH SINGLE-LINE MONTH+YEAR & ICON-ONLY AUTO-HOLIDAY BUTTON */}
-        <div className="lg:col-span-7 bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200/90 dark:border-slate-800 shadow-xs space-y-3.5">
-          {/* Single-Line Calendar Header: Month & Year + Month Prev/Next + Auto-Holiday Icon Button */}
-          <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-800">
-            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
-              <Calendar className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <div className="inline-flex items-center gap-1 min-w-0">
-                <button
-                  type="button"
-                  data-testid="att-cal-prev-month-btn"
-                  onClick={() => setSelectedMonth(stepMonthISO(selectedMonth, -1))}
-                  title={lang === 'bn' ? 'পূর্বের মাস' : 'Previous Month'}
-                  className="w-7 h-7 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center cursor-pointer transition-colors shrink-0"
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-                <h3 className="text-xs sm:text-base font-extrabold text-slate-900 dark:text-white truncate px-1">
-                  {formatMonthLabel(selectedMonth, lang)}
-                </h3>
-                <button
-                  type="button"
-                  data-testid="att-cal-next-month-btn"
-                  onClick={() => setSelectedMonth(stepMonthISO(selectedMonth, 1))}
-                  title={lang === 'bn' ? 'পরের মাস (আগামী রিমাইন্ডার সেট করুন)' : 'Next Month'}
-                  className="w-7 h-7 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center cursor-pointer transition-colors shrink-0"
-                >
-                  <ChevronRight className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              {/* Compact Legend Dots */}
-              <div className="hidden sm:flex items-center gap-2 text-[10px] font-semibold text-slate-500">
-                <span className="inline-flex items-center gap-1">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                  {lang === 'bn' ? 'উপস্থিত' : 'Present'}
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <span className="w-2 h-2 rounded-full bg-orange-500" />
-                  {lang === 'bn' ? 'সরকারি ছুটি' : 'Govt'}
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <span className="w-2 h-2 rounded-full bg-rose-500" />
-                  {lang === 'bn' ? 'অনুপস্থিত' : 'Absent'}
-                </span>
-              </div>
-
-              {/* Icon-Only Auto-Populate Holidays Button */}
-              <button
-                type="button"
-                disabled={isUpcomingMonth}
-                data-testid="auto-populate-holidays-btn"
-                onClick={() => handleAutoPopulateHolidays(false)}
-                title={
-                  lang === 'bn'
-                    ? 'সরকারি ও শুক্রবার ছুটি অটো বসান'
-                    : 'Auto-Mark Fridays & Govt Holidays'
-                }
-                aria-label={
-                  lang === 'bn'
-                    ? 'সরকারি ও শুক্রবার ছুটি অটো বসান'
-                    : 'Auto-Mark Fridays & Govt Holidays'
-                }
-                className="w-8 h-8 rounded-xl bg-orange-50 hover:bg-orange-100 dark:bg-orange-950/60 dark:hover:bg-orange-900/60 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-800 flex items-center justify-center transition-all cursor-pointer shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
-              >
-                <Sparkles className="w-4 h-4" />
-              </button>
-            </div>
+            <span className="text-xs font-bold text-slate-600 dark:text-slate-400 block">
+              {lang === 'bn' ? 'উপস্থিত' : 'Present'}
+            </span>
+            <span className="text-xl font-extrabold text-[#064E3B] dark:text-emerald-300 tabular-nums mt-0.5 block">
+              {formatNumber(summary.presentDays, lang)}{' '}
+              <span className="text-xs font-bold">{lang === 'bn' ? 'দিন' : 'd'}</span>
+            </span>
           </div>
 
-          {/* Weekday Headers */}
-          <div className="grid grid-cols-7 gap-1.5 text-center">
-            {WEEKDAY_HEADERS.map((w, idx) => (
-              <div
-                key={idx}
-                className={`text-[11px] font-bold py-1 rounded-lg ${
-                  w.isFriday
-                    ? 'text-rose-600 dark:text-rose-400 bg-rose-50/70 dark:bg-rose-950/30'
-                    : 'text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/40'
-                }`}
-              >
-                {lang === 'bn' ? w.bn : w.en}
-              </div>
-            ))}
-          </div>
-
-          {/* Calendar Day Cells */}
-          <div className="grid grid-cols-7 gap-1.5">
-            {Array.from({ length: leadingEmptyDays }).map((_, idx) => (
-              <div key={`empty-${idx}`} className="h-12 sm:h-14 rounded-xl bg-transparent" />
-            ))}
-
-            {calendarDays.map(
-              ({ day, dateStr, existing, pubHoliday, isFriday, dayOvertimeHours }) => {
-                const isSelected = selectedDate === dateStr;
-                const isTodayCell = dateStr === todayISO;
-                const isFutureCell = isUpcomingMonth || isFutureDate(dateStr, todayISO);
-                const statusMeta = existing
-                  ? STATUS_OPTIONS.find((s) => s.id === existing.status)
-                  : null;
-                const isMissingWorkday = missingEntries.some((m) => m.date === dateStr);
-                const isPastHoliday = pubHoliday && dateStr < todayISO;
-
-                const dayReminders = getRemindersForCalendarDate(reminders, dateStr);
-                const hasDayReminder = dayReminders.length > 0;
-
-                return (
-                  <button
-                    key={dateStr}
-                    type="button"
-                    data-testid={`calendar-day-${day}`}
-                    data-has-reminder={hasDayReminder ? 'true' : 'false'}
-                    onClick={() => handleSelectDate(dateStr)}
-                    title={
-                      hasDayReminder
-                        ? `${dateStr} — নোট/রিমাইন্ডার: ${dayReminders.map((r) => r.title).join(', ')}`
-                        : pubHoliday
-                        ? `${pubHoliday.titleBn}`
-                        : isFriday
-                        ? 'শুক্রবার সাপ্তাহিক ছুটি'
-                        : dateStr
-                    }
-                    className={`h-12 sm:h-14 rounded-xl border text-xs font-bold flex flex-col items-center justify-center transition-all cursor-pointer relative px-0.5 ${
-                      isSelected
-                        ? 'ring-2 ring-emerald-500 ring-offset-1 z-10'
-                        : hasDayReminder
-                        ? 'ring-2 ring-indigo-500/80 dark:ring-indigo-400'
-                        : ''
-                    } ${
-                      statusMeta
-                        ? statusMeta.cellColor
-                        : pubHoliday
-                        ? isPastHoliday
-                          ? 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-400 dark:border-slate-600'
-                          : 'bg-orange-50 dark:bg-orange-950/40 text-orange-800 dark:text-orange-300 border-orange-300 dark:border-orange-800'
-                        : isFriday
-                        ? 'bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400 border-slate-300 dark:border-slate-700'
-                        : isMissingWorkday
-                        ? 'bg-amber-50/80 dark:bg-amber-950/30 text-amber-900 dark:text-amber-300 border-dashed border-amber-400 dark:border-amber-700'
-                        : isFutureCell
-                        ? 'bg-slate-100/60 dark:bg-slate-900/40 text-slate-400 dark:text-slate-500 border-dashed border-slate-200 dark:border-slate-800'
-                        : 'bg-slate-50 dark:bg-slate-800/50 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
-                    }`}
-                  >
-                    {isTodayCell && (
-                      <span className="absolute -top-1.5 right-1 px-1 rounded bg-emerald-900 text-white text-[8px] font-bold leading-tight">
-                        {lang === 'bn' ? 'আজ' : 'Today'}
-                      </span>
-                    )}
-                    {hasDayReminder && (() => {
-                      const cellBadge = getCalendarCellBadgeMeta(dayReminders);
-                      return (
-                        <span
-                          data-testid={`att-cal-rem-badge-${dateStr}`}
-                          className={`absolute -top-1.5 left-1 px-1 py-0.2 rounded-full ${cellBadge.cellBadgeColor} text-[8px] font-extrabold leading-tight inline-flex items-center gap-0.5 shadow-2xs`}
-                        >
-                          <Bell className="w-2 h-2" />
-                          <span>{lang === 'bn' ? cellBadge.labelBn : cellBadge.labelEn}</span>
-                        </span>
-                      );
-                    })()}
-                    <span className="text-xs sm:text-sm leading-none">
-                      {formatNumber(day, lang)}
-                    </span>
-
-                    <span className="text-[9px] font-semibold mt-0.5 opacity-95 leading-tight truncate max-w-full">
-                      {existing
-                        ? statusMeta?.shortBn
-                        : pubHoliday
-                        ? lang === 'bn'
-                          ? 'সরকারি'
-                          : 'Govt'
-                        : isFriday
-                        ? lang === 'bn'
-                          ? 'শুক্র'
-                          : 'Fri'
-                        : isFutureCell
-                        ? lang === 'bn'
-                          ? 'আসন্ন'
-                          : 'Next'
-                        : ''}
-                    </span>
-
-                    {/* Overtime Badge on Calendar Cell if OT exists on this date */}
-                    {dayOvertimeHours > 0 && (
-                      <span className="text-[8px] font-extrabold px-1 rounded bg-black/25 text-white leading-tight mt-0.5">
-                        +{formatNumber(dayOvertimeHours, lang, 1)}ঘঃ
-                      </span>
-                    )}
-                  </button>
-                );
-              }
-            )}
-          </div>
-
-          {/* 3. CLICKED DATE DETAILS SUMMARY CARD (Shows Attendance Status + Overtime Hours on Selected Date) */}
           <div
-            data-testid="selected-date-details-card"
-            className="mt-2 p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 space-y-2.5"
+            data-testid="attendance-stat-absent"
+            className="rounded-2xl bg-[#FFFBF2] dark:bg-slate-800/70 border border-[#D1FAE5] dark:border-slate-700 p-3"
           >
-            <div className="flex items-center justify-between gap-2 min-w-0">
-              <div className="min-w-0 flex-1">
-                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 truncate">
-                  {lang === 'bn' ? 'নির্বাচিত তারিখ' : 'Selected Date'}
-                </p>
-                <h4 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white truncate">
-                  {formatDateReadable(selectedDate, lang)} ({formatDateSlashDMY(selectedDate, lang)})
-                </h4>
-              </div>
-
-              {isEntryLocked && (
-                <span
-                  data-testid="selected-date-future-badge"
-                  className="inline-flex items-center px-2 sm:px-2.5 py-1 rounded-lg bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 text-xs font-bold shrink-0 whitespace-nowrap"
-                >
-                  {lang === 'bn' ? 'আসন্ন তারিখ (লক)' : 'Future Date (Locked)'}
-                </span>
-              )}
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {/* Attendance Status Box */}
-              <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 flex items-center justify-between gap-2">
-                <div>
-                  <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 block">
-                    {lang === 'bn' ? 'হাজিরা অবস্থা' : 'Attendance Status'}
-                  </span>
-                  {selectedDateAttendance ? (
-                    <div className="mt-0.5">
-                      <span
-                        className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-extrabold ${
-                          STATUS_OPTIONS.find((s) => s.id === selectedDateAttendance.status)
-                            ?.badgeColor || ''
-                        }`}
-                      >
-                        {lang === 'bn'
-                          ? STATUS_OPTIONS.find((s) => s.id === selectedDateAttendance.status)
-                              ?.shortBn
-                          : STATUS_OPTIONS.find((s) => s.id === selectedDateAttendance.status)
-                              ?.labelEn}
-                      </span>
-                      {(selectedDateAttendance.checkIn || selectedDateAttendance.checkOut) && (
-                        <span className="text-[11px] text-slate-500 dark:text-slate-400 ml-2 font-medium">
-                          {selectedDateAttendance.checkIn} - {selectedDateAttendance.checkOut}
-                        </span>
-                      )}
-                    </div>
-                  ) : selectedDateHoliday ? (
-                    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-bold bg-orange-100 text-orange-800 dark:bg-orange-950 dark:text-orange-300 mt-0.5">
-                      {lang === 'bn' ? 'সরকারি ছুটি' : 'Govt Holiday'}
-                    </span>
-                  ) : new Date(`${selectedDate}T00:00:00`).getDay() === 5 ? (
-                    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-bold bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-300 mt-0.5">
-                      {lang === 'bn' ? 'শুক্রবার সাপ্তাহিক ছুটি' : 'Friday Weekly Off'}
-                    </span>
-                  ) : isEntryLocked ? (
-                    <span className="text-xs font-semibold text-amber-700 dark:text-amber-300 mt-0.5 block">
-                      {lang === 'bn'
-                        ? 'আসন্ন তারিখ — এখনো উপস্থিতি দেওয়া যাবে না'
-                        : 'Future date — attendance locked'}
-                    </span>
-                  ) : (
-                    <span className="text-xs font-semibold text-slate-400 mt-0.5 block">
-                      {lang === 'bn' ? 'এখনো হাজিরা বসানো হয়নি' : 'Not marked yet'}
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              {/* Overtime Hours on Selected Date Box */}
-              <div
-                data-testid="selected-date-overtime-box"
-                className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 flex items-center justify-between gap-2"
-              >
-                <div>
-                  <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 block">
-                    {lang === 'bn' ? 'ওভারটাইম ডিটেইলস' : 'Overtime on this Date'}
-                  </span>
-                  {selectedDateOtHours > 0 ? (
-                    <div className="mt-0.5">
-                      <span className="text-xs sm:text-sm font-extrabold text-emerald-700 dark:text-emerald-400">
-                        {formatNumber(selectedDateOtHours, lang, 1)}{' '}
-                        {lang === 'bn' ? 'ঘণ্টা ওভারটাইম' : 'hrs OT'}
-                      </span>
-                      <span className="text-xs font-bold text-slate-600 dark:text-slate-300 ml-1.5">
-                        ({formatBDT(selectedDateOtEarnings, lang)})
-                      </span>
-                    </div>
-                  ) : (
-                    <span className="text-xs font-semibold text-slate-400 mt-0.5 block">
-                      {lang === 'bn'
-                        ? '০ ঘণ্টা (কোনো ওভারটাইম নেই)'
-                        : '0 hrs (No overtime recorded)'}
-                    </span>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {/* Calendar Date Tasks, Events, Birthdays & Notes (Full Add/Edit on Attendance Page) */}
-            <CalendarDateReminderSection
-              selectedDate={selectedDate}
-              selectedMonth={selectedMonth}
-              onSelectDate={(newDate) => {
-                const targetM = newDate.slice(0, 7);
-                if (targetM !== selectedMonth) {
-                  setSelectedMonth(targetM);
-                }
-                handleSelectDate(newDate);
-              }}
-              testIdPrefix="att-cal"
-              readOnly={false}
-            />
-          </div>
-        </div>
-
-        {/* Right Column: Day Editor Form + Recent Present Dates List */}
-        <div className="lg:col-span-5 space-y-4">
-          {/* Day Editor Form: Collapses when Present is already recorded, with 1-tap Overtime adder */}
-          {(selectedDateAttendance?.status === 'present' || selectedDateAttendance?.status === 'late') && !isEditingAttendance ? (
-            <div
-              ref={editorFormRef}
-              data-testid="attendance-present-compact-card"
-              className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-emerald-200/90 dark:border-emerald-800/80 shadow-xs space-y-3.5"
+            <span className="text-xs font-bold text-slate-600 dark:text-slate-400 block">
+              {lang === 'bn' ? 'অনুপস্থিত' : 'Absent'}
+            </span>
+            <span
+              className={`text-xl font-extrabold tabular-nums mt-0.5 block ${
+                summary.absentDays > 0
+                  ? 'text-[#DC2626] dark:text-rose-400'
+                  : 'text-slate-800 dark:text-slate-200'
+              }`}
             >
-              <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-8 h-8 rounded-full bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
-                    <CheckCircle2 className="w-4 h-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
-                      {selectedDate === todayISO
-                        ? lang === 'bn' ? 'আজকের উপস্থিতি সম্পন্ন' : 'Today Attendance Done'
-                        : `${formatDateReadable(selectedDate, lang)}`}
-                    </h3>
-                    <p className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold truncate">
-                      {lang === 'bn' ? 'উপস্থিত' : 'Present'}
-                      {(selectedDateAttendance.checkIn || selectedDateAttendance.checkOut) &&
-                        ` · ${selectedDateAttendance.checkIn || '০৮:০০'} - ${selectedDateAttendance.checkOut || '১৭:০০'}`}
-                    </p>
-                  </div>
-                </div>
+              {formatNumber(summary.absentDays, lang)}{' '}
+              <span className="text-xs font-bold">{lang === 'bn' ? 'দিন' : 'd'}</span>
+            </span>
+          </div>
 
-                {!isEntryLocked && (
-                  <button
-                    type="button"
-                    data-testid="edit-attendance-btn"
-                    onClick={() => setIsEditingAttendance(true)}
-                    className="min-h-[32px] px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-300 inline-flex items-center gap-1 shrink-0 transition-colors cursor-pointer"
-                  >
-                    <Edit2 className="w-3 h-3" />
-                    <span>{lang === 'bn' ? 'এডিট' : 'Edit'}</span>
-                  </button>
-                )}
-              </div>
+          <div
+            data-testid="attendance-stat-holiday"
+            className="rounded-2xl bg-[#FFFBF2] dark:bg-slate-800/70 border border-[#D1FAE5] dark:border-slate-700 p-3"
+          >
+            <span className="text-xs font-bold text-slate-600 dark:text-slate-400 block">
+              {lang === 'bn' ? 'ছুটি' : 'Holiday / Leave'}
+            </span>
+            <span className="text-xl font-extrabold text-[#F59E0B] dark:text-amber-400 tabular-nums mt-0.5 block">
+              {formatNumber(summary.holidayLeaveDays, lang)}{' '}
+              <span className="text-xs font-bold">{lang === 'bn' ? 'দিন' : 'd'}</span>
+            </span>
+          </div>
 
-              {/* Overtime Summary in compact present card */}
-              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-700/70 flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 block truncate">
-                    {lang === 'bn' ? 'ওভারটাইম পরিবর্তন বা যোগ করুন:' : 'Overtime for this date:'}
-                  </span>
-                  <div className="mt-0.5">
-                    {selectedDateOtHours > 0 ? (
-                      <span className="text-xs sm:text-sm font-extrabold text-emerald-700 dark:text-emerald-400">
-                        {formatNumber(selectedDateOtHours, lang, 1)} {lang === 'bn' ? 'ঘণ্টা ওভারটাইম' : 'hrs OT'} ({formatBDT(selectedDateOtEarnings, lang)})
-                      </span>
-                    ) : (
-                      <span className="text-xs font-semibold text-slate-400">
-                        {lang === 'bn' ? '০ ঘণ্টা (ওভারটাইম নেই)' : '0 hrs (No overtime)'}
-                      </span>
-                    )}
-                  </div>
-                </div>
+          <div
+            data-testid="attendance-stat-ot"
+            className="rounded-2xl bg-[#FFFBF2] dark:bg-slate-800/70 border border-[#D1FAE5] dark:border-slate-700 p-3"
+          >
+            <span className="text-xs font-bold text-slate-600 dark:text-slate-400 block">
+              {lang === 'bn' ? 'ওভারটাইম ঘণ্টা' : 'OT Hours'}
+            </span>
+            <span className="text-xl font-extrabold text-[#059669] dark:text-emerald-400 tabular-nums mt-0.5 block">
+              {formatNumber(summary.otHours, lang, 1)}{' '}
+              <span className="text-xs font-bold">{lang === 'bn' ? 'ঘণ্টা' : 'hrs'}</span>
+            </span>
+          </div>
+        </div>
 
-                {!isEntryLocked && (
-                  <button
-                    type="button"
-                    data-testid="edit-ot-inside-card-btn"
-                    onClick={() => setIsEditingAttendance(true)}
-                    className="min-h-[32px] px-3 py-1 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1 shrink-0 transition-colors cursor-pointer shadow-2xs"
-                  >
-                    <Edit2 className="w-3.5 h-3.5" />
-                    <span>{lang === 'bn' ? 'এডিট করুন' : 'Edit'}</span>
-                  </button>
-                )}
-              </div>
+        {/* Bonus Status Strip (strictly synchronized with Settings, Home, Salary, Profile) */}
+        <div
+          data-testid="attendance-bonus-strip"
+          className="rounded-2xl px-3.5 py-2.5 bg-[#FFFBF2] dark:bg-slate-800/60 border border-[#D1FAE5] dark:border-slate-700"
+        >
+          {!bonusState.isEnabled ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-sm font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-2">
+                <Award className="w-4 h-4 text-slate-400 shrink-0" />
+                <span>
+                  {lang === 'bn' ? 'হাজিরা বোনাস বন্ধ আছে' : 'Attendance bonus is off'}
+                </span>
+              </span>
+              {onOpenSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="text-xs font-bold text-[#064E3B] dark:text-emerald-300 hover:underline cursor-pointer"
+                >
+                  {lang === 'bn' ? 'সেটিংসে চালু করুন' : 'Enable in Settings'}
+                </button>
+              )}
             </div>
           ) : (
-            <div
-              ref={editorFormRef}
-              className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200/90 dark:border-slate-800 shadow-xs"
-            >
-              <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-100 dark:border-slate-800">
-                <div>
-                  <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                    {lang === 'bn' ? 'হাজিরা ও ওভারটাইম এন্ট্রি' : 'Attendance & Overtime Entry'}
-                  </h3>
-                  <p className="text-xs text-emerald-700 dark:text-emerald-400 font-semibold mt-0.5">
-                    {formatDateReadable(selectedDate, lang)} ({formatDateSlashDMY(selectedDate, lang)})
-                  </p>
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2">
+                  <Award
+                    className={`w-4 h-4 shrink-0 ${
+                      bonusState.status === 'lost'
+                        ? 'text-[#DC2626]'
+                        : bonusState.status === 'at_risk'
+                        ? 'text-[#F59E0B]'
+                        : 'text-[#059669]'
+                    }`}
+                  />
+                  <span>
+                    {lang === 'bn'
+                      ? `হাজিরা বোনাস: ${formatBDT(bonusState.bonusAmount, 'bn')}`
+                      : `Attendance Bonus: ${formatBDT(bonusState.bonusAmount, 'en')}`}
+                  </span>
+                </span>
+                <span
+                  className={`px-2.5 py-0.5 rounded-full text-xs font-extrabold ${
+                    bonusState.status === 'lost'
+                      ? 'bg-rose-100 text-[#DC2626] dark:bg-rose-950/80 dark:text-rose-300'
+                      : bonusState.status === 'at_risk'
+                      ? 'bg-amber-100 text-amber-900 dark:bg-amber-950/80 dark:text-amber-300'
+                      : 'bg-emerald-100 text-[#064E3B] dark:bg-emerald-950/80 dark:text-emerald-300'
+                  }`}
+                >
+                  {bonusState.status === 'lost'
+                    ? lang === 'bn'
+                      ? 'বোনাস বাতিল'
+                      : 'Forfeited'
+                    : bonusState.status === 'at_risk'
+                    ? lang === 'bn'
+                      ? 'ঝুঁকিতে'
+                      : 'At Risk'
+                    : `${formatNumber(bonusState.activeDays, lang)}/${formatNumber(
+                        bonusState.requiredDays,
+                        lang
+                      )} ${lang === 'bn' ? 'দিন' : 'days'}`}
+                </span>
+              </div>
+              <div className="h-2 w-full rounded-full bg-[#D1FAE5]/70 dark:bg-slate-700 overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all duration-500 ${
+                    bonusState.status === 'lost'
+                      ? 'bg-[#DC2626]'
+                      : bonusState.status === 'at_risk'
+                      ? 'bg-[#F59E0B]'
+                      : 'bg-gradient-to-r from-[#064E3B] to-[#059669]'
+                  }`}
+                  style={{ width: `${bonusState.progressPct}%` }}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* 2. LARGE SUB-TAB SWITCH (48px+): [হাজিরা] [ওভারটাইম] */}
+      <div
+        role="tablist"
+        aria-label={lang === 'bn' ? 'হাজিরা ও ওভারটাইম' : 'Attendance and Overtime'}
+        className="grid grid-cols-2 gap-2 p-1.5 rounded-[24px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-2xs"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'attendance'}
+          data-testid="subtab-attendance-btn"
+          onClick={() => handleChangeSubTab('attendance')}
+          className={`min-h-[48px] rounded-[18px] text-sm font-extrabold flex items-center justify-center gap-2 transition-all cursor-pointer active:scale-[0.98] ${
+            subTab === 'attendance'
+              ? 'bg-gradient-to-r from-[#064E3B] to-[#059669] text-white shadow-sm'
+              : 'text-slate-700 dark:text-slate-300 hover:bg-[#FFFBF2] dark:hover:bg-slate-800'
+          }`}
+        >
+          <CalendarCheck2 className="w-4 h-4 shrink-0" />
+          <span>{lang === 'bn' ? 'হাজিরা' : 'Attendance'}</span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'overtime'}
+          data-testid="subtab-overtime-btn"
+          onClick={() => handleChangeSubTab('overtime')}
+          className={`min-h-[48px] rounded-[18px] text-sm font-extrabold flex items-center justify-center gap-2 transition-all cursor-pointer active:scale-[0.98] ${
+            subTab === 'overtime'
+              ? 'bg-gradient-to-r from-[#064E3B] to-[#059669] text-white shadow-sm'
+              : 'text-slate-700 dark:text-slate-300 hover:bg-[#FFFBF2] dark:hover:bg-slate-800'
+          }`}
+        >
+          <Clock className="w-4 h-4 shrink-0" />
+          <span>{lang === 'bn' ? 'ওভারটাইম' : 'Overtime'}</span>
+        </button>
+      </div>
+
+      {/* ==================== 3. হাজিরা SUB-TAB ==================== */}
+      {subTab === 'attendance' && (
+        <div className="space-y-3.5" data-testid="attendance-subtab-panel">
+          {/* Calendar Heatmap Card */}
+          <section
+            data-testid="attendance-calendar-card"
+            className="rounded-[24px] p-3 sm:p-[18px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_6px_22px_-10px_rgba(6,78,59,0.12)] space-y-3 wow-fade-rise"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                <Calendar className="w-4 h-4 text-[#059669]" />
+                <span>{lang === 'bn' ? 'মাসিক হাজিরা ক্যালেন্ডার' : 'Monthly Calendar'}</span>
+              </h2>
+              <button
+                type="button"
+                data-testid="mark-today-attendance-btn"
+                onClick={() => openDaySheet(getDefaultDateForMonth(selectedMonth, todayISO))}
+                className="min-h-[44px] px-4 rounded-2xl bg-gradient-to-r from-[#064E3B] to-[#059669] text-white text-sm font-bold inline-flex items-center gap-1.5 shadow-xs hover:opacity-95 active:scale-[0.98] transition-all cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>
+                  {selectedMonth === currentMonthISO
+                    ? lang === 'bn'
+                      ? 'আজকের হাজিরা দিন'
+                      : "Mark Today's Duty"
+                    : lang === 'bn'
+                    ? 'হাজিরা দিন'
+                    : 'Mark Attendance'}
+                </span>
+              </button>
+            </div>
+
+            {/* Saturday-first 7-column header */}
+            <div className="grid grid-cols-7 gap-1 sm:gap-1.5">
+              {WEEKDAY_HEADERS.map((h) => (
+                <div
+                  key={h.en}
+                  className={`py-1.5 text-center text-xs font-extrabold rounded-xl ${
+                    h.isFriday
+                      ? 'text-[#F59E0B] dark:text-amber-400 bg-amber-50/70 dark:bg-amber-950/30'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  {lang === 'bn' ? h.bn : h.en}
                 </div>
-                {isEditingAttendance && (
+              ))}
+            </div>
+
+            {/* Calendar Day Grid */}
+            <div className="grid grid-cols-7 gap-1 sm:gap-1.5" data-testid="attendance-calendar-grid">
+              {Array.from({ length: calendarGrid.leadingEmptyDays }).map((_, idx) => (
+                <div key={`empty-${idx}`} aria-hidden="true" className="min-h-[54px] sm:min-h-[62px]" />
+              ))}
+
+              {calendarGrid.cells.map((cell) => {
+                const isSelected = sheetDate === cell.dateISO;
+                return (
+                  <button
+                    key={cell.dateISO}
+                    type="button"
+                    data-testid={`calendar-day-${cell.dateISO}`}
+                    aria-label={cell.weekdayDateLabel}
+                    onClick={() => openDaySheet(cell.dateISO)}
+                    className={`relative min-h-[54px] sm:min-h-[62px] rounded-2xl border p-1 sm:p-1.5 flex flex-col items-center justify-between transition-all cursor-pointer active:scale-[0.96] ${getCellStyle(
+                      cell
+                    )} ${
+                      cell.isToday
+                        ? 'ring-2 ring-[#064E3B] dark:ring-emerald-400 ring-offset-1 dark:ring-offset-slate-900'
+                        : ''
+                    } ${isSelected ? 'ring-2 ring-[#F59E0B]' : ''}`}
+                  >
+                    <div className="w-full flex items-center justify-between leading-none">
+                      <span className="text-xs sm:text-sm font-extrabold tabular-nums">
+                        {lang === 'bn' ? toBengaliDigits(cell.day) : cell.day}
+                      </span>
+                      <span
+                        className={`text-[10px] font-bold leading-none ${
+                          cell.visualStatus === 'present'
+                            ? 'text-emerald-100'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {lang === 'bn' ? cell.weekdayInitialBn : cell.weekdayInitialEn}
+                      </span>
+                    </div>
+
+                    <div className="w-full flex items-center justify-between gap-0.5 min-h-[14px]">
+                      {cell.otHours > 0 ? (
+                        <span
+                          className={`px-1 py-0.5 rounded-md text-[10px] font-extrabold leading-none tabular-nums truncate ${
+                            cell.visualStatus === 'present'
+                              ? 'bg-white/20 text-white'
+                              : 'bg-emerald-100 text-[#064E3B] dark:bg-emerald-950 dark:text-emerald-300'
+                          }`}
+                        >
+                          +{formatNumber(cell.otHours, lang, 1)}
+                        </span>
+                      ) : cell.visualStatus === 'planned_leave' ? (
+                        <span className="text-[10px] font-extrabold leading-none">
+                          {lang === 'bn' ? 'পঃ' : 'PL'}
+                        </span>
+                      ) : (
+                        <span />
+                      )}
+
+                      {cell.hasNote && (
+                        <span
+                          aria-label={lang === 'bn' ? 'নোট আছে' : 'Has note'}
+                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                            cell.visualStatus === 'present' ? 'bg-amber-300' : 'bg-[#064E3B] dark:bg-emerald-400'
+                          }`}
+                        />
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Compact Legend */}
+            <div className="pt-2 border-t border-[#D1FAE5] dark:border-slate-800 flex flex-wrap items-center gap-x-3.5 gap-y-1.5 text-xs font-semibold text-slate-600 dark:text-slate-400">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3 h-3 rounded-full bg-[#059669]" />
+                <span>{lang === 'bn' ? 'উপস্থিত' : 'Present'}</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3 h-3 rounded-full bg-rose-200 border border-[#DC2626]" />
+                <span>{lang === 'bn' ? 'অনুপস্থিত' : 'Absent'}</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3 h-3 rounded-full bg-amber-200 border border-[#F59E0B]" />
+                <span>{lang === 'bn' ? 'ছুটি' : 'Leave / Holiday'}</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3 h-3 rounded-full bg-emerald-50 border border-[#D1FAE5]" />
+                <span>{lang === 'bn' ? 'শুক্রবার ছুটি' : 'Friday Off'}</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3 h-3 rounded-full border-2 border-dashed border-[#F59E0B]" />
+                <span>{lang === 'bn' ? 'পরিকল্পিত ছুটি' : 'Planned'}</span>
+              </span>
+            </div>
+          </section>
+
+          {/* Compact Unmarked Past Days Prompt (Tapping opens Day Sheet — no fake checkboxes) */}
+          {missingPastEntries.length > 0 && (
+            <section
+              data-testid="attendance-missing-days-strip"
+              className="rounded-[24px] p-[18px] bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-extrabold text-amber-950 dark:text-amber-200 flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 text-[#F59E0B] shrink-0" />
+                  <span>
+                    {lang === 'bn'
+                      ? `${formatNumber(missingPastEntries.length, 'bn')}টি বিগত দিনের হাজিরা বাকি আছে`
+                      : `${missingPastEntries.length} past dates unmarked`}
+                  </span>
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {missingPastEntries.slice(0, 6).map((item) => (
+                  <button
+                    key={item.date}
+                    type="button"
+                    onClick={() => openDaySheet(item.date)}
+                    className="min-h-[38px] px-3 rounded-xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 text-xs font-bold text-slate-800 dark:text-slate-100 hover:bg-amber-100/70 transition-colors cursor-pointer"
+                  >
+                    {formatDateWithWeekday(item.date, lang)}
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* 4. COLLAPSIBLE LEAVE BALANCE FORECAST CARD (Strict: asks to set if unset) */}
+          <section
+            data-testid="leave-forecast-card"
+            className="rounded-[24px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_6px_22px_-10px_rgba(6,78,59,0.12)] overflow-hidden"
+          >
+            <button
+              type="button"
+              data-testid="leave-forecast-toggle-btn"
+              aria-expanded={isLeaveCardExpanded}
+              onClick={() => setIsLeaveCardExpanded((v) => !v)}
+              className="w-full min-h-[56px] px-[18px] py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[#FFFBF2] dark:hover:bg-slate-800/60 transition-colors cursor-pointer"
+            >
+              <div className="min-w-0">
+                <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
+                  {lang === 'bn'
+                    ? `ছুটির ব্যালেন্স ও পূর্বাভাস (${toBengaliDigits(selectedYear)})`
+                    : `Leave Balance & Forecast (${selectedYear})`}
+                </h2>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="px-2.5 py-1 rounded-full text-xs font-extrabold bg-[#FFFBF2] dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 text-[#064E3B] dark:text-emerald-300">
+                  {leaveForecast.isAllowanceConfigured
+                    ? lang === 'bn'
+                      ? `বাকি ${toBengaliDigits(leaveForecast.remainingAfterTaken)} দিন`
+                      : `${leaveForecast.remainingAfterTaken}d left`
+                    : lang === 'bn'
+                    ? 'কোটা সেট নেই'
+                    : 'Not set'}
+                </span>
+                {isLeaveCardExpanded ? (
+                  <ChevronUp className="w-4 h-4 text-slate-500" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-slate-500" />
+                )}
+              </div>
+            </button>
+
+            {isLeaveCardExpanded && (
+              <div className="px-[18px] pb-[18px] pt-2 border-t border-[#D1FAE5] dark:border-slate-800 space-y-3.5">
+                {!leaveForecast.isAllowanceConfigured && !isQuotaFormOpen ? (
+                  <div
+                    data-testid="leave-quota-unset-state"
+                    className="rounded-2xl p-4 bg-[#FFFBF2] dark:bg-slate-800/70 border border-[#D1FAE5] dark:border-slate-700 space-y-3"
+                  >
+                    <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
+                      {lang === 'bn' ? leaveForecast.forecastMessageBn : leaveForecast.forecastMessageEn}
+                    </p>
+                    <button
+                      type="button"
+                      data-testid="setup-leave-quota-btn"
+                      onClick={handleOpenQuotaForm}
+                      className="min-h-[48px] px-4 rounded-2xl bg-gradient-to-r from-[#064E3B] to-[#059669] text-white text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>{lang === 'bn' ? 'ছুটির কোটা সেট করুন' : 'Set Leave Quota'}</span>
+                    </button>
+                  </div>
+                ) : isQuotaFormOpen ? (
+                  <form
+                    onSubmit={handleSaveQuota}
+                    data-testid="leave-quota-form"
+                    className="rounded-2xl p-4 bg-[#FFFBF2] dark:bg-slate-800/70 border border-[#D1FAE5] dark:border-slate-700 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-extrabold text-slate-900 dark:text-white">
+                        {lang === 'bn'
+                          ? `${toBengaliDigits(selectedYear)} সালের বাৎসরিক ছুটির কোটা (দিন)`
+                          : `Annual Leave Quota ${selectedYear} (days)`}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label
+                          htmlFor="quota-casual"
+                          className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1"
+                        >
+                          {lang === 'bn' ? 'নৈমিত্তিক (Casual)' : 'Casual'}
+                        </label>
+                        <input
+                          id="quota-casual"
+                          type="number"
+                          min={0}
+                          max={365}
+                          value={quotaCasual}
+                          onChange={(e) => setQuotaCasual(e.target.value)}
+                          placeholder="0"
+                          className="w-full min-h-[44px] rounded-xl border border-[#D1FAE5] dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm font-bold text-slate-900 dark:text-white"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="quota-sick"
+                          className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1"
+                        >
+                          {lang === 'bn' ? 'অসুস্থতা (Sick)' : 'Sick'}
+                        </label>
+                        <input
+                          id="quota-sick"
+                          type="number"
+                          min={0}
+                          max={365}
+                          value={quotaSick}
+                          onChange={(e) => setQuotaSick(e.target.value)}
+                          placeholder="0"
+                          className="w-full min-h-[44px] rounded-xl border border-[#D1FAE5] dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm font-bold text-slate-900 dark:text-white"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="quota-festival"
+                          className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1"
+                        >
+                          {lang === 'bn' ? 'উৎসব (Festival)' : 'Festival'}
+                        </label>
+                        <input
+                          id="quota-festival"
+                          type="number"
+                          min={0}
+                          max={365}
+                          value={quotaFestival}
+                          onChange={(e) => setQuotaFestival(e.target.value)}
+                          placeholder="0"
+                          className="w-full min-h-[44px] rounded-xl border border-[#D1FAE5] dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm font-bold text-slate-900 dark:text-white"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="quota-earned"
+                          className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1"
+                        >
+                          {lang === 'bn' ? 'অর্জিত (Earned)' : 'Earned'}
+                        </label>
+                        <input
+                          id="quota-earned"
+                          type="number"
+                          min={0}
+                          max={365}
+                          value={quotaEarned}
+                          onChange={(e) => setQuotaEarned(e.target.value)}
+                          placeholder="0"
+                          className="w-full min-h-[44px] rounded-xl border border-[#D1FAE5] dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm font-bold text-slate-900 dark:text-white"
+                        />
+                      </div>
+                    </div>
+
+                    {quotaError && (
+                      <p className="text-xs font-bold text-[#DC2626]">{quotaError}</p>
+                    )}
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="submit"
+                        disabled={quotaSaving}
+                        data-testid="save-leave-quota-btn"
+                        className="min-h-[44px] px-4 rounded-xl bg-gradient-to-r from-[#064E3B] to-[#059669] text-white text-sm font-bold cursor-pointer disabled:opacity-60"
+                      >
+                        {lang === 'bn' ? 'কোটা সংরক্ষণ করুন' : 'Save Quota'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsQuotaFormOpen(false)}
+                        className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-bold text-slate-700 dark:text-slate-300 cursor-pointer"
+                      >
+                        {lang === 'bn' ? 'বাতিল' : 'Cancel'}
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <div className="space-y-3" data-testid="leave-forecast-configured">
+                    <div
+                      className={`rounded-2xl p-3 text-sm font-semibold ${
+                        leaveForecast.isExceeded
+                          ? 'bg-rose-50 dark:bg-rose-950/40 text-[#DC2626] dark:text-rose-300 border border-rose-200 dark:border-rose-800'
+                          : 'bg-[#FFFBF2] dark:bg-slate-800/70 text-[#064E3B] dark:text-emerald-200 border border-[#D1FAE5] dark:border-slate-700'
+                      }`}
+                    >
+                      {lang === 'bn' ? leaveForecast.forecastMessageBn : leaveForecast.forecastMessageEn}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {leaveForecast.breakdown.map((row) => (
+                        <div
+                          key={row.type}
+                          className="rounded-2xl p-3 bg-[#FFFBF2] dark:bg-slate-800/60 border border-[#D1FAE5] dark:border-slate-700"
+                        >
+                          <span className="text-xs font-bold text-slate-600 dark:text-slate-400 block">
+                            {lang === 'bn' ? row.labelBn : row.labelEn}
+                          </span>
+                          <span className="text-base font-extrabold text-slate-900 dark:text-white tabular-nums mt-0.5 block">
+                            {formatNumber(row.remaining, lang)}/{formatNumber(row.allowed, lang)}{' '}
+                            <span className="text-xs font-semibold">{lang === 'bn' ? 'বাকি' : 'left'}</span>
+                          </span>
+                          <span className="text-xs text-slate-600 dark:text-slate-400 block mt-0.5">
+                            {lang === 'bn'
+                              ? `নেওয়া ${toBengaliDigits(row.taken)} · পরিকল্পিত ${toBengaliDigits(row.planned)}`
+                              : `Taken ${row.taken} · Plan ${row.planned}`}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={handleOpenQuotaForm}
+                        className="min-h-[40px] px-3.5 rounded-xl border border-[#D1FAE5] dark:border-slate-700 text-xs font-bold text-[#064E3B] dark:text-emerald-300 inline-flex items-center gap-1.5 hover:bg-[#FFFBF2] dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        <Edit2 className="w-3.5 h-3.5" />
+                        <span>{lang === 'bn' ? 'কোটা এডিট করুন' : 'Edit Quota'}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+
+          {/* 5. MONTHLY LOG & SHIFT-SWAP NOTES LIST */}
+          <section
+            data-testid="attendance-monthly-log-card"
+            className="rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_6px_22px_-10px_rgba(6,78,59,0.12)] space-y-3"
+          >
+            <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
+              {lang === 'bn' ? 'এই মাসের হাজিরা ও নোট তালিকা' : 'Monthly Attendance & Notes'}
+            </h2>
+
+            {monthlyLogItems.length === 0 ? (
+              <div
+                data-testid="attendance-empty-state"
+                className="rounded-2xl p-6 bg-[#FFFBF2] dark:bg-slate-800/50 border border-[#D1FAE5] dark:border-slate-700 text-center space-y-3"
+              >
+                <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
+                  {lang === 'bn'
+                    ? 'এই মাসে এখনো কোনো হাজিরা যোগ করা হয়নি।'
+                    : 'No attendance recorded for this month yet.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => openDaySheet(getDefaultDateForMonth(selectedMonth, todayISO))}
+                  className="min-h-[48px] px-5 rounded-2xl bg-gradient-to-r from-[#064E3B] to-[#059669] text-white text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>{lang === 'bn' ? 'আজকের হাজিরা দিন' : 'Mark Attendance'}</span>
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {monthlyLogItems.map((item) => {
+                  if (item.kind === 'planned') {
+                    return (
+                      <button
+                        key={`planned-${item.date}`}
+                        type="button"
+                        onClick={() => openDaySheet(item.date)}
+                        className="w-full text-left rounded-2xl p-3.5 bg-amber-50/70 dark:bg-amber-950/30 border border-dashed border-[#F59E0B] flex items-center justify-between gap-3 hover:bg-amber-100/50 transition-colors cursor-pointer"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-extrabold text-slate-900 dark:text-white">
+                              {formatDateWithWeekday(item.date, lang)}
+                            </span>
+                            <span className="px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-amber-100 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200">
+                              {lang === 'bn' ? 'পরিকল্পিত ছুটি' : 'Planned Leave'}
+                            </span>
+                          </div>
+                          {item.leave.reason && (
+                            <p className="text-xs font-medium text-slate-700 dark:text-slate-300 truncate">
+                              {item.leave.reason}
+                            </p>
+                          )}
+                        </div>
+                        <Edit2 className="w-4 h-4 text-slate-500 shrink-0" />
+                      </button>
+                    );
+                  }
+
+                  const badge = getStatusBadgeMeta(item.record.status, lang);
+                  return (
+                    <button
+                      key={item.record.id}
+                      type="button"
+                      onClick={() => openDaySheet(item.date)}
+                      className="w-full text-left rounded-2xl p-3.5 bg-[#FFFBF2] dark:bg-slate-800/60 border border-[#D1FAE5] dark:border-slate-700 flex items-center justify-between gap-3 hover:bg-[#D1FAE5]/30 transition-colors cursor-pointer"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-extrabold text-slate-900 dark:text-white">
+                            {formatDateWithWeekday(item.date, lang)}
+                          </span>
+                          <span
+                            className={`px-2.5 py-0.5 rounded-full text-xs font-bold border ${badge.pillClass}`}
+                          >
+                            {badge.label}
+                          </span>
+                          {item.otHours > 0 && (
+                            <span className="px-2 py-0.5 rounded-full text-xs font-extrabold bg-emerald-100 text-[#064E3B] dark:bg-emerald-950 dark:text-emerald-300 tabular-nums">
+                              +{formatNumber(item.otHours, lang, 1)} {lang === 'bn' ? 'ঘঃ' : 'h'}
+                            </span>
+                          )}
+                        </div>
+                        {item.record.notes && (
+                          <p className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5 truncate">
+                            <StickyNote className="w-3.5 h-3.5 text-[#059669] shrink-0" />
+                            <span className="truncate">{item.record.notes}</span>
+                          </p>
+                        )}
+                      </div>
+                      <Edit2 className="w-4 h-4 text-slate-500 shrink-0" />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* ==================== 6. ওভারটাইম SUB-TAB (WOW v2) ==================== */}
+      {subTab === 'overtime' && (
+        <div className="space-y-3.5" data-testid="overtime-subtab-panel">
+          {/* 1. Summary Hero Strip: "এই মাসে ওভারটাইম X ঘণ্টা = ৳Y" + 1-line Rate Formula */}
+          <section
+            data-testid="overtime-ticker-card"
+            className="rounded-[24px] p-[18px] bg-gradient-to-br from-[#064E3B] to-[#059669] text-white shadow-[0_14px_30px_-14px_rgba(6,78,59,0.55)] space-y-3 wow-fade-rise"
+          >
+            <div className="space-y-1.5">
+              <span className="text-xs font-bold text-emerald-100 block">
+                {formatMonthLabel(selectedMonth, lang)}
+              </span>
+              <h2
+                data-testid="overtime-hero-headline"
+                className="text-xl sm:text-2xl font-extrabold leading-snug tracking-tight"
+              >
+                {lang === 'bn' ? (
+                  <>
+                    এই মাসে ওভারটাইম{' '}
+                    <span data-testid="overtime-live-hours" className="tabular-nums text-emerald-100">
+                      {formatNumber(animatedOtHours, 'bn', 1)} ঘণ্টা
+                    </span>{' '}
+                    ={' '}
+                    <span data-testid="overtime-live-earnings" className="tabular-nums text-white">
+                      {formatBDT(animatedOtEarnings, 'bn')}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    This month OT{' '}
+                    <span data-testid="overtime-live-hours" className="tabular-nums text-emerald-100">
+                      {formatNumber(animatedOtHours, 'en', 1)} hrs
+                    </span>{' '}
+                    ={' '}
+                    <span data-testid="overtime-live-earnings" className="tabular-nums text-white">
+                      {formatBDT(animatedOtEarnings, 'en')}
+                    </span>
+                  </>
+                )}
+              </h2>
+            </div>
+
+            <div
+              data-testid="overtime-readonly-rate-box"
+              className="rounded-2xl bg-white/15 backdrop-blur-xs border border-white/20 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5"
+            >
+              <p
+                data-testid="overtime-rate-formula-line"
+                className="text-sm font-bold text-emerald-50 tabular-nums"
+              >
+                {otRateFormulaLine.text}
+              </p>
+              {onOpenSettings && (
+                <button
+                  type="button"
+                  data-testid="overtime-goto-settings-btn"
+                  onClick={onOpenSettings}
+                  className="min-h-[40px] px-3 rounded-xl bg-white text-[#064E3B] text-xs font-extrabold inline-flex items-center gap-1.5 hover:bg-emerald-50 active:scale-[0.98] transition-all cursor-pointer shrink-0"
+                >
+                  <Settings className="w-3.5 h-3.5" />
+                  <span>{lang === 'bn' ? 'সেটিংসে বদলান' : 'Edit in Settings'}</span>
+                </button>
+              )}
+            </div>
+          </section>
+
+          {/* 2. OT Goal Ring Card (user-set only — never invented) */}
+          <section
+            data-testid="overtime-goal-card"
+            className="relative overflow-hidden rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_6px_22px_-10px_rgba(6,78,59,0.12)] space-y-3 wow-fade-rise"
+          >
+            {showOtGoalConfetti && !reducedMotion && (
+              <div
+                aria-hidden="true"
+                data-testid="ot-goal-confetti"
+                className="pointer-events-none absolute inset-x-0 top-0 h-32 overflow-hidden z-10"
+              >
+                {[
+                  { left: '12%', bg: '#059669', dx: '-18px', delay: '0ms' },
+                  { left: '26%', bg: '#F59E0B', dx: '14px', delay: '80ms' },
+                  { left: '42%', bg: '#10B981', dx: '-12px', delay: '40ms' },
+                  { left: '58%', bg: '#F59E0B', dx: '20px', delay: '120ms' },
+                  { left: '74%', bg: '#064E3B', dx: '-16px', delay: '60ms' },
+                  { left: '88%', bg: '#34D399', dx: '10px', delay: '140ms' },
+                ].map((piece, idx) => (
+                  <span
+                    key={idx}
+                    className="wow-confetti-piece absolute top-1 w-2.5 h-2.5 rounded-xs"
+                    style={
+                      {
+                        left: piece.left,
+                        backgroundColor: piece.bg,
+                        animationDelay: piece.delay,
+                        '--confetti-dx': piece.dx,
+                      } as React.CSSProperties
+                    }
+                  />
+                ))}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3.5 min-w-0">
+                {otGoalProgress.hasGoal ? (
+                  <div className="relative w-[68px] h-[68px] shrink-0">
+                    <svg viewBox="0 0 80 80" className="w-full h-full -rotate-90">
+                      <circle
+                        cx="40"
+                        cy="40"
+                        r="32"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="7"
+                        className="text-[#D1FAE5] dark:text-slate-800"
+                      />
+                      <circle
+                        cx="40"
+                        cy="40"
+                        r="32"
+                        fill="none"
+                        stroke={otGoalProgress.isCompleted ? '#F59E0B' : '#059669'}
+                        strokeWidth="7"
+                        strokeLinecap="round"
+                        strokeDasharray={2 * Math.PI * 32}
+                        strokeDashoffset={
+                          2 * Math.PI * 32 * (1 - Math.min(100, otGoalProgress.progressPct) / 100)
+                        }
+                        className="wow-donut-segment"
+                        style={
+                          {
+                            '--wow-circ': String(2 * Math.PI * 32),
+                            '--wow-offset': String(
+                              2 *
+                                Math.PI *
+                                32 *
+                                (1 - Math.min(100, otGoalProgress.progressPct) / 100)
+                            ),
+                          } as React.CSSProperties
+                        }
+                      />
+                    </svg>
+                    <span
+                      data-testid="ot-goal-pct"
+                      className="absolute inset-0 flex items-center justify-center text-sm font-extrabold text-slate-900 dark:text-white tabular-nums"
+                    >
+                      {formatNumber(otGoalProgress.progressPct, lang)}%
+                    </span>
+                  </div>
+                ) : (
+                  <div className="w-12 h-12 rounded-2xl bg-[#FFFBF2] dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 flex items-center justify-center text-[#059669] shrink-0">
+                    <Target className="w-6 h-6" />
+                  </div>
+                )}
+
+                <div className="min-w-0 space-y-0.5">
+                  <h3 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                    <span>{lang === 'bn' ? 'মাসিক ওভারটাইম লক্ষ্য' : 'Monthly OT Goal'}</span>
+                    {otGoalProgress.isCompleted && (
+                      <Sparkles className="w-4 h-4 text-[#F59E0B] shrink-0" />
+                    )}
+                  </h3>
+                  {otGoalProgress.hasGoal ? (
+                    <p
+                      data-testid="ot-goal-progress-text"
+                      className="text-sm font-semibold text-slate-700 dark:text-slate-300 tabular-nums"
+                    >
+                      {otGoalProgress.isCompleted
+                        ? lang === 'bn'
+                          ? `লক্ষ্য পূর্ণ! ${formatNumber(
+                              otGoalProgress.currentHours,
+                              'bn',
+                              1
+                            )} / ${formatNumber(otGoalProgress.targetHours, 'bn', 1)} ঘণ্টা সম্পন্ন`
+                          : `Goal reached! ${formatNumber(
+                              otGoalProgress.currentHours,
+                              'en',
+                              1
+                            )} / ${formatNumber(otGoalProgress.targetHours, 'en', 1)} hrs`
+                        : lang === 'bn'
+                        ? `${formatNumber(
+                            otGoalProgress.currentHours,
+                            'bn',
+                            1
+                          )} / ${formatNumber(
+                            otGoalProgress.targetHours,
+                            'bn',
+                            1
+                          )} ঘণ্টা · বাকি ${formatNumber(otGoalProgress.remainingHours, 'bn', 1)} ঘণ্টা`
+                        : `${formatNumber(
+                            otGoalProgress.currentHours,
+                            'en',
+                            1
+                          )} / ${formatNumber(
+                            otGoalProgress.targetHours,
+                            'en',
+                            1
+                          )} hrs · ${formatNumber(otGoalProgress.remainingHours, 'en', 1)} hrs left`}
+                    </p>
+                  ) : (
+                    <p
+                      data-testid="ot-goal-unset-text"
+                      className="text-sm font-medium text-slate-700 dark:text-slate-300"
+                    >
+                      {lang === 'bn'
+                        ? 'এই মাসের জন্য কোনো ওটি লক্ষ্য ঠিক করা হয়নি।'
+                        : 'No overtime target set for this month yet.'}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {!isOtGoalFormOpen && (
+                <div className="flex items-center gap-2 shrink-0">
                   <button
                     type="button"
-                    onClick={() => setIsEditingAttendance(false)}
-                    className="text-xs font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 px-2 py-1 rounded-lg"
+                    data-testid="ot-goal-set-btn"
+                    onClick={handleOpenOtGoalForm}
+                    className={`min-h-[44px] px-4 rounded-2xl text-sm font-extrabold inline-flex items-center gap-1.5 transition-all active:scale-[0.98] cursor-pointer ${
+                      otGoalProgress.hasGoal
+                        ? 'border border-[#D1FAE5] dark:border-slate-700 bg-[#FFFBF2] dark:bg-slate-800 text-[#064E3B] dark:text-emerald-300'
+                        : 'bg-gradient-to-r from-[#064E3B] to-[#059669] text-white shadow-xs'
+                    }`}
+                  >
+                    <Target className="w-4 h-4" />
+                    <span>
+                      {otGoalProgress.hasGoal
+                        ? lang === 'bn'
+                          ? 'লক্ষ্য বদলান'
+                          : 'Edit Goal'
+                        : lang === 'bn'
+                        ? 'লক্ষ্য ঠিক করুন'
+                        : 'Set Goal'}
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {isOtGoalFormOpen && (
+              <form
+                onSubmit={handleSaveOtGoal}
+                data-testid="ot-goal-form"
+                className="rounded-2xl p-3.5 bg-[#FFFBF2] dark:bg-slate-800/70 border border-[#D1FAE5] dark:border-slate-700 space-y-3"
+              >
+                <div className="space-y-1">
+                  <label
+                    htmlFor="ot-goal-hours-input"
+                    className="block text-xs font-bold text-slate-700 dark:text-slate-300"
+                  >
+                    {lang === 'bn'
+                      ? `${formatMonthLabel(selectedMonth, 'bn')} মাসের লক্ষ্য (ঘণ্টা)`
+                      : `Target OT hours for ${formatMonthLabel(selectedMonth, 'en')}`}
+                  </label>
+                  <input
+                    id="ot-goal-hours-input"
+                    data-testid="ot-goal-hours-input"
+                    type="number"
+                    step="0.5"
+                    min="0.5"
+                    max="400"
+                    value={otGoalInput}
+                    onChange={(e) => {
+                      setOtGoalInput(e.target.value);
+                      setOtGoalError('');
+                    }}
+                    placeholder={lang === 'bn' ? 'যেমন: ৪০' : 'e.g. 40'}
+                    className="w-full min-h-[48px] rounded-2xl border border-[#D1FAE5] dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-base font-extrabold text-slate-900 dark:text-white tabular-nums"
+                  />
+                </div>
+                {otGoalError && (
+                  <p role="alert" className="text-xs font-bold text-[#DC2626]">
+                    {otGoalError}
+                  </p>
+                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="submit"
+                    disabled={otGoalSaving}
+                    data-testid="ot-goal-save-btn"
+                    className="min-h-[44px] px-4 rounded-2xl bg-gradient-to-r from-[#064E3B] to-[#059669] text-white text-sm font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>{lang === 'bn' ? 'লক্ষ্য সংরক্ষণ করুন' : 'Save Goal'}</span>
+                  </button>
+                  {savedOtGoal && (
+                    <button
+                      type="button"
+                      disabled={otGoalSaving}
+                      data-testid="ot-goal-clear-btn"
+                      onClick={handleClearOtGoal}
+                      className="min-h-[44px] px-3.5 rounded-2xl border border-rose-200 dark:border-rose-800 text-xs font-bold text-[#DC2626] cursor-pointer"
+                    >
+                      {lang === 'bn' ? 'লক্ষ্য মুছুন' : 'Clear'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setIsOtGoalFormOpen(false)}
+                    className="min-h-[44px] px-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer"
                   >
                     {lang === 'bn' ? 'বাতিল' : 'Cancel'}
                   </button>
-                )}
-              </div>
+                </div>
+              </form>
+            )}
+          </section>
 
-              {isEntryLocked && (
-                <div
-                  data-testid="attendance-editor-future-lock"
-                  className="mb-3 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-xs font-semibold text-amber-900 dark:text-amber-200 flex items-center justify-between gap-2"
+          {/* 3. Add / Edit OT Entry Card */}
+          <form
+            ref={otFormRef}
+            onSubmit={handleSaveOvertime}
+            data-testid="overtime-entry-form"
+            className="rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_6px_22px_-10px_rgba(6,78,59,0.12)] space-y-3.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
+                {otEditingId
+                  ? lang === 'bn'
+                    ? 'ওভারটাইম এডিট করুন'
+                    : 'Edit Overtime'
+                  : lang === 'bn'
+                  ? 'ওভারটাইম যোগ করুন'
+                  : 'Add Overtime'}
+              </h2>
+              {otEditingId && (
+                <button
+                  type="button"
+                  onClick={handleResetOtForm}
+                  className="text-xs font-bold text-slate-700 dark:text-slate-300 hover:underline cursor-pointer"
                 >
-                  <span>
-                    {isUpcomingMonth
-                      ? lang === 'bn'
-                        ? 'আসন্ন মাসে উপস্থিতি যোগ বা এডিট করা যাবে না।'
-                        : 'Cannot add or edit attendance in an upcoming month.'
-                      : lang === 'bn'
-                      ? `${formatDateSlashDMY(selectedDate, 'bn')} ভবিষ্যতের তারিখ — আজ বা পূর্বের তারিখ নির্বাচন করুন।`
-                      : `${formatDateSlashDMY(selectedDate, 'en')} is a future date — select today or a past date.`}
+                  {lang === 'bn' ? 'নতুন এন্ট্রি' : 'New Entry'}
+                </button>
+              )}
+            </div>
+
+            {/* Date with Full Weekday Name */}
+            <div className="space-y-1">
+              <label
+                htmlFor="ot-date-input"
+                className="block text-sm font-bold text-slate-700 dark:text-slate-300"
+              >
+                {lang === 'bn' ? 'তারিখ' : 'Date'}
+              </label>
+              <DateInputDMY
+                id="ot-date-input"
+                data-testid="ot-date-input"
+                value={otDate}
+                max={todayISO}
+                lang={lang}
+                onChange={(nextDate) => {
+                  setOtDate(nextDate);
+                  setOtError('');
+                  if (/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) {
+                    const m = nextDate.slice(0, 7);
+                    if (m !== selectedMonth) setSelectedMonth(m);
+                  }
+                }}
+                className="w-full min-h-[48px] rounded-2xl border border-[#D1FAE5] dark:border-slate-700 bg-[#FFFBF2] dark:bg-slate-800 px-3.5 text-sm font-bold text-slate-900 dark:text-white"
+              />
+              {otDate && (
+                <p
+                  data-testid="ot-date-weekday-label"
+                  className="text-sm font-bold text-[#064E3B] dark:text-emerald-300"
+                >
+                  {formatDateWithWeekday(otDate, lang)}
+                </p>
+              )}
+            </div>
+
+            {/* Locked State Notice if saved OT exists for selected date */}
+            {!otIsUnlocked && existingOtForSelectedDate ? (
+              <div
+                data-testid="ot-date-locked-card"
+                className="rounded-2xl p-4 bg-[#FFFBF2] dark:bg-slate-800/70 border border-[#D1FAE5] dark:border-slate-700 space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                    <Lock className="w-4 h-4 text-[#064E3B] dark:text-emerald-400" />
+                    <span>
+                      {lang === 'bn'
+                        ? `সংরক্ষিত ওভারটাইম: ${formatOtHoursText(
+                            existingOtForSelectedDate.approvedHours,
+                            existingOtForSelectedDate.totalMinutes,
+                            'bn'
+                          )}`
+                        : `Saved OT: ${formatOtHoursText(
+                            existingOtForSelectedDate.approvedHours,
+                            existingOtForSelectedDate.totalMinutes,
+                            'en'
+                          )}`}
+                    </span>
                   </span>
-                  {!isUpcomingMonth && isSelectedDateFuture && (
+                  <span className="text-sm font-extrabold text-[#059669] dark:text-emerald-400 tabular-nums">
+                    {formatBDT(existingOtForSelectedDate.estimatedEarnings, lang)}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  data-testid="ot-unlock-edit-btn"
+                  onClick={() => handleEditOvertimeRecord(existingOtForSelectedDate)}
+                  className="min-h-[48px] px-4 rounded-2xl bg-gradient-to-r from-[#064E3B] to-[#059669] text-white text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <Edit2 className="w-4 h-4" />
+                  <span>{lang === 'bn' ? 'এডিট করুন' : 'Edit Entry'}</span>
+                </button>
+              </div>
+            ) : (
+              <>
+                {/* Friday / Holiday soft note (NEVER blocked) */}
+                {otHolidayCheck.isHoliday && !otIsFutureDate && (
+                  <div
+                    data-testid="ot-holiday-soft-note"
+                    className="rounded-2xl p-3.5 bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800 space-y-2"
+                  >
+                    <p className="text-sm font-bold text-amber-950 dark:text-amber-200">
+                      {lang === 'bn'
+                        ? `${
+                            otHolidayCheck.isWeeklyHoliday
+                              ? 'শুক্রবার সাপ্তাহিক ছুটির দিন'
+                              : otHolidayCheck.holidayTitleBn || 'সরকারি ছুটির দিন'
+                          } — ওভারটাইম স্বাভাবিকভাবে সংরক্ষণ করা যাবে।`
+                        : `Holiday (${
+                            otHolidayCheck.isWeeklyHoliday
+                              ? 'Friday'
+                              : otHolidayCheck.holidayTitleEn || 'Public Holiday'
+                          }) — overtime can be saved normally.`}
+                    </p>
+                    <label className="inline-flex items-center gap-2 text-xs font-extrabold text-amber-900 dark:text-amber-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={otHolidayDouble}
+                        onChange={(e) => setOtHolidayDouble(e.target.checked)}
+                        className="w-4 h-4 rounded text-[#059669] focus:ring-[#059669]"
+                      />
+                      <span>
+                        {lang === 'bn'
+                          ? 'ছুটির দিনে ২× ওভারটাইম হার যোগ করুন'
+                          : 'Apply 2× holiday OT rate'}
+                      </span>
+                    </label>
+                  </div>
+                )}
+
+                {/* Quick Hours Presets + 0.5h Stepper + Exact Live Preview */}
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-sm font-bold text-slate-700 dark:text-slate-300">
+                      {lang === 'bn' ? 'ওভারটাইম ঘণ্টা' : 'Overtime Hours'}
+                    </span>
+                    <span
+                      data-testid="ot-live-preview-amount"
+                      className="text-sm font-extrabold text-[#059669] dark:text-emerald-400 tabular-nums"
+                    >
+                      {otEntryCalc.hasConfiguredRate
+                        ? `${lang === 'bn' ? 'হিসাব:' : 'Preview:'} ${formatBDT(
+                            otEntryCalc.estimatedEarnings,
+                            lang
+                          )}`
+                        : lang === 'bn'
+                        ? 'ওটি হার সেট করা নেই'
+                        : 'OT rate not set'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-4 gap-2">
+                    {[1, 2, 3, 4].map((h) => (
+                      <button
+                        key={h}
+                        type="button"
+                        data-testid={`ot-chip-${h}h`}
+                        onClick={() => setOtHours(h)}
+                        className={`min-h-[48px] px-2 rounded-2xl text-sm font-extrabold tabular-nums transition-all active:scale-[0.98] cursor-pointer ${
+                          otHours === h
+                            ? 'bg-gradient-to-r from-[#064E3B] to-[#059669] text-white shadow-xs'
+                            : 'bg-[#FFFBF2] dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 text-slate-800 dark:text-slate-200'
+                        }`}
+                      >
+                        {formatNumber(h, lang)} {lang === 'bn' ? 'ঘণ্টা' : 'h'}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => handleSelectDate(todayISO)}
-                      className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold shrink-0 cursor-pointer"
+                      data-testid="ot-stepper-minus-btn"
+                      aria-label={lang === 'bn' ? '৩০ মিনিট কমান' : 'Decrease 0.5h'}
+                      onClick={() => setOtHours((h) => Math.max(0.5, roundCurrency(h - 0.5)))}
+                      className="min-h-[48px] w-12 rounded-2xl border border-[#D1FAE5] dark:border-slate-700 bg-[#FFFBF2] dark:bg-slate-800 flex items-center justify-center text-[#064E3B] dark:text-emerald-300 active:scale-[0.98] cursor-pointer"
                     >
-                      {lang === 'bn' ? 'আজকের তারিখ নিন' : 'Today'}
+                      <Minus className="w-4 h-4" />
+                    </button>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0.5"
+                      max="24"
+                      data-testid="ot-hours-input"
+                      value={otHours}
+                      onChange={(e) =>
+                        setOtHours(Math.max(0, Math.min(24, Number(e.target.value) || 0)))
+                      }
+                      className="flex-1 min-h-[48px] rounded-2xl border border-[#D1FAE5] dark:border-slate-700 bg-[#FFFBF2] dark:bg-slate-800 px-3 text-center text-base font-extrabold text-slate-900 dark:text-white tabular-nums"
+                    />
+                    <button
+                      type="button"
+                      data-testid="ot-stepper-plus-btn"
+                      aria-label={lang === 'bn' ? '৩০ মিনিট বাড়ান' : 'Increase 0.5h'}
+                      onClick={() => setOtHours((h) => Math.min(24, roundCurrency(h + 0.5)))}
+                      className="min-h-[48px] w-12 rounded-2xl border border-[#D1FAE5] dark:border-slate-700 bg-[#FFFBF2] dark:bg-slate-800 flex items-center justify-center text-[#064E3B] dark:text-emerald-300 active:scale-[0.98] cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Note Input */}
+                <div className="space-y-1">
+                  <label
+                    htmlFor="ot-notes-input"
+                    className="block text-sm font-bold text-slate-700 dark:text-slate-300"
+                  >
+                    {lang === 'bn' ? 'নোট (ঐচ্ছিক)' : 'Note (optional)'}
+                  </label>
+                  <input
+                    id="ot-notes-input"
+                    type="text"
+                    value={otNotes}
+                    onChange={(e) => setOtNotes(e.target.value)}
+                    placeholder={
+                      lang === 'bn' ? 'যেমন: শিপমেন্ট বা নাইট ডিউটি' : 'e.g. Shipment rush'
+                    }
+                    className="w-full min-h-[48px] rounded-2xl border border-[#D1FAE5] dark:border-slate-700 bg-[#FFFBF2] dark:bg-slate-800 px-3.5 text-sm font-medium text-slate-900 dark:text-white"
+                  />
+                </div>
+
+                {otError && (
+                  <p role="alert" className="text-sm font-bold text-[#DC2626]">
+                    {otError}
+                  </p>
+                )}
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="submit"
+                    disabled={otSaving}
+                    data-testid="ot-save-submit-btn"
+                    className="flex-1 min-h-[48px] rounded-2xl bg-gradient-to-r from-[#064E3B] to-[#059669] text-white text-sm font-extrabold flex items-center justify-center gap-2 shadow-sm hover:opacity-95 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-60"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>
+                      {otEditingId
+                        ? lang === 'bn'
+                          ? 'আপডেট সংরক্ষণ করুন'
+                          : 'Save Update'
+                        : lang === 'bn'
+                        ? 'ওভারটাইম সংরক্ষণ করুন'
+                        : 'Save Overtime'}
+                    </span>
+                  </button>
+                  {otEditingId && (
+                    <button
+                      type="button"
+                      onClick={handleResetOtForm}
+                      className="min-h-[48px] px-4 rounded-2xl border border-slate-200 dark:border-slate-700 text-sm font-bold text-slate-700 dark:text-slate-300 cursor-pointer"
+                    >
+                      {lang === 'bn' ? 'বাতিল' : 'Cancel'}
                     </button>
                   )}
                 </div>
-              )}
+              </>
+            )}
+          </form>
 
-              {selectedDateHoliday && (
-                <div className="mb-3 p-2.5 rounded-xl bg-orange-50 dark:bg-orange-950/50 border border-orange-200 dark:border-orange-800/80 flex items-start gap-2">
-                  <Flag className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
-                  <div className="text-xs">
-                    <p className="font-bold text-orange-900 dark:text-orange-200">
-                      {lang === 'bn' ? selectedDateHoliday.titleBn : selectedDateHoliday.titleEn}
-                    </p>
-                  </div>
-                </div>
+          {/* 4. OT Entry List (follows selectedMonth pill) */}
+          <section
+            data-testid="overtime-list-card"
+            className="rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_6px_22px_-10px_rgba(6,78,59,0.12)] space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
+                {lang === 'bn' ? 'এই মাসের ওভারটাইম তালিকা' : 'Monthly Overtime Entries'}
+              </h2>
+              {monthOvertimeEntries.length > 0 && (
+                <span className="text-xs font-extrabold text-[#064E3B] dark:text-emerald-300 tabular-nums">
+                  {formatNumber(monthOvertimeEntries.length, lang)}{' '}
+                  {lang === 'bn' ? 'টি এন্ট্রি' : 'entries'}
+                </span>
               )}
+            </div>
 
-              <form onSubmit={handleSave} className="space-y-3">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                    {lang === 'bn' ? 'উপস্থিতির অবস্থা নির্বাচন করুন' : 'Select Status'}
-                  </label>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {STATUS_OPTIONS.map((opt) => {
-                      const isDisabled =
-                        isEntryLocked ||
-                        (!!selectedDateHoliday && (opt.id === 'present' || opt.id === 'absent'));
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          disabled={isDisabled}
-                          onClick={() => {
-                            setStatus(opt.id);
-                            if (opt.id === 'absent') {
-                              setEntryOtHours(0);
-                              setEntryHasBonus(false);
-                            } else if (opt.id === 'present' || opt.id === 'late') {
-                              setEntryHasBonus(true);
-                            }
-                          }}
-                          className={`py-2 px-2.5 rounded-xl text-xs font-bold border text-left transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
-                            status === opt.id
-                              ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
-                              : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+            {monthOvertimeEntries.length === 0 ? (
+              <div
+                data-testid="overtime-empty-state"
+                className="rounded-2xl p-6 bg-[#FFFBF2] dark:bg-slate-800/50 border border-[#D1FAE5] dark:border-slate-700 text-center space-y-3"
+              >
+                <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
+                  {lang === 'bn'
+                    ? 'এই মাসে এখনো কোনো ওভারটাইম যোগ করা হয়নি।'
+                    : 'No overtime entries for this month yet.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => otFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
+                  className="min-h-[48px] px-5 rounded-2xl bg-gradient-to-r from-[#064E3B] to-[#059669] text-white text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>{lang === 'bn' ? 'প্রথম ওভারটাইম যোগ করুন' : 'Add First Overtime'}</span>
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {monthOvertimeEntries.map((rec) => {
+                  const isConfirming = confirmDeleteOtId === rec.id;
+                  return (
+                    <div
+                      key={rec.id}
+                      data-testid={`ot-entry-row-${rec.id}`}
+                      className="rounded-2xl p-3.5 bg-[#FFFBF2] dark:bg-slate-800/60 border border-[#D1FAE5] dark:border-slate-700 flex flex-wrap items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-extrabold text-slate-900 dark:text-white">
+                            {formatDateWithWeekday(rec.date, lang)}
+                          </span>
+                          <span className="px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-emerald-100 text-[#064E3B] dark:bg-emerald-950 dark:text-emerald-300 tabular-nums">
+                            {formatOtHoursText(rec.approvedHours, rec.totalMinutes, lang)}
+                          </span>
+                          <span className="text-sm font-extrabold text-[#059669] dark:text-emerald-400 tabular-nums">
+                            {formatBDT(rec.estimatedEarnings, lang)}
+                          </span>
+                        </div>
+                        {rec.notes && (
+                          <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                            {rec.notes}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        {isConfirming ? (
+                          <>
+                            <button
+                              type="button"
+                              data-testid={`ot-confirm-delete-${rec.id}`}
+                              onClick={async () => {
+                                await deleteOvertime(rec.id);
+                                setConfirmDeleteOtId(null);
+                                showLocalToast(
+                                  lang === 'bn' ? 'ওভারটাইম মুছে ফেলা হয়েছে।' : 'Overtime deleted.'
+                                );
+                              }}
+                              className="min-h-[44px] px-3.5 rounded-xl bg-[#DC2626] text-white text-xs font-bold cursor-pointer"
+                            >
+                              {lang === 'bn' ? 'নিশ্চিত মুছুন' : 'Confirm'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteOtId(null)}
+                              className="min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-600 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer"
+                            >
+                              {lang === 'bn' ? 'না' : 'No'}
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              data-testid={`ot-edit-btn-${rec.id}`}
+                              onClick={() => handleEditOvertimeRecord(rec)}
+                              aria-label={lang === 'bn' ? 'এডিট' : 'Edit'}
+                              className="min-h-[48px] px-3.5 rounded-xl border border-[#D1FAE5] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-[#064E3B] dark:text-emerald-300 inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                              <span>{lang === 'bn' ? 'এডিট' : 'Edit'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`ot-delete-btn-${rec.id}`}
+                              onClick={() => setConfirmDeleteOtId(rec.id)}
+                              aria-label={lang === 'bn' ? 'মুছুন' : 'Delete'}
+                              className="min-h-[48px] w-12 rounded-xl border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900 text-[#DC2626] flex items-center justify-center cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* 5. Collapsible OT Heatmap (real entries only) */}
+          <section
+            data-testid="overtime-heatmap-card"
+            className="rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_6px_22px_-10px_rgba(6,78,59,0.12)] space-y-3"
+          >
+            <button
+              type="button"
+              data-testid="overtime-heatmap-toggle-btn"
+              onClick={() => setIsOtHeatmapExpanded((v) => !v)}
+              className="w-full min-h-[44px] flex items-center justify-between gap-2 text-left cursor-pointer"
+            >
+              <span className="flex items-center gap-2 text-base font-extrabold text-slate-900 dark:text-white">
+                <Flame className="w-4 h-4 text-[#059669]" />
+                <span>
+                  {lang === 'bn' ? 'মাসিক ওভারটাইম হিটম্যাপ' : 'Monthly OT Heatmap'}
+                </span>
+              </span>
+              <span className="flex items-center gap-2 text-xs font-extrabold text-[#064E3B] dark:text-emerald-300">
+                {otHeatmap.hasAnyOt && (
+                  <span className="tabular-nums">
+                    {formatNumber(otHeatmap.otDaysCount, lang)} {lang === 'bn' ? 'দিন' : 'days'}
+                  </span>
+                )}
+                {isOtHeatmapExpanded ? (
+                  <ChevronUp className="w-4 h-4" />
+                ) : (
+                  <ChevronDown className="w-4 h-4" />
+                )}
+              </span>
+            </button>
+
+            {isOtHeatmapExpanded && (
+              <div data-testid="overtime-heatmap-body" className="space-y-3 pt-1">
+                {!otHeatmap.hasAnyOt ? (
+                  <p
+                    data-testid="overtime-heatmap-empty"
+                    className="rounded-2xl p-4 bg-[#FFFBF2] dark:bg-slate-800/60 border border-[#D1FAE5] dark:border-slate-700 text-sm font-semibold text-slate-700 dark:text-slate-300 text-center"
+                  >
+                    {lang === 'bn'
+                      ? 'এই মাসে এখনো কোনো ওভারটাইম নেই — এন্ট্রি যোগ করলে এখানে দিনের চাপ দেখাবে।'
+                      : 'No overtime logged this month yet — add entries to see daily OT intensity.'}
+                  </p>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-7 gap-1 text-center">
+                      {WEEKDAY_HEADERS.map((wh) => (
+                        <div
+                          key={wh.en}
+                          className={`text-[11px] font-extrabold py-0.5 ${
+                            wh.isFriday
+                              ? 'text-[#064E3B] dark:text-emerald-300'
+                              : 'text-slate-600 dark:text-slate-400'
                           }`}
                         >
-                          {lang === 'bn' ? opt.shortBn : opt.labelEn}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  {selectedDateHoliday && (
-                    <p className="mt-1 text-[11px] text-orange-700 dark:text-orange-400 font-semibold">
-                      {lang === 'bn'
-                        ? '* সরকারি ছুটির দিনে উপস্থিতি/অনুপস্থিতি নির্বাচন প্রযোজ্য নয়'
-                        : '* Present/Absent cannot be selected on Govt Holidays'}
-                    </p>
+                          {lang === 'bn' ? wh.bn : wh.en}
+                        </div>
+                      ))}
+                      {Array.from({ length: otHeatmap.leadingEmptyDays }).map((_, i) => (
+                        <div key={`ot-hm-pad-${i}`} aria-hidden="true" />
+                      ))}
+                      {otHeatmap.cells.map((cell) => {
+                        const cellColor =
+                          cell.intensity === 3
+                            ? 'bg-[#059669] border-[#059669] text-white'
+                            : cell.intensity === 2
+                            ? 'bg-emerald-300 dark:bg-emerald-700 border-emerald-400 dark:border-emerald-600 text-slate-950 dark:text-white'
+                            : cell.intensity === 1
+                            ? 'bg-[#D1FAE5] dark:bg-emerald-950/70 border-emerald-300 dark:border-emerald-800 text-[#064E3B] dark:text-emerald-200'
+                            : 'bg-[#FFFBF2] dark:bg-slate-800/60 border-[#D1FAE5] dark:border-slate-800 text-slate-500 dark:text-slate-400';
+
+                        return (
+                          <button
+                            key={cell.dateISO}
+                            type="button"
+                            disabled={cell.isFuture}
+                            data-testid={`ot-heatmap-cell-${cell.dateISO}`}
+                            title={`${formatDateWithWeekday(cell.dateISO, lang)} · ${formatNumber(
+                              cell.hours,
+                              lang,
+                              1
+                            )} ${lang === 'bn' ? 'ঘণ্টা' : 'hrs'}`}
+                            onClick={() => {
+                              if (!cell.isFuture) {
+                                setOtDate(cell.dateISO);
+                                setOtError('');
+                                otFormRef.current?.scrollIntoView({
+                                  behavior: 'smooth',
+                                  block: 'center',
+                                });
+                              }
+                            }}
+                            className={`h-11 rounded-xl border flex flex-col items-center justify-center leading-tight transition-all tabular-nums ${cellColor} ${
+                              cell.isToday ? 'ring-2 ring-[#F59E0B]' : ''
+                            } ${cell.isFuture ? 'opacity-45 cursor-default' : 'cursor-pointer'}`}
+                          >
+                            <span className="text-xs font-extrabold">
+                              {formatNumber(cell.day, lang)}
+                            </span>
+                            {cell.hours > 0 && (
+                              <span className="text-[10px] font-bold">
+                                {formatNumber(cell.hours, lang, 1)}
+                                {lang === 'bn' ? 'ঘ' : 'h'}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-slate-700 dark:text-slate-300">
+                      <div className="flex items-center gap-1.5">
+                        <span>{lang === 'bn' ? 'কম' : 'Less'}</span>
+                        <span className="w-3.5 h-3.5 rounded bg-[#FFFBF2] border border-[#D1FAE5] dark:bg-slate-800" />
+                        <span className="w-3.5 h-3.5 rounded bg-[#D1FAE5] dark:bg-emerald-950" />
+                        <span className="w-3.5 h-3.5 rounded bg-emerald-300 dark:bg-emerald-700" />
+                        <span className="w-3.5 h-3.5 rounded bg-[#059669]" />
+                        <span>{lang === 'bn' ? 'বেশি' : 'More'}</span>
+                      </div>
+                      {otHeatmap.peakDateISO && (
+                        <span data-testid="ot-heatmap-peak" className="tabular-nums">
+                          {lang === 'bn'
+                            ? `সর্বোচ্চ: ${formatDateWithWeekday(
+                                otHeatmap.peakDateISO,
+                                'bn'
+                              )} (${formatNumber(otHeatmap.maxDailyHours, 'bn', 1)} ঘণ্টা)`
+                            : `Peak: ${formatDateWithWeekday(
+                                otHeatmap.peakDateISO,
+                                'en'
+                              )} (${formatNumber(otHeatmap.maxDailyHours, 'en', 1)} hrs)`}
+                        </span>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </section>
+
+          {/* 6. Previous-Month Comparison (one line, real data only — hidden if empty) */}
+          {prevMonthComparison.hasPreviousData && (
+            <section
+              data-testid="overtime-prev-comparison"
+              className="rounded-[24px] px-[18px] py-3.5 bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_6px_22px_-10px_rgba(6,78,59,0.12)] flex items-center gap-2.5"
+            >
+              {prevMonthComparison.deltaHours >= 0 ? (
+                <TrendingUp className="w-4 h-4 text-[#059669] shrink-0" />
+              ) : (
+                <TrendingDown className="w-4 h-4 text-[#F59E0B] shrink-0" />
+              )}
+              <p className="text-sm font-bold text-slate-700 dark:text-slate-200 tabular-nums">
+                {lang === 'bn' ? prevMonthComparison.lineBn : prevMonthComparison.lineEn}
+              </p>
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* ==================== DAY BOTTOM SHEET / MODAL ==================== */}
+      {sheetDate && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="attendance-day-sheet"
+          className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <div
+            onClick={() => setSheetDate(null)}
+            className="fixed inset-0"
+            aria-hidden="true"
+          />
+          <form
+            onSubmit={handleSaveDaySheet}
+            className="relative z-10 w-full sm:max-w-lg max-h-[90dvh] overflow-y-auto rounded-t-[24px] sm:rounded-[24px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 p-5 shadow-2xl space-y-4"
+          >
+            {/* Header with Date + Weekday */}
+            <div className="flex items-start justify-between gap-2">
+              <div className="space-y-1">
+                <h2
+                  data-testid="day-sheet-date-title"
+                  className="text-base font-extrabold text-slate-900 dark:text-white"
+                >
+                  {formatDateWithWeekday(sheetDate, lang)}
+                </h2>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {sheetDate === todayISO && (
+                    <span className="px-2 py-0.5 rounded-full text-xs font-extrabold bg-[#D1FAE5] text-[#064E3B] dark:bg-emerald-950 dark:text-emerald-300">
+                      {lang === 'bn' ? 'আজ' : 'Today'}
+                    </span>
+                  )}
+                  {sheetPublicHoliday && (
+                    <span className="px-2 py-0.5 rounded-full text-xs font-extrabold bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200">
+                      {lang === 'bn' ? sheetPublicHoliday.titleBn : sheetPublicHoliday.titleEn}
+                    </span>
+                  )}
+                  {!isSheetEditing && (sheetExistingAtt || sheetExistingPlanned) && (
+                    <span className="px-2 py-0.5 rounded-full text-xs font-extrabold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 inline-flex items-center gap-1">
+                      <Lock className="w-3 h-3" />
+                      <span>{lang === 'bn' ? 'সংরক্ষিত' : 'Saved'}</span>
+                    </span>
                   )}
                 </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSheetDate(null)}
+                aria-label={lang === 'bn' ? 'বন্ধ করুন' : 'Close'}
+                className="w-9 h-9 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center shrink-0 cursor-pointer"
+              >
+                <X className="w-4 h-4 text-slate-500" />
+              </button>
+            </div>
 
-                {status === 'approved_leave' && (
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+            {/* Locked Read-only Summary + Unlock Edit/Delete */}
+            {!isSheetEditing && (sheetExistingAtt || sheetExistingPlanned) ? (
+              <div className="space-y-3" data-testid="day-sheet-locked-view">
+                {sheetIsFuture && sheetExistingPlanned ? (
+                  <div className="rounded-2xl p-4 bg-amber-50/70 dark:bg-amber-950/30 border border-dashed border-[#F59E0B] space-y-1.5">
+                    <div className="text-sm font-extrabold text-amber-950 dark:text-amber-200">
+                      {lang === 'bn' ? 'পরিকল্পিত ছুটি' : 'Planned Leave'}
+                    </div>
+                    {sheetExistingPlanned.reason && (
+                      <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        {sheetExistingPlanned.reason}
+                      </p>
+                    )}
+                  </div>
+                ) : sheetExistingAtt ? (
+                  <div className="rounded-2xl p-4 bg-[#FFFBF2] dark:bg-slate-800/70 border border-[#D1FAE5] dark:border-slate-700 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`px-3 py-1 rounded-full text-xs font-extrabold border ${
+                          getStatusBadgeMeta(sheetExistingAtt.status, lang).pillClass
+                        }`}
+                      >
+                        {getStatusBadgeMeta(sheetExistingAtt.status, lang).label}
+                      </span>
+                      {sheetExistingOts.length > 0 && (
+                        <span className="text-sm font-extrabold text-[#059669] tabular-nums">
+                          {lang === 'bn' ? 'ওভারটাইম: ' : 'OT: '}
+                          {formatNumber(
+                            sheetExistingOts.reduce((s, r) => s + (r.approvedHours || 0), 0),
+                            lang,
+                            1
+                          )}{' '}
+                          {lang === 'bn' ? 'ঘণ্টা' : 'hrs'}
+                        </span>
+                      )}
+                    </div>
+                    {sheetExistingAtt.notes && (
+                      <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                        {sheetExistingAtt.notes}
+                      </p>
+                    )}
+                  </div>
+                ) : null}
+
+                {confirmDeleteSheet ? (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={sheetSaving}
+                      data-testid="day-sheet-confirm-delete-btn"
+                      onClick={handleConfirmDeleteSheet}
+                      className="flex-1 min-h-[48px] rounded-2xl bg-[#DC2626] text-white text-sm font-extrabold cursor-pointer"
+                    >
+                      {lang === 'bn' ? 'নিশ্চিত মুছুন' : 'Confirm Delete'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteSheet(false)}
+                      className="min-h-[48px] px-4 rounded-2xl border border-slate-300 dark:border-slate-700 text-sm font-bold text-slate-700 dark:text-slate-300 cursor-pointer"
+                    >
+                      {lang === 'bn' ? 'না' : 'Cancel'}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      data-testid="day-sheet-unlock-edit-btn"
+                      onClick={() => setIsSheetEditing(true)}
+                      className="flex-1 min-h-[48px] rounded-2xl bg-gradient-to-r from-[#064E3B] to-[#059669] text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <Edit2 className="w-4 h-4" />
+                      <span>{lang === 'bn' ? 'এডিট করুন' : 'Edit'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="day-sheet-delete-btn"
+                      onClick={() => setConfirmDeleteSheet(true)}
+                      className="min-h-[48px] px-4 rounded-2xl border border-rose-200 dark:border-rose-800 text-[#DC2626] text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                      <span>{lang === 'bn' ? 'মুছুন' : 'Delete'}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : sheetIsFuture ? (
+              /* FUTURE DATE MODE: PLANNED LEAVE ONLY (never counted as present) */
+              <div className="space-y-3.5" data-testid="day-sheet-future-planned-form">
+                <div className="rounded-2xl p-3 bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800 text-xs font-bold text-amber-950 dark:text-amber-200">
+                  {lang === 'bn'
+                    ? 'ভবিষ্যতের তারিখে শুধুমাত্র পরিকল্পিত ছুটি যোগ করা যাবে। উপস্থিত বা ওভারটাইম যোগ করা যাবে না।'
+                    : 'Future dates support Planned Leave only — never counted as present.'}
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  {PLANNED_LEAVE_TYPE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setSheetPlannedLeaveType(opt.id)}
+                      className={`min-h-[48px] px-3 rounded-2xl border text-sm font-bold transition-all cursor-pointer ${
+                        sheetPlannedLeaveType === opt.id
+                          ? 'bg-[#F59E0B] border-[#F59E0B] text-slate-950'
+                          : 'bg-[#FFFBF2] dark:bg-slate-800 border-[#D1FAE5] dark:border-slate-700 text-slate-800 dark:text-slate-200'
+                      }`}
+                    >
+                      {lang === 'bn' ? opt.labelBn : opt.labelEn}
+                    </button>
+                  ))}
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="planned-leave-reason"
+                    className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    {lang === 'bn' ? 'ছুটির কারণ / নোট' : 'Reason / Note'}
+                  </label>
+                  <input
+                    id="planned-leave-reason"
+                    type="text"
+                    value={sheetPlannedReason}
+                    onChange={(e) => setSheetPlannedReason(e.target.value)}
+                    placeholder={lang === 'bn' ? 'যেমন: পারিবারিক কাজ' : 'e.g. Family matter'}
+                    className="w-full min-h-[48px] rounded-2xl border border-[#D1FAE5] dark:border-slate-700 bg-[#FFFBF2] dark:bg-slate-800 px-3.5 text-sm font-medium text-slate-900 dark:text-white"
+                  />
+                </div>
+
+                {sheetError && (
+                  <p role="alert" className="text-xs font-bold text-[#DC2626]">
+                    {sheetError}
+                  </p>
+                )}
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="submit"
+                    disabled={sheetSaving}
+                    data-testid="day-sheet-save-btn"
+                    className="flex-1 min-h-[48px] rounded-2xl bg-gradient-to-r from-[#064E3B] to-[#059669] text-white text-sm font-extrabold cursor-pointer disabled:opacity-60"
+                  >
+                    {lang === 'bn' ? 'পরিকল্পিত ছুটি সংরক্ষণ করুন' : 'Save Planned Leave'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSheetDate(null)}
+                    className="min-h-[48px] px-4 rounded-2xl border border-slate-200 dark:border-slate-700 text-sm font-bold text-slate-700 dark:text-slate-300 cursor-pointer"
+                  >
+                    {lang === 'bn' ? 'বাতিল' : 'Cancel'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              /* PAST / TODAY ATTENDANCE ENTRY FORM (Friday NEVER blocked!) */
+              <div className="space-y-3.5" data-testid="day-sheet-edit-form">
+                <div className="grid grid-cols-2 gap-2">
+                  {ATTENDANCE_STATUS_CHOICES.map((opt) => {
+                    const active = sheetStatus === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`day-status-btn-${opt.id}`}
+                        onClick={() => {
+                          setSheetStatus(opt.id);
+                          setSheetError('');
+                          if (opt.id !== 'present' && opt.id !== 'late') {
+                            setSheetOtHours(0);
+                          }
+                        }}
+                        className={`min-h-[48px] px-3 rounded-2xl border text-sm font-extrabold transition-all cursor-pointer ${
+                          active
+                            ? opt.id === 'absent'
+                              ? 'bg-[#DC2626] border-[#DC2626] text-white'
+                              : opt.id === 'approved_leave' || opt.id === 'public_holiday'
+                              ? 'bg-[#F59E0B] border-[#F59E0B] text-slate-950'
+                              : 'bg-gradient-to-r from-[#064E3B] to-[#059669] border-[#064E3B] text-white'
+                            : 'bg-[#FFFBF2] dark:bg-slate-800 border-[#D1FAE5] dark:border-slate-700 text-slate-800 dark:text-slate-200'
+                        }`}
+                      >
+                        {lang === 'bn' ? opt.labelBn : opt.labelEn}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Soft Friday / Holiday work note (never blocking!) */}
+                {sheetFridayWorkNote && (
+                  <div
+                    data-testid="day-sheet-friday-soft-note"
+                    className="rounded-2xl p-3 bg-emerald-50 dark:bg-emerald-950/40 border border-[#D1FAE5] dark:border-emerald-800 text-xs font-bold text-[#064E3B] dark:text-emerald-200"
+                  >
+                    {sheetFridayWorkNote}
+                  </div>
+                )}
+
+                {/* Leave Category when approved_leave */}
+                {sheetStatus === 'approved_leave' && (
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="day-sheet-leave-cat"
+                      className="block text-xs font-bold text-slate-700 dark:text-slate-300"
+                    >
                       {lang === 'bn' ? 'ছুটির ধরন' : 'Leave Category'}
                     </label>
                     <select
-                      value={leaveCategory}
-                      disabled={isEntryLocked}
-                      onChange={(e) => setLeaveCategory(e.target.value as LeaveCategory)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white disabled:opacity-50"
+                      id="day-sheet-leave-cat"
+                      value={sheetLeaveCat}
+                      onChange={(e) => setSheetLeaveCat(e.target.value as LeaveCategory)}
+                      className="w-full min-h-[48px] rounded-2xl border border-[#D1FAE5] dark:border-slate-700 bg-[#FFFBF2] dark:bg-slate-800 px-3 text-sm font-bold text-slate-900 dark:text-white"
                     >
-                      {LEAVE_CATEGORIES.map((c) => (
+                      {LEAVE_CATEGORY_OPTIONS.map((c) => (
                         <option key={c.id} value={c.id}>
                           {lang === 'bn' ? c.labelBn : c.labelEn}
                         </option>
@@ -2480,661 +3316,138 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                   </div>
                 )}
 
-                {status === 'absent' && (
-                  <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/80 text-xs font-semibold text-rose-800 dark:text-rose-300">
-                    {lang === 'bn'
-                      ? 'অনুপস্থিত থাকলে ওভারটাইম যোগ করা সম্ভব নয় (০ ঘণ্টা)।'
-                      : 'Overtime cannot be selected when marked Absent (0 hrs).'}
-                  </div>
-                )}
-
-                {(status === 'present' || status === 'late') && (
-                  <div className="space-y-3">
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <div>
-                        <div className="flex items-center justify-between mb-1">
-                          <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                            {lang === 'bn' ? 'প্রবেশ (Check-in)' : 'Check-in'}
-                          </label>
-                          <span className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold ${punctuality.badgeClass}`}>
-                            {lang === 'bn' ? punctuality.labelBn : punctuality.labelEn}
-                          </span>
-                        </div>
-                        <input
-                          type="time"
-                          disabled={isEntryLocked}
-                          value={checkIn}
-                          onChange={(e) => setCheckIn(e.target.value)}
-                          className="w-full px-2.5 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white disabled:opacity-50"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                          {lang === 'bn' ? 'ছুটি (Check-out)' : 'Check-out'}
-                        </label>
-                        <input
-                          type="time"
-                          disabled={isEntryLocked}
-                          value={checkOut}
-                          onChange={(e) => setCheckOut(e.target.value)}
-                          className="w-full px-2.5 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white disabled:opacity-50"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Manual Attendance Bonus Checkbox or Clean Monthly Missed Notice */}
-                    {selectedDateBonusLock.isAlreadyMissedInMonth ? (
-                      <div
-                        data-testid="attendance-bonus-locked-notice"
-                        className="p-2.5 rounded-xl bg-rose-50/80 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-xs font-semibold text-rose-700 dark:text-rose-300"
-                      >
-                        {lang === 'bn'
-                          ? selectedDateBonusLock.noticeBn
-                          : selectedDateBonusLock.noticeEn}
-                      </div>
-                    ) : entryCrossesLateLimit ? (
-                      <div
-                        data-testid="attendance-bonus-late-limit-notice"
-                        className="p-2.5 rounded-xl bg-rose-50/80 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-xs font-semibold text-rose-700 dark:text-rose-300"
-                      >
-                        {lang === 'bn'
-                          ? `${toBengaliDigits(selectedDateBonusLock.maxLateDaysLimit)} দিন দেরি হওয়ায় এই মাসের হাজিরা বোনাস মিস হয়েছে`
-                          : `Attendance bonus missed (${selectedDateBonusLock.maxLateDaysLimit} late days reached this month)`}
-                      </div>
-                    ) : (
-                      <label className="flex items-center gap-2.5 p-2.5 rounded-xl bg-amber-50/80 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          data-testid="attendance-bonus-toggle-checkbox"
-                          checked={entryHasBonus}
-                          disabled={isEntryLocked}
-                          onChange={(e) => setEntryHasBonus(e.target.checked)}
-                          className="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 border-slate-300 dark:border-slate-700 cursor-pointer"
-                        />
-                        <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                          {lang === 'bn' ? 'হাজিরা বোনাস বহাল আছে (টিক দিন)' : 'Attendance Bonus Active'}
+                {/* OT Stepper when Present or Late */}
+                {(sheetStatus === 'present' || sheetStatus === 'late') && (
+                  <div className="space-y-2 rounded-2xl p-3.5 bg-[#FFFBF2] dark:bg-slate-800/60 border border-[#D1FAE5] dark:border-slate-700">
+                    <span className="text-xs font-extrabold text-slate-700 dark:text-slate-300 block">
+                      {lang === 'bn' ? 'ওভারটাইম ঘণ্টা (ঐচ্ছিক)' : 'Overtime Hours (optional)'}
+                    </span>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {[0, 1, 2, 3, 4].map((h) => (
+                        <button
+                          key={h}
+                          type="button"
+                          onClick={() => setSheetOtHours(h)}
+                          className={`min-h-[40px] px-3 rounded-xl text-xs font-extrabold tabular-nums cursor-pointer ${
+                            sheetOtHours === h
+                              ? 'bg-[#064E3B] text-white'
+                              : 'bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                          }`}
+                        >
+                          {formatNumber(h, lang)} {lang === 'bn' ? 'ঘঃ' : 'h'}
+                        </button>
+                      ))}
+                      <div className="flex items-center gap-1 ml-auto">
+                        <button
+                          type="button"
+                          onClick={() => setSheetOtHours((h) => Math.max(0, roundCurrency(h - 0.5)))}
+                          aria-label="Decrease OT"
+                          className="w-10 h-10 rounded-xl bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-700 flex items-center justify-center cursor-pointer"
+                        >
+                          <Minus className="w-3.5 h-3.5" />
+                        </button>
+                        <span
+                          data-testid="day-sheet-ot-value"
+                          className="min-w-[44px] text-center text-sm font-extrabold tabular-nums text-[#064E3B] dark:text-emerald-300"
+                        >
+                          {formatNumber(sheetOtHours, lang, 1)}
                         </span>
-                      </label>
-                    )}
-
-                    {/* Mandatory Overtime Selection when Present */}
-                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 space-y-2">
-                      <div className="flex items-center justify-between text-xs">
-                        <label className="font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                          <Clock className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                          <span>
-                            {lang === 'bn'
-                              ? 'ওভারটাইম ঘণ্টা নির্বাচন করুন (বাধ্যতামূলক):'
-                              : 'Select Overtime Hours (Required):'}
-                          </span>
-                        </label>
-                        <span className="font-extrabold text-emerald-700 dark:text-emerald-400 tabular-nums">
-                          {formatNumber(entryOtHours, lang, 1)} {lang === 'bn' ? 'ঘণ্টা' : 'hrs'}
-                        </span>
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {[0, 1, 2, 3, 4].map((hrs) => (
-                          <button
-                            key={hrs}
-                            type="button"
-                            disabled={isEntryLocked}
-                            onClick={() => setEntryOtHours(hrs)}
-                            className={`min-h-[32px] px-2.5 py-1 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
-                              entryOtHours === hrs
-                                ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
-                                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-emerald-400'
-                            }`}
-                          >
-                            {hrs === 0 ? (lang === 'bn' ? '০ ঘণ্টা (নেই)' : '0 hr (None)') : `${formatNumber(hrs, lang)} ${lang === 'bn' ? 'ঘণ্টা' : 'hr'}`}
-                          </button>
-                        ))}
+                        <button
+                          type="button"
+                          onClick={() => setSheetOtHours((h) => Math.min(12, roundCurrency(h + 0.5)))}
+                          aria-label="Increase OT"
+                          className="w-10 h-10 rounded-xl bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-700 flex items-center justify-center cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
                   </div>
                 )}
 
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    {dict.notes}
-                  </label>
+                {/* Bonus Toggle: rendered ONLY if bonus is enabled & not forfeited */}
+                {bonusState.isEnabled &&
+                  !sheetBonusLock.isAlreadyMissedInMonth &&
+                  (sheetStatus === 'present' || sheetStatus === 'late') && (
+                    <label className="min-h-[48px] px-3.5 rounded-2xl bg-[#FFFBF2] dark:bg-slate-800/60 border border-[#D1FAE5] dark:border-slate-700 flex items-center justify-between gap-2 cursor-pointer">
+                      <span className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                        {lang === 'bn' ? 'আজকের হাজিরা বোনাস যোগ্য' : 'Eligible for bonus today'}
+                      </span>
+                      <input
+                        type="checkbox"
+                        data-testid="day-sheet-bonus-checkbox"
+                        checked={sheetHasBonus}
+                        onChange={(e) => setSheetHasBonus(e.target.checked)}
+                        className="w-5 h-5 rounded text-[#059669] focus:ring-[#059669]"
+                      />
+                    </label>
+                  )}
+
+                {/* Per-day Note / Shift Swap Note */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="day-sheet-notes"
+                      className="text-xs font-bold text-slate-700 dark:text-slate-300"
+                    >
+                      {lang === 'bn' ? 'নোট / শিফট বদল' : 'Note / Shift Swap'}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const prefix = lang === 'bn' ? 'শিফট বদল: ' : 'Shift swap: ';
+                        if (!sheetNotes.startsWith(prefix)) {
+                          setSheetNotes(`${prefix}${sheetNotes}`.trimStart());
+                        }
+                      }}
+                      className="text-xs font-bold text-[#064E3B] dark:text-emerald-300 hover:underline cursor-pointer"
+                    >
+                      {lang === 'bn' ? '+ শিফট বদল নোট' : '+ Shift swap'}
+                    </button>
+                  </div>
                   <input
+                    id="day-sheet-notes"
+                    data-testid="day-sheet-notes-input"
                     type="text"
-                    disabled={isEntryLocked}
-                    value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
-                    placeholder={lang === 'bn' ? 'ঐচ্ছিক নোট...' : 'Optional notes...'}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white disabled:opacity-50"
+                    value={sheetNotes}
+                    onChange={(e) => setSheetNotes(e.target.value)}
+                    placeholder={
+                      lang === 'bn'
+                        ? 'যেমন: ডে থেকে নাইট শিফট বদল বা বিশেষ নোট'
+                        : 'e.g. Swapped to night shift'
+                    }
+                    className="w-full min-h-[48px] rounded-2xl border border-[#D1FAE5] dark:border-slate-700 bg-[#FFFBF2] dark:bg-slate-800 px-3.5 text-sm font-medium text-slate-900 dark:text-white"
                   />
                 </div>
 
-                <div className="flex items-center gap-2">
-                  {isEditingAttendance && (
-                    <button
-                      type="button"
-                      onClick={() => setIsEditingAttendance(false)}
-                      className="py-2.5 px-4 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-bold text-xs hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                    >
-                      {lang === 'bn' ? 'বাতিল' : 'Cancel'}
-                    </button>
-                  )}
+                {sheetError && (
+                  <p role="alert" className="text-xs font-bold text-[#DC2626]">
+                    {sheetError}
+                  </p>
+                )}
+
+                <div className="flex items-center gap-2 pt-1">
                   <button
                     type="submit"
-                    disabled={isEntryLocked}
-                    data-testid="attendance-save-btn"
-                    className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 dark:disabled:bg-slate-800 disabled:text-slate-500 text-white font-bold text-xs shadow-xs transition-all cursor-pointer disabled:cursor-not-allowed"
+                    disabled={sheetSaving}
+                    data-testid="day-sheet-save-btn"
+                    className="flex-1 min-h-[48px] rounded-2xl bg-gradient-to-r from-[#064E3B] to-[#059669] text-white text-sm font-extrabold flex items-center justify-center gap-2 shadow-sm cursor-pointer disabled:opacity-60"
                   >
-                    {isEntryLocked
-                      ? lang === 'bn'
-                        ? 'আসন্ন মাস বা ভবিষ্যতের তারিখে যোগ করা যাবে না'
-                        : 'Locked for Future Dates'
-                      : dict.save}
-                  </button>
-                </div>
-              </form>
-            </div>
-          )}
-
-          {/* 4. RECENT ATTENDANCE TABLE (SHOWS RECORDED STATUSES, MISSING DATES & BONUS MISS CAUSE) */}
-          <div
-            ref={recentTableCardRef}
-            data-testid="recent-present-dates-card"
-            className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200/90 dark:border-slate-800 shadow-xs space-y-3"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="min-w-0">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  {lang === 'bn'
-                    ? `সাম্প্রতিক হাজিরা তালিকা (${formatNumber(
-                        recentAttendanceTable.rows.length,
-                        lang
-                      )} দিন)`
-                    : `Recent Attendance (${recentAttendanceTable.rows.length})`}
-                </h3>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {lang === 'bn'
-                    ? 'মিসিং হাজিরা, অনুপস্থিত ও উপস্থিত তারিখের স্ট্যাটাস একসাথে দেখুন'
-                    : 'View missing dates, absences, and recorded statuses together'}
-                </p>
-              </div>
-
-              {recentAttendanceTable.missedSummary.bonusAffectedTotalCount > 0 && (
-                <div className="inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 shrink-0">
-                  <button
-                    type="button"
-                    data-testid="recent-attendance-filter-all"
-                    onClick={() => {
-                      setRecentListFilter('all');
-                      setIsRecentListExpanded(false);
-                    }}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                      recentListFilter === 'all'
-                        ? 'bg-white dark:bg-slate-900 text-emerald-800 dark:text-emerald-300 shadow-2xs'
-                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
-                    }`}
-                  >
-                    {lang === 'bn'
-                      ? `সব (${formatNumber(recentAttendanceTable.rows.length, lang)})`
-                      : `All (${recentAttendanceTable.rows.length})`}
+                    <Check className="w-4 h-4" />
+                    <span>{lang === 'bn' ? 'সংরক্ষণ করুন' : 'Save'}</span>
                   </button>
                   <button
                     type="button"
-                    data-testid="recent-attendance-filter-missed"
-                    onClick={() => {
-                      setRecentListFilter('missed_only');
-                      setIsRecentListExpanded(false);
-                    }}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                      recentListFilter === 'missed_only'
-                        ? 'bg-rose-600 text-white shadow-2xs'
-                        : 'text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40'
-                    }`}
+                    onClick={() => setSheetDate(null)}
+                    className="min-h-[48px] px-4 rounded-2xl border border-slate-200 dark:border-slate-700 text-sm font-bold text-slate-700 dark:text-slate-300 cursor-pointer"
                   >
-                    {lang === 'bn'
-                      ? `হাজিরা/বোনাস মিস (${formatNumber(
-                          recentAttendanceTable.missedSummary.bonusAffectedTotalCount,
-                          lang
-                        )})`
-                      : `Missed (${recentAttendanceTable.missedSummary.bonusAffectedTotalCount})`}
+                    {lang === 'bn' ? 'বাতিল' : 'Cancel'}
                   </button>
                 </div>
-              )}
-            </div>
-
-            {recentAttendanceTable.missedSummary.bonusAffectedTotalCount > 0 && (
-              <div
-                data-testid="recent-attendance-missed-summary"
-                className="p-2.5 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200/90 dark:border-amber-800/70 space-y-1.5"
-              >
-                <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-amber-950 dark:text-amber-200">
-                  <span className="flex items-center gap-1.5">
-                    <AlertCircle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                    <span>
-                      {lang === 'bn'
-                        ? `হাজিরা মিসিং বা বোনাস মিস হওয়া তারিখ (${formatNumber(
-                            recentAttendanceTable.missedSummary.bonusAffectedTotalCount,
-                            lang
-                          )} দিন):`
-                        : `Missed Attendance / Bonus Dates (${recentAttendanceTable.missedSummary.bonusAffectedTotalCount}):`}
-                    </span>
-                  </span>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {recentAttendanceTable.missedSummary.bonusAffectedDates.slice(0, 6).map((dStr) => (
-                    <button
-                      key={dStr}
-                      type="button"
-                      onClick={() => {
-                        handleSelectDate(dStr);
-                        editorFormRef.current?.scrollIntoView({
-                          behavior: 'smooth',
-                          block: 'nearest',
-                        });
-                      }}
-                      className="px-2 py-0.5 rounded-lg bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-800/80 text-[11px] font-bold text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors tabular-nums cursor-pointer"
-                    >
-                      {formatDateSlashDMY(dStr, lang)}
-                    </button>
-                  ))}
-                  {recentAttendanceTable.missedSummary.bonusAffectedDates.length > 6 && (
-                    <span className="px-2 py-0.5 text-[11px] font-bold text-amber-800 dark:text-amber-300">
-                      +{formatNumber(
-                        recentAttendanceTable.missedSummary.bonusAffectedDates.length - 6,
-                        lang
-                      )}{' '}
-                      {lang === 'bn' ? 'দিন' : 'more'}
-                    </span>
-                  )}
-                </div>
               </div>
             )}
-
-            {filteredRecentRows.length === 0 ? (
-              <p className="text-xs text-slate-400 py-4 text-center">
-                {recentListFilter === 'missed_only'
-                  ? lang === 'bn'
-                    ? 'কোনো মিসিং বা বোনাস মিস হওয়া তারিখ নেই।'
-                    : 'No missed or bonus-affected dates found.'
-                  : lang === 'bn'
-                  ? 'এই মাসে এখনো কোনো হাজিরা রেকর্ড বা মিসিং তারিখ নেই।'
-                  : 'No attendance records found for this month.'}
-              </p>
-            ) : (
-              <div>
-                {/* Mobile Card List (< sm) */}
-                <div className="sm:hidden space-y-1.5">
-                  {visibleRecentAttendanceRows.map((row) => {
-                    const meta = getRecentRowStatusMeta(row.status);
-                    const isMissedRow = row.kind === 'missing' || row.status === 'absent';
-                    return (
-                      <div
-                        key={row.id}
-                        data-testid={`recent-att-row-${row.date}`}
-                        data-att-status={row.status}
-                        data-bonus-affected={row.isBonusAffected ? 'true' : 'false'}
-                        className={`flex items-center justify-between p-2.5 rounded-xl border transition-all ${
-                          selectedDate === row.date
-                            ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-800'
-                            : isMissedRow || row.isBonusAffected
-                            ? 'bg-rose-50/70 dark:bg-rose-950/25 border-rose-200 dark:border-rose-800/70'
-                            : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200/70 dark:border-slate-700/70'
-                        }`}
-                      >
-                        <div
-                          onClick={() => handleSelectDate(row.date)}
-                          className="min-w-0 pr-2 cursor-pointer flex-1"
-                        >
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="font-bold text-xs text-slate-900 dark:text-white tabular-nums">
-                              {formatDateSlashDMY(row.date, lang)} ({formatDateReadable(row.date, lang)})
-                            </span>
-                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${meta.badgeColor}`}>
-                              {lang === 'bn' ? meta.labelBn : meta.labelEn}
-                            </span>
-                            {row.isBonusAffected && row.status !== 'missing' && (
-                              <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300">
-                                {lang === 'bn' ? 'বোনাস মিস' : 'Bonus Miss'}
-                              </span>
-                            )}
-                            {row.otHours > 0 && (
-                              <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-teal-100 text-teal-800 dark:bg-teal-950 dark:text-teal-300">
-                                +{formatNumber(row.otHours, lang, 1)}{' '}
-                                {lang === 'bn' ? 'ঘণ্টা ওটি' : 'h OT'}
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
-                            {row.kind === 'missing'
-                              ? lang === 'bn'
-                                ? 'হাজিরার এন্ট্রি পাওয়া যায়নি'
-                                : 'No attendance record logged'
-                              : row.bonusMissReasonBn && row.isBonusAffected
-                              ? lang === 'bn'
-                                ? row.bonusMissReasonBn
-                                : row.bonusMissReasonEn
-                              : row.checkIn && row.checkOut
-                              ? `${row.checkIn} - ${row.checkOut}`
-                              : lang === 'bn'
-                              ? 'নিয়মিত ডিউটি'
-                              : 'Regular shift'}
-                          </p>
-                        </div>
-
-                        <div className="flex items-center gap-1 shrink-0">
-                          {row.kind === 'missing' ? (
-                            <button
-                              type="button"
-                              data-testid={`fill-missing-att-btn-${row.date}`}
-                              onClick={() => {
-                                handleSelectDate(row.date);
-                                editorFormRef.current?.scrollIntoView({
-                                  behavior: 'smooth',
-                                  block: 'nearest',
-                                });
-                              }}
-                              className="px-2 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[10px] font-bold whitespace-nowrap cursor-pointer"
-                            >
-                              {lang === 'bn' ? 'হাজিরা দিন' : 'Mark'}
-                            </button>
-                          ) : (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  handleSelectDate(row.date);
-                                  editorFormRef.current?.scrollIntoView({
-                                    behavior: 'smooth',
-                                    block: 'nearest',
-                                  });
-                                }}
-                                title={lang === 'bn' ? 'এডিট করুন' : 'Edit'}
-                                className="p-1.5 rounded-lg text-slate-500 hover:text-emerald-600 hover:bg-white dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                              >
-                                <Edit2 className="w-3.5 h-3.5" />
-                              </button>
-                              {row.record && (row.status === 'present' || row.status === 'late') && (
-                                <button
-                                  type="button"
-                                  data-testid={`mark-absent-cross-btn-${row.date}`}
-                                  onClick={() => handleQuickMarkAbsent(row.record!)}
-                                  title={
-                                    lang === 'bn'
-                                      ? 'অনুপস্থিত হিসেবে চিহ্নিত করুন (✕)'
-                                      : 'Mark as Absent (✕)'
-                                  }
-                                  className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/60 dark:hover:bg-rose-900/70 text-rose-600 dark:text-rose-300 border border-rose-200 dark:border-rose-800/70 transition-colors cursor-pointer"
-                                >
-                                  <X className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {/* Desktop Structured Table (sm+) */}
-                <div className="hidden sm:block overflow-x-auto rounded-xl border border-slate-200/80 dark:border-slate-800">
-                  <table className="w-full text-left border-collapse text-xs">
-                    <thead>
-                      <tr className="bg-slate-50 dark:bg-slate-800/80 text-[11px] font-bold text-slate-600 dark:text-slate-300 border-b border-slate-200/80 dark:border-slate-700">
-                        <th className="py-2 px-3">{lang === 'bn' ? 'তারিখ' : 'Date'}</th>
-                        <th className="py-2 px-3">{lang === 'bn' ? 'হাজিরা স্ট্যাটাস' : 'Attendance Status'}</th>
-                        <th className="py-2 px-3 text-right">{lang === 'bn' ? 'অ্যাকশন' : 'Action'}</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {visibleRecentAttendanceRows.map((row) => {
-                        const meta = getRecentRowStatusMeta(row.status);
-                        const isMissedRow = row.kind === 'missing' || row.status === 'absent';
-                        return (
-                          <tr
-                            key={row.id}
-                            data-testid={`recent-att-row-desktop-${row.date}`}
-                            data-att-status={row.status}
-                            data-bonus-affected={row.isBonusAffected ? 'true' : 'false'}
-                            onClick={() => handleSelectDate(row.date)}
-                            className={`transition-colors cursor-pointer ${
-                              selectedDate === row.date
-                                ? 'bg-emerald-50/70 dark:bg-emerald-950/30'
-                                : isMissedRow || row.isBonusAffected
-                                ? 'bg-rose-50/60 hover:bg-rose-50 dark:bg-rose-950/20 dark:hover:bg-rose-950/35'
-                                : 'bg-white hover:bg-slate-50 dark:bg-slate-900 dark:hover:bg-slate-800/50'
-                            }`}
-                          >
-                            <td className="py-2.5 px-3 align-top">
-                              <div className="font-bold text-slate-900 dark:text-white tabular-nums whitespace-nowrap">
-                                {formatDateSlashDMY(row.date, lang)}
-                              </div>
-                              <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                                {formatDateReadable(row.date, lang)}
-                              </div>
-                            </td>
-                            <td className="py-2.5 px-3 align-top">
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold whitespace-nowrap ${meta.badgeColor}`}>
-                                  {lang === 'bn' ? meta.labelBn : meta.labelEn}
-                                </span>
-                                {row.isBonusAffected && row.status !== 'missing' && (
-                                  <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300 whitespace-nowrap">
-                                    {lang === 'bn' ? 'বোনাস মিস' : 'Bonus Miss'}
-                                  </span>
-                                )}
-                                {row.otHours > 0 && (
-                                  <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-teal-100 text-teal-800 dark:bg-teal-950 dark:text-teal-300 whitespace-nowrap">
-                                    +{formatNumber(row.otHours, lang, 1)} {lang === 'bn' ? 'ঘণ্টা ওটি' : 'h OT'}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
-                                {row.kind === 'missing'
-                                  ? lang === 'bn'
-                                    ? 'হাজিরা এন্ট্রি নেই — বোনাস শর্তে প্রভাব'
-                                    : 'No entry logged'
-                                  : row.bonusMissReasonBn && row.isBonusAffected
-                                  ? lang === 'bn'
-                                    ? row.bonusMissReasonBn
-                                    : row.bonusMissReasonEn
-                                  : row.checkIn && row.checkOut
-                                  ? `${row.checkIn} - ${row.checkOut}`
-                                  : lang === 'bn'
-                                  ? 'নিয়মিত ডিউটি'
-                                  : 'Regular shift'}
-                              </div>
-                            </td>
-                            <td
-                              className="py-2.5 px-3 align-middle text-right"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <div className="inline-flex items-center justify-end gap-1">
-                                {row.kind === 'missing' ? (
-                                  <button
-                                    type="button"
-                                    data-testid={`fill-missing-att-desktop-btn-${row.date}`}
-                                    onClick={() => {
-                                      handleSelectDate(row.date);
-                                      editorFormRef.current?.scrollIntoView({
-                                        behavior: 'smooth',
-                                        block: 'nearest',
-                                      });
-                                    }}
-                                    className="px-2 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[10px] font-bold whitespace-nowrap cursor-pointer"
-                                  >
-                                    {lang === 'bn' ? 'হাজিরা দিন' : 'Mark'}
-                                  </button>
-                                ) : (
-                                  <>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        handleSelectDate(row.date);
-                                        editorFormRef.current?.scrollIntoView({
-                                          behavior: 'smooth',
-                                          block: 'nearest',
-                                        });
-                                      }}
-                                      title={lang === 'bn' ? 'এডিট করুন' : 'Edit'}
-                                      className="p-1.5 rounded-lg text-slate-500 hover:text-emerald-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                                    >
-                                      <Edit2 className="w-3.5 h-3.5" />
-                                    </button>
-                                    {row.record && (row.status === 'present' || row.status === 'late') && (
-                                      <button
-                                        type="button"
-                                        data-testid={`mark-absent-cross-desktop-btn-${row.date}`}
-                                        onClick={() => handleQuickMarkAbsent(row.record!)}
-                                        title={
-                                          lang === 'bn'
-                                            ? 'অনুপস্থিত হিসেবে চিহ্নিত করুন (✕)'
-                                            : 'Mark as Absent (✕)'
-                                        }
-                                        className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/60 dark:hover:bg-rose-900/70 text-rose-600 dark:text-rose-300 border border-rose-200 dark:border-rose-800/70 transition-colors cursor-pointer"
-                                      >
-                                        <X className="w-3.5 h-3.5" />
-                                      </button>
-                                    )}
-                                  </>
-                                )}
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-
-                <TransparentSeeMoreFooter
-                  expanded={isRecentListExpanded}
-                  hasMore={hasMoreRecentAttendance}
-                  hiddenCount={hiddenRecentAttendanceCount}
-                  lang={lang}
-                  onToggle={() => setIsRecentListExpanded((prev) => !prev)}
-                  testId="attendance-recent-see-more-btn"
-                />
-              </div>
-            )}
-          </div>
+          </form>
         </div>
-      </div>
-
-      {/* Attendance & Absence Donut Chart */}
-      <AttendancePieChartCard
-        selectedMonth={selectedMonth}
-        lang={lang}
-        slices={attAnalytics.attendanceSlices}
-        totalTrackedDays={attAnalytics.kpis.totalTrackedDays}
-        attendanceRatePct={attAnalytics.kpis.attendanceRatePct}
-        latestPopulatedAttendanceMonth={attAnalytics.latestPopulatedAttendanceMonth}
-        onSelectMonth={setSelectedMonth}
-      />
-
-      {/* 5. COLLAPSIBLE ANNUAL PUBLIC HOLIDAYS DIRECTORY (Past vs Upcoming Holidays Color-Coded) */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200/90 dark:border-slate-800 shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Flag className="w-4 h-4 text-orange-500 shrink-0" />
-            <div>
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                {lang === 'bn'
-                  ? 'সারা বছরের প্রধান সরকারি ও সম্ভাব্য ছুটিসমূহ (২০২৬)'
-                  : 'Bangladesh Public & Tentative Holidays (2026)'}
-              </h3>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {lang === 'bn'
-                  ? `এই মাসে সরকারি ছুটি: ${formatNumber(monthPublicHolidays.length, lang)}টি · পুরো বছরে মোট: ${formatNumber(BANGLADESH_PUBLIC_HOLIDAYS.length, lang)}টি`
-                  : `${monthPublicHolidays.length} holidays this month · ${BANGLADESH_PUBLIC_HOLIDAYS.length} total in 2026`}
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            data-testid="toggle-annual-holidays-btn"
-            onClick={() => setShowAllAnnualHolidays((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-orange-50 hover:bg-orange-100 dark:bg-orange-950/60 dark:hover:bg-orange-900/60 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-800 font-bold text-xs transition-all cursor-pointer"
-          >
-            {showAllAnnualHolidays ? (
-              <>
-                <span>{lang === 'bn' ? 'ছুটির তালিকা লুকান' : 'Hide All Holidays'}</span>
-                <ChevronUp className="w-4 h-4" />
-              </>
-            ) : (
-              <>
-                <span>
-                  {lang === 'bn'
-                    ? `সবগুলো ছুটি দেখুন (${formatNumber(BANGLADESH_PUBLIC_HOLIDAYS.length, lang)}টি)`
-                    : `View All Holidays (${BANGLADESH_PUBLIC_HOLIDAYS.length})`}
-                </span>
-                <ChevronDown className="w-4 h-4" />
-              </>
-            )}
-          </button>
-        </div>
-
-        {showAllAnnualHolidays && (
-          <div
-            data-testid="annual-holidays-expanded-grid"
-            className="mt-4 pt-3.5 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5"
-          >
-            {BANGLADESH_PUBLIC_HOLIDAYS.map((h) => {
-              const isPastHoliday = h.date < todayISO;
-              return (
-                <div
-                  key={h.date}
-                  data-testid={`annual-holiday-card-${h.date}`}
-                  data-holiday-state={isPastHoliday ? 'past' : 'upcoming'}
-                  onClick={() => {
-                    if (h.month !== selectedMonth) {
-                      setSelectedMonth(h.month);
-                    }
-                    handleSelectDate(h.date);
-                  }}
-                  className={`p-3 rounded-xl border transition-all cursor-pointer flex items-start justify-between gap-2 ${
-                    isPastHoliday
-                      ? 'bg-slate-100/90 dark:bg-slate-800/60 border-slate-300 dark:border-slate-700'
-                      : 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-800/80'
-                  }`}
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-1.5 flex-wrap">
-                      <span
-                        className={`text-[11px] font-extrabold ${
-                          isPastHoliday
-                            ? 'text-slate-600 dark:text-slate-400'
-                            : 'text-emerald-800 dark:text-emerald-300'
-                        }`}
-                      >
-                        {formatDateSlashDMY(h.date, lang)} ({formatDateReadable(h.date, lang)})
-                      </span>
-                      <span
-                        className={`text-[9px] px-2 py-0.5 rounded-full font-extrabold ${
-                          isPastHoliday
-                            ? 'bg-slate-300/80 dark:bg-slate-700 text-slate-800 dark:text-slate-200'
-                            : 'bg-emerald-600 text-white'
-                        }`}
-                      >
-                        {isPastHoliday
-                          ? lang === 'bn'
-                            ? 'পার হয়েছে'
-                            : 'Passed'
-                          : lang === 'bn'
-                          ? 'আসন্ন ছুটি'
-                          : 'Upcoming'}
-                      </span>
-                    </div>
-                    <p className="text-xs font-bold text-slate-900 dark:text-white mt-1">
-                      {lang === 'bn' ? h.titleBn : h.titleEn}
-                    </p>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
-        </>
       )}
     </div>
   );

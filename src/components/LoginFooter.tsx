@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import type { Language } from '../types';
+import { toBengaliDigits } from '../utils/calculations';
+import { buildShareChannelUrls, buildSharePayload } from '../utils/shareApp';
 import {
   fetchSocialLinksCached,
   getVisibleSocialPlatforms,
@@ -54,6 +56,7 @@ const PLATFORM_META: Record<
 export const LoginFooter: React.FC<LoginFooterProps> = ({ lang, onOpenTerms }) => {
   const isBn = lang === 'bn';
   const [socialLinks, setSocialLinks] = useState<SocialLinks>(() => readCachedSocialLinksSync());
+  const currentYear = new Date().getFullYear();
 
   useEffect(() => {
     let active = true;
@@ -72,6 +75,11 @@ export const LoginFooter: React.FC<LoginFooterProps> = ({ lang, onOpenTerms }) =
     [socialLinks]
   );
 
+  const shareUrls = useMemo(
+    () => buildShareChannelUrls(buildSharePayload(lang)),
+    [lang]
+  );
+
   const handleScrollToFeatures = (e: React.MouseEvent<HTMLAnchorElement>) => {
     e.preventDefault();
     const target = document.getElementById('login-features');
@@ -85,44 +93,31 @@ export const LoginFooter: React.FC<LoginFooterProps> = ({ lang, onOpenTerms }) =
       data-testid="login-page-footer"
       className="w-full bg-[#064E3B] dark:bg-[#043F31] text-emerald-50 border-t border-white/10"
     >
-      <div className="max-w-6xl mx-auto px-5 sm:px-6 lg:px-10 py-10 sm:py-12">
-        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-8">
-          {/* Brand Lockup + Tagline */}
-          <div className="space-y-2.5 max-w-md">
-            <div className="flex items-center gap-2.5">
-              <span className="w-10 h-10 rounded-full bg-white/95 p-0.5 shadow-xs ring-2 ring-white/20 flex items-center justify-center shrink-0 overflow-hidden">
-                <img
-                  src="/logo-128.png"
-                  alt={isBn ? 'শ্রমিক সাথী লোগো' : 'Shromik Sathi logo'}
-                  width={36}
-                  height={36}
-                  loading="lazy"
-                  decoding="async"
-                  className="w-full h-full object-cover scale-105 rounded-full"
-                />
-              </span>
-              <span className="text-xl font-extrabold tracking-tight text-white whitespace-nowrap">
-                {isBn ? 'শ্রমিক সাথী' : 'Shromik Sathi'}
-              </span>
-            </div>
-            <p className="text-xs sm:text-sm text-emerald-100/85 leading-relaxed">
+      <div className="max-w-[1120px] mx-auto px-4 py-10 sm:py-12">
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-7">
+          {/* Clean Wordmark + Tagline (no repeated logo image) */}
+          <div className="space-y-2 max-w-md">
+            <span className="inline-block text-xl font-extrabold tracking-tight text-white whitespace-nowrap">
+              {isBn ? 'শ্রমিক সাথী' : 'Shromik Sathi'}
+            </span>
+            <p className="text-xs sm:text-sm text-emerald-100/90 leading-relaxed">
               {isBn
                 ? 'গার্মেন্টস শ্রমিকদের বেতন, ওভারটাইম, হাজিরা ও খরচের সহজ এবং নির্ভরযোগ্য সঙ্গী।'
                 : 'The simple, reliable salary, overtime, attendance, and expense companion for garment workers.'}
             </p>
           </div>
 
-          {/* Navigation + Optional Social Icons */}
-          <div className="flex flex-col sm:flex-row sm:items-center gap-5 sm:gap-8">
+          {/* Navigation + Social Links */}
+          <div className="flex flex-col sm:flex-row sm:items-center gap-4 sm:gap-6">
             <nav
               aria-label={isBn ? 'ফুটার লিংক' : 'Footer links'}
-              className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs sm:text-sm font-semibold text-emerald-50/90"
+              className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs sm:text-sm font-semibold text-emerald-50"
             >
               <a
                 href="#login-features"
                 data-testid="footer-features-link"
                 onClick={handleScrollToFeatures}
-                className="hover:text-white underline-offset-4 hover:underline transition-colors whitespace-nowrap"
+                className="min-h-[48px] inline-flex items-center hover:text-white underline-offset-4 hover:underline transition-colors whitespace-nowrap"
               >
                 {isBn ? 'ফিচারসমূহ' : 'Features'}
               </a>
@@ -131,21 +126,21 @@ export const LoginFooter: React.FC<LoginFooterProps> = ({ lang, onOpenTerms }) =
                   type="button"
                   data-testid="footer-terms-btn"
                   onClick={onOpenTerms}
-                  className="hover:text-white underline-offset-4 hover:underline transition-colors cursor-pointer whitespace-nowrap"
+                  className="min-h-[48px] inline-flex items-center hover:text-white underline-offset-4 hover:underline transition-colors cursor-pointer whitespace-nowrap"
                 >
                   {isBn ? 'শর্তাবলী ও গোপনীয়তা নীতি' : 'Terms & Privacy Policy'}
                 </button>
               )}
               <a
                 href="mailto:support@shromiksathi.org"
-                className="hover:text-white underline-offset-4 hover:underline transition-colors whitespace-nowrap"
+                className="min-h-[48px] inline-flex items-center hover:text-white underline-offset-4 hover:underline transition-colors whitespace-nowrap"
               >
-                support@shromiksathi.org
+                {isBn ? 'সহায়তা ইমেইল' : 'support@shromiksathi.org'}
               </a>
             </nav>
 
-            {/* Social Icon Buttons — rendered only when at least one valid URL is saved */}
-            {activePlatforms.length > 0 && (
+            {/* Admin-configured Social Icon Links OR Fallback Direct Social Share Links */}
+            {activePlatforms.length > 0 ? (
               <div
                 data-testid="footer-social-links"
                 className="flex items-center gap-2.5"
@@ -161,20 +156,51 @@ export const LoginFooter: React.FC<LoginFooterProps> = ({ lang, onOpenTerms }) =
                       rel="noopener noreferrer"
                       data-testid={`footer-social-${key}`}
                       aria-label={meta.label}
-                      className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-emerald-50 hover:text-white flex items-center justify-center transition-all duration-200 hover:-translate-y-0.5 motion-reduce:transition-none motion-reduce:hover:translate-y-0"
+                      className="w-12 h-12 rounded-full bg-white/12 hover:bg-white/22 border border-white/20 text-emerald-50 hover:text-white flex items-center justify-center active:scale-[0.98] transition-all duration-200 motion-reduce:transition-none"
                     >
                       {meta.icon}
                     </a>
                   );
                 })}
               </div>
+            ) : (
+              <div
+                data-testid="footer-social-links"
+                className="flex items-center gap-2.5"
+                aria-label={isBn ? 'সামাজিক শেয়ার ও যোগাযোগ' : 'Share on social'}
+              >
+                <a
+                  href={shareUrls.facebook}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="footer-social-share-facebook"
+                  aria-label={isBn ? 'ফেসবুকে শেয়ার করুন' : 'Share on Facebook'}
+                  className="w-12 h-12 rounded-full bg-white/12 hover:bg-white/22 border border-white/20 text-emerald-50 hover:text-white flex items-center justify-center active:scale-[0.98] transition-all duration-200 motion-reduce:transition-none"
+                >
+                  {PLATFORM_META.facebook.icon}
+                </a>
+                <a
+                  href={shareUrls.whatsapp}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="footer-social-share-whatsapp"
+                  aria-label={isBn ? 'হোয়াটসঅ্যাপে শেয়ার করুন' : 'Share on WhatsApp'}
+                  className="w-12 h-12 rounded-full bg-white/12 hover:bg-white/22 border border-white/20 text-emerald-50 hover:text-white flex items-center justify-center active:scale-[0.98] transition-all duration-200 motion-reduce:transition-none"
+                >
+                  {PLATFORM_META.whatsapp.icon}
+                </a>
+              </div>
             )}
           </div>
         </div>
 
-        {/* Bottom Copyright Line */}
-        <div className="mt-8 pt-6 border-t border-white/12 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-emerald-100/75">
-          <p data-testid="footer-copyright">© 2026 শ্রমিক সাথী (Shromik Sathi)</p>
+        {/* Bottom Copyright Line (strict BN/EN digits & text) */}
+        <div className="mt-7 pt-5 border-t border-white/15 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-emerald-100/85">
+          <p data-testid="footer-copyright" className="tabular-nums">
+            {isBn
+              ? `© ${toBengaliDigits(currentYear)} শ্রমিক সাথী`
+              : `© ${currentYear} Shromik Sathi`}
+          </p>
           <p>{isBn ? 'সকল অধিকার সংরক্ষিত' : 'All rights reserved'}</p>
         </div>
       </div>

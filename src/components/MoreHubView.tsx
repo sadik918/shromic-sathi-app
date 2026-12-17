@@ -49,7 +49,6 @@ import { GarmentContactBookView } from './GarmentContactBookView';
 import { FactoryShiftCareerView } from './FactoryShiftCareerView';
 import { AlarmView } from './AlarmView';
 import { CalculatorView } from './CalculatorView';
-import { PersonalLoanView } from './PersonalLoanView';
 import { AdminDashboardView } from './AdminDashboardView';
 import { LoginSecurityCard } from './LoginSecurityCard';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -61,6 +60,8 @@ import { parseCalendarReminderMeta } from '../utils/calendarReminders';
 import { buildGroupedMoreNav } from '../utils/moreNavigation';
 import { answerLabourLawQuestion } from '../utils/labourLawHelper';
 import { resolveHeaderSyncStatus } from '../utils/syncStatusDisplay';
+import { filterVisibleUserAnnouncements } from '../utils/homeDashboardV2';
+import { isInternalTrackerVaultDoc } from '../utils/expensesV2';
 import type {
   DocumentCategory,
   EmploymentType,
@@ -138,8 +139,9 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
     syncState,
   } = useData();
 
+  const visibleAnnouncements = filterVisibleUserAnnouncements(publishedAnnouncements, isAdminUser);
   const [selectedAnnouncementId, setSelectedAnnouncementId] = useState<string | null>(null);
-  const selectedAnnouncement = publishedAnnouncements.find((a) => a.id === selectedAnnouncementId) || null;
+  const selectedAnnouncement = visibleAnnouncements.find((a) => a.id === selectedAnnouncementId) || null;
 
   const headerSyncMeta = resolveHeaderSyncStatus({
     syncState,
@@ -863,6 +865,26 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
 
           {/* Vertically Stacked Grouped Navigation Items */}
           <nav className="space-y-3.5 flex-1">
+            {onNavigateTab && (
+              <div className="space-y-1">
+                <button
+                  type="button"
+                  data-testid="more-subtab-overtime-link"
+                  onClick={() => onNavigateTab('overtime')}
+                  className="w-full min-h-[38px] px-2.5 py-2 rounded-xl text-xs text-slate-700 dark:text-slate-200 font-semibold hover:bg-emerald-50/90 dark:hover:bg-slate-800/80 hover:text-emerald-800 dark:hover:text-emerald-300 transition-colors flex items-center justify-between gap-2 text-left cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5 min-w-0 flex-1">
+                    <span className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0 bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-400">
+                      <Clock className="w-3.5 h-3.5 shrink-0" />
+                    </span>
+                    <span className="truncate whitespace-nowrap">
+                      {lang === 'bn' ? 'ওভারটাইম খাতা' : 'Overtime Tracker'}
+                    </span>
+                  </span>
+                  <ChevronRight className="w-3.5 h-3.5 shrink-0 text-slate-300 dark:text-slate-600" />
+                </button>
+              </div>
+            )}
             {groupedDesktopSections.map((section) => (
               <div key={section.id} className="space-y-1">
                 <div className="px-2.5 text-[11px] font-bold tracking-wide text-slate-400 dark:text-slate-500">
@@ -880,6 +902,10 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
                         onClick={() => {
                           if (t.id === 'admin_panel' && onNavigateTab) {
                             onNavigateTab('admin');
+                            return;
+                          }
+                          if ((t.id === 'personal_loans' || t.id === 'finance') && onNavigateTab) {
+                            onNavigateTab('expenses', t.id);
                             return;
                           }
                           onChangeSubView(t.id);
@@ -993,6 +1019,27 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
 
             {/* Minimal Feature List — Scrollbar Hidden & Compact Single-Line Items */}
             <div className="flex-1 overflow-y-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden p-2 space-y-0.5">
+              {onNavigateTab && (
+                <button
+                  type="button"
+                  data-testid="drawer-item-overtime"
+                  onClick={() => {
+                    setIsDrawerOpen(false);
+                    onNavigateTab('overtime');
+                  }}
+                  className="w-full text-left px-2.5 py-2 rounded-xl transition-colors flex items-center justify-between gap-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 text-slate-600 dark:text-slate-300 font-normal"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0 bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-400">
+                      <Clock className="w-3.5 h-3.5 shrink-0" />
+                    </div>
+                    <span className="text-xs truncate">
+                      {lang === 'bn' ? 'ওভারটাইম খাতা' : 'Overtime Tracker'}
+                    </span>
+                  </div>
+                  <ChevronRight className="w-3.5 h-3.5 shrink-0 text-slate-300 dark:text-slate-600" />
+                </button>
+              )}
               {subTabs.map((item) => {
                 const isCurrent = activeSubView === item.id;
                 return (
@@ -1004,6 +1051,10 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
                       setIsDrawerOpen(false);
                       if (item.id === 'admin_panel' && onNavigateTab) {
                         onNavigateTab('admin');
+                        return;
+                      }
+                      if ((item.id === 'personal_loans' || item.id === 'finance') && onNavigateTab) {
+                        onNavigateTab('expenses', item.id);
                         return;
                       }
                       onChangeSubView(item.id);
@@ -2008,7 +2059,7 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
       {activeSubView === 'finance' && (
         <div className="space-y-4">
           <Suspense fallback={<div className="py-12 text-center text-xs font-semibold text-slate-500">লোড হচ্ছে...</div>}>
-            <ExpensesView />
+            <ExpensesView initialSubTab="expenses" />
           </Suspense>
         </div>
       )}
@@ -2107,13 +2158,15 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
               {lang === 'bn' ? 'সংরক্ষিত ব্যক্তিগত কাগজপত্র' : 'Saved Private Documents'}
             </h3>
 
-            {documents.length === 0 ? (
+            {documents.filter((d) => !isInternalTrackerVaultDoc(d)).length === 0 ? (
               <p className="py-10 text-center text-xs text-slate-500">
                 {lang === 'bn' ? 'কোনো ডকুমেন্ট সংরক্ষিত নেই।' : 'No documents stored yet.'}
               </p>
             ) : (
               <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                {documents.map((d) => (
+                {documents
+                  .filter((d) => !isInternalTrackerVaultDoc(d))
+                  .map((d) => (
                   <div
                     key={d.id}
                     className="py-3.5 flex items-center justify-between gap-3"
@@ -2555,7 +2608,7 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
             </h2>
           </div>
 
-          {publishedAnnouncements.length === 0 ? (
+          {visibleAnnouncements.length === 0 ? (
             <div className="py-10 text-center space-y-2">
               <Megaphone className="w-8 h-8 mx-auto text-slate-300 dark:text-slate-700" />
               <p className="text-sm font-bold text-slate-600 dark:text-slate-300">
@@ -2564,7 +2617,7 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
             </div>
           ) : (
             <div className="space-y-2.5">
-              {publishedAnnouncements.map((ann) => (
+              {visibleAnnouncements.map((ann) => (
                 <button
                   key={ann.id}
                   type="button"
@@ -2666,7 +2719,7 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
       {/* 12. PERSONAL LOANS SUBVIEW */}
       {activeSubView === 'personal_loans' && (
         <Suspense fallback={<div className="py-12 text-center text-xs font-semibold text-slate-500">লোড হচ্ছে...</div>}>
-          <PersonalLoanView />
+          <ExpensesView initialSubTab="loans" />
         </Suspense>
       )}
 

@@ -87,27 +87,27 @@ export const LoginFeaturesSection: React.FC<LoginFeaturesSectionProps> = ({ lang
       id="login-features"
       data-testid="login-features-section"
       aria-labelledby="login-features-heading"
-      className="w-full bg-[#f8fafc] dark:bg-slate-950 border-t border-slate-200/80 dark:border-slate-800/90 py-12 sm:py-16 lg:py-20 px-4 sm:px-6 lg:px-8"
+      className="w-full bg-[#FFFBF2] dark:bg-slate-950 border-t border-[#D1FAE5] dark:border-emerald-900/40 py-10 sm:py-14 lg:py-16 px-4"
     >
-      <div className="max-w-6xl mx-auto">
+      <div className="max-w-[1120px] mx-auto">
         {/* Section Heading */}
-        <div className="max-w-2xl mx-auto text-center mb-8 sm:mb-12 px-1">
+        <div className="max-w-2xl mx-auto text-center mb-8 sm:mb-10 px-1">
           <h2
             id="login-features-heading"
             data-testid="login-features-heading"
-            className="text-2xl sm:text-3xl lg:text-[34px] font-extrabold text-slate-900 dark:text-white tracking-tight text-balance leading-tight"
+            className="text-2xl sm:text-3xl lg:text-[32px] font-extrabold text-slate-900 dark:text-white tracking-tight text-balance leading-tight"
           >
             {isBn ? 'শ্রমিক সাথীর সব ফিচার' : 'Everything Shromik Sathi does'}
           </h2>
-          <p className="mt-2.5 text-sm sm:text-[15px] text-slate-600 dark:text-slate-400 leading-relaxed">
+          <p className="mt-2 text-sm sm:text-[15px] text-slate-600 dark:text-slate-400 leading-relaxed">
             {isBn
-              ? 'বেতন, ওভারটাইম, হাজিরা থেকে শুরু করে দৈনন্দিন খরচ ও শ্রম আইন—একই অ্যাপে সহজ বাংলায়।'
+              ? 'বেতন, ওভারটাইম, হাজিরা থেকে শুরু করে দৈনন্দিন খরচ ও শ্রম আইন—একই অ্যাপে সহজ বাংলায়।'
               : 'From salary, overtime, and attendance to daily expenses and labour-law guidance—all in one place.'}
           </p>
         </div>
 
         {/* Default 3 Feature Cards with Synced Live Phone Demos */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 lg:gap-7">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-[14px] sm:gap-5">
           {CORE_FEATURES.map((feature) => (
             <FeatureDemoCard key={feature.id} feature={feature} lang={lang} />
           ))}
@@ -119,12 +119,12 @@ export const LoginFeaturesSection: React.FC<LoginFeaturesSectionProps> = ({ lang
             fallback={
               <div
                 aria-hidden="true"
-                className="mt-6 lg:mt-7 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 lg:gap-7"
+                className="mt-[14px] sm:mt-5 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-[14px] sm:gap-5"
               >
                 {[0, 1, 2].map((n) => (
                   <div
                     key={n}
-                    className="h-[640px] rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 animate-pulse"
+                    className="h-[640px] rounded-[24px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-emerald-900/40 animate-pulse"
                   />
                 ))}
               </div>
@@ -135,13 +135,13 @@ export const LoginFeaturesSection: React.FC<LoginFeaturesSectionProps> = ({ lang
         )}
 
         {/* Expand / Collapse Button */}
-        <div className="mt-9 sm:mt-10 flex justify-center">
+        <div className="mt-8 sm:mt-10 flex justify-center">
           <button
             type="button"
             data-testid="toggle-all-features-btn"
             aria-expanded={showAllFeatures}
             onClick={() => setShowAllFeatures((prev) => !prev)}
-            className="min-h-[48px] px-6 py-3 rounded-2xl bg-white hover:bg-emerald-50/70 dark:bg-slate-900 dark:hover:bg-slate-800 border border-slate-200/90 hover:border-[#047857]/40 dark:border-slate-700 dark:hover:border-emerald-500/50 text-slate-800 dark:text-slate-100 font-bold text-sm inline-flex items-center gap-2 shadow-xs transition-all duration-200 cursor-pointer whitespace-nowrap"
+            className="min-h-[48px] px-6 py-3 rounded-2xl bg-white hover:bg-emerald-50/70 dark:bg-slate-900 dark:hover:bg-slate-800 border border-[#D1FAE5] hover:border-[#059669] dark:border-emerald-900/60 dark:hover:border-emerald-500/60 text-slate-800 dark:text-slate-100 font-bold text-sm inline-flex items-center gap-2 shadow-xs active:scale-[0.98] transition-all duration-200 cursor-pointer whitespace-nowrap shrink-0"
           >
             <span>
               {showAllFeatures
@@ -153,7 +153,7 @@ export const LoginFeaturesSection: React.FC<LoginFeaturesSectionProps> = ({ lang
                 : 'See all features'}
             </span>
             <ChevronDown
-              className={`w-4 h-4 text-[#047857] dark:text-emerald-400 transition-transform duration-300 ${
+              className={`w-4 h-4 text-[#059669] dark:text-emerald-400 transition-transform duration-300 ${
                 showAllFeatures ? 'rotate-180' : ''
               }`}
             />

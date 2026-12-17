@@ -3872,7 +3872,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         nightBonusCutoffTime: (patch.nightBonusCutoffTime ?? activeProfile.nightBonusCutoffTime ?? '20:05').slice(0, 10),
         weeklyHolidayDay: patch.weeklyHolidayDay ?? activeProfile.weeklyHolidayDay ?? 'friday',
         expectedPayDay: Number(patch.expectedPayDay ?? activeProfile.expectedPayDay ?? 7),
-        monthlyBudgetTarget: Number(patch.monthlyBudgetTarget ?? activeProfile.monthlyBudgetTarget ?? 9000),
+        monthlyBudgetTarget: Number(patch.monthlyBudgetTarget ?? activeProfile.monthlyBudgetTarget ?? 0),
       };
 
       // Auto-heal salary breakdown so grossSalary always equals sum of allowances and houseRentAllowance is never stranded at 0

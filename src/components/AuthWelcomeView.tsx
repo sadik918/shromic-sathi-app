@@ -2,14 +2,15 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Banknote,
   CalendarCheck2,
+  ChevronDown,
   Eye,
   EyeOff,
-  Globe,
   KeyRound,
   Lock,
   LogIn,
   Moon,
   ReceiptText,
+  ShieldCheck,
   Sun,
   User,
   UserPlus,
@@ -21,8 +22,10 @@ import { BrandWordmark } from './BrandWordmark';
 import { TermsPrivacyModal } from './TermsPrivacyModal';
 import { validateSignupTermsAcceptance } from '../utils/termsContent';
 import { LoginFeaturesSection } from './LoginFeaturesSection';
+import { LoginTestimonialsSection } from './LoginTestimonialsSection';
 import { LoginFooter } from './LoginFooter';
 import { LoginPhoneShowcase } from './LoginPhoneShowcase';
+import { getLoginDemoDateBundle } from '../utils/loginDemoDates';
 import {
   MIN_ACCOUNT_PASSWORD_LENGTH,
   isValidTotpCode,
@@ -328,6 +331,8 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
   };
 
   const [hasEntered, setHasEntered] = useState(false);
+  const [showMonthDetails, setShowMonthDetails] = useState(false);
+  const demoDates = getLoginDemoDateBundle();
 
   useEffect(() => {
     if (typeof window === 'undefined') {
@@ -359,28 +364,51 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
   return (
     <div
       data-testid="auth-welcome-view"
-      className="min-h-screen w-full overflow-x-clip bg-[#f8fafc] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col"
+      className="min-h-screen w-full overflow-x-clip bg-[#FFFBF2] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col"
     >
       {/* HERO: Product Showcase + Login Workspace */}
       <section className="relative min-h-screen w-full flex flex-col lg:grid lg:grid-cols-12">
-        {/* Top-Right Utility Controls (Language & Dark Mode) */}
+        {/* Top-Right First-Screen Language Choice & Dark Mode */}
         <div className="absolute top-3.5 right-4 sm:top-5 sm:right-6 lg:top-6 lg:right-8 z-20 flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            data-testid="auth-lang-toggle-btn"
-            onClick={() => setLang(lang === 'bn' ? 'en' : 'bn')}
-            aria-label="Switch Language"
-            className="min-h-[38px] px-3 py-1.5 rounded-xl border border-white/25 bg-white/12 hover:bg-white/20 text-white lg:border-slate-200 lg:dark:border-slate-800 lg:bg-white lg:dark:bg-slate-900 lg:text-slate-700 lg:dark:text-slate-200 lg:hover:bg-slate-100 lg:dark:hover:bg-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer backdrop-blur-xs lg:shadow-2xs transition-colors"
+          <div
+            role="group"
+            data-testid="auth-lang-choice"
+            aria-label={lang === 'bn' ? 'ভাষা নির্বাচন করুন' : 'Choose language'}
+            className="inline-flex items-center rounded-2xl p-1 border border-white/25 bg-white/12 backdrop-blur-xs lg:border-[#D1FAE5] lg:dark:border-emerald-900/60 lg:bg-white lg:dark:bg-slate-900 lg:shadow-2xs"
           >
-            <Globe className="w-3.5 h-3.5 text-emerald-100 lg:text-[#047857] lg:dark:text-emerald-400" />
-            <span>{lang === 'bn' ? 'English' : 'বাংলা'}</span>
-          </button>
+            <button
+              type="button"
+              data-testid="auth-lang-bn-btn"
+              onClick={() => setLang('bn')}
+              aria-pressed={lang === 'bn'}
+              className={`min-h-[40px] px-3 rounded-xl text-xs font-bold whitespace-nowrap cursor-pointer active:scale-[0.98] transition-all ${
+                lang === 'bn'
+                  ? 'bg-white text-[#064E3B] shadow-xs lg:bg-[#059669] lg:text-white'
+                  : 'text-white/90 hover:text-white lg:text-slate-700 lg:dark:text-slate-200'
+              }`}
+            >
+              বাংলা
+            </button>
+            <button
+              type="button"
+              data-testid="auth-lang-en-btn"
+              onClick={() => setLang('en')}
+              aria-pressed={lang === 'en'}
+              className={`min-h-[40px] px-3 rounded-xl text-xs font-bold whitespace-nowrap cursor-pointer active:scale-[0.98] transition-all ${
+                lang === 'en'
+                  ? 'bg-white text-[#064E3B] shadow-xs lg:bg-[#059669] lg:text-white'
+                  : 'text-white/90 hover:text-white lg:text-slate-700 lg:dark:text-slate-200'
+              }`}
+            >
+              English
+            </button>
+          </div>
           <button
             type="button"
             data-testid="auth-theme-toggle-btn"
             onClick={toggleDarkMode}
-            aria-label="Toggle Dark Mode"
-            className="min-h-[38px] min-w-[38px] rounded-xl border border-white/25 bg-white/12 hover:bg-white/20 text-white lg:border-slate-200 lg:dark:border-slate-800 lg:bg-white lg:dark:bg-slate-900 lg:text-slate-700 lg:dark:text-slate-200 lg:hover:bg-slate-100 lg:dark:hover:bg-slate-800 flex items-center justify-center shrink-0 cursor-pointer backdrop-blur-xs lg:shadow-2xs transition-colors"
+            aria-label={lang === 'bn' ? 'ডার্ক মোড বদলান' : 'Toggle Dark Mode'}
+            className="min-h-[48px] min-w-[48px] rounded-2xl border border-white/25 bg-white/12 hover:bg-white/20 text-white lg:border-[#D1FAE5] lg:dark:border-emerald-900/60 lg:bg-white lg:dark:bg-slate-900 lg:text-slate-700 lg:dark:text-slate-200 lg:hover:bg-emerald-50 lg:dark:hover:bg-slate-800 flex items-center justify-center shrink-0 cursor-pointer backdrop-blur-xs lg:shadow-2xs active:scale-[0.98] transition-all"
           >
             {darkMode ? (
               <Sun className="w-4 h-4 text-amber-300 lg:text-amber-500" />
@@ -390,33 +418,33 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
           </button>
         </div>
 
-        {/* LEFT (Desktop) / TOP (Mobile & Tablet): Emerald Brand Showcase Panel */}
+        {/* LEFT (Desktop) / TOP (Mobile & Tablet): Deep Emerald Gradient Hero + Soft Mint Glow */}
         <aside
           data-testid="auth-public-overview"
-          className="relative lg:col-span-6 bg-gradient-to-br from-[#033e30] via-[#064e3b] to-[#0a5f55] dark:from-[#02241c] dark:via-[#043a2c] dark:to-[#08453e] text-white flex flex-col justify-center overflow-hidden"
+          className="relative lg:col-span-6 bg-gradient-to-br from-[#064E3B] via-[#047857] to-[#059669] dark:from-[#02241c] dark:via-[#043a2c] dark:to-[#08453e] text-white flex flex-col justify-center overflow-hidden"
         >
-          {/* Subtle ambient depth without heavy GPU blur */}
+          {/* Soft mint ambient glow */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_15%_12%,rgba(255,255,255,0.09),transparent_42%),radial-gradient(circle_at_88%_88%,rgba(94,234,212,0.12),transparent_45%)]"
+            className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_15%_12%,rgba(167,243,208,0.22),transparent_44%),radial-gradient(circle_at_88%_88%,rgba(110,231,183,0.24),transparent_48%)]"
           />
 
-          {/* Showcase Inner Content — even 16px mobile padding, balanced vertical rhythm */}
+          {/* Showcase Inner Content — 16px mobile padding, crisp vertical rhythm */}
           <div
-            className={`relative z-10 w-full flex flex-col items-center justify-center px-4 pt-16 pb-8 sm:px-6 sm:pt-18 sm:pb-10 lg:px-10 lg:py-10 gap-5 lg:gap-6 transition-[opacity,transform] duration-500 ease-out motion-reduce:transition-none ${
+            className={`relative z-10 w-full flex flex-col items-center justify-center px-4 pt-20 pb-8 sm:px-6 sm:pt-20 sm:pb-10 lg:px-10 lg:py-10 gap-[14px] sm:gap-5 transition-[opacity,transform] duration-500 ease-out motion-reduce:transition-none ${
               hasEntered ? 'opacity-100' : 'opacity-0 translate-y-2.5'
             }`}
           >
-            {/* Logo + Name + Tagline */}
+            {/* Single Brand Logo + Wordmark + Tagline */}
             <div className="flex flex-col items-center text-center w-full max-w-sm px-1">
               <div className="flex items-center gap-2.5 mb-2">
-                <span className="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-white/95 p-0.5 shadow-sm ring-2 ring-white/25 flex items-center justify-center shrink-0 overflow-hidden">
+                <span className="w-11 h-11 rounded-full bg-white/95 p-0.5 shadow-sm ring-2 ring-emerald-200/40 flex items-center justify-center shrink-0 overflow-hidden">
                   <img
                     src="/logo-128.png"
-                    alt="শ্রমিক সাথী লোগো"
+                    alt={lang === 'bn' ? 'শ্রমিক সাথী লোগো' : 'Shromik Sathi logo'}
                     data-testid="auth-header-logo"
-                    width={40}
-                    height={40}
+                    width={42}
+                    height={42}
                     decoding="async"
                     className="w-full h-full object-cover scale-105 rounded-full"
                   />
@@ -430,29 +458,113 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
               </div>
               <p
                 data-testid="auth-showcase-tagline"
-                className="text-[13px] sm:text-sm font-medium text-emerald-50/90 leading-relaxed max-w-[320px] sm:max-w-sm text-balance"
+                className="text-[13px] sm:text-sm font-medium text-emerald-50/95 leading-relaxed max-w-[328px] sm:max-w-sm text-balance"
               >
                 {lang === 'bn'
-                  ? 'গার্মেন্টস শ্রমিকদের বেতন, ওভারটাইম ও হাজিরার নির্ভরযোগ্য হিসাব'
+                  ? 'গার্মেন্টস কর্মীদের বেতন, ওভারটাইম ও হাজিরার নির্ভরযোগ্য হিসাব'
                   : 'Reliable salary, overtime & attendance tracker for garment workers'}
               </p>
+            </div>
+
+            {/* First-Viewport 3-Second Answer Card ("এই মাসে আমার অবস্থা কী?") — Big number first, details collapsible */}
+            <div
+              data-testid="hero-3sec-summary"
+              className="wow-fade-rise w-full sm:max-w-[368px] rounded-[24px] p-[18px] bg-white/12 border border-emerald-200/30 backdrop-blur-xs shadow-[0_14px_32px_-16px_rgba(2,28,22,0.55)]"
+            >
+              <div className="flex items-center justify-between gap-2 text-xs font-semibold text-emerald-100/95">
+                <span>
+                  {lang === 'bn' ? 'এই মাসে আমার অবস্থা কী?' : 'How is my month looking?'}
+                </span>
+                <span className="tabular-nums text-emerald-50 font-bold">
+                  {lang === 'bn' ? demoDates.monthYearBn : demoDates.monthYearEn}
+                </span>
+              </div>
+
+              <div className="mt-2 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div
+                    data-testid="hero-3sec-amount"
+                    className="text-[28px] sm:text-[30px] font-extrabold tracking-tight text-white tabular-nums leading-none"
+                  >
+                    {lang === 'bn' ? '৳ ১৬,৪৫০' : '৳ 16,450'}
+                  </div>
+                  <p className="mt-1 text-xs font-medium text-emerald-100/90">
+                    {lang === 'bn'
+                      ? 'উদাহরণ হিসাব · বোনাস বহাল'
+                      : 'Sample view · Bonus intact'}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="hero-3sec-toggle-btn"
+                  aria-expanded={showMonthDetails}
+                  onClick={() => setShowMonthDetails((v) => !v)}
+                  className="min-h-[48px] px-3.5 py-2 rounded-2xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 active:scale-[0.98] transition-all cursor-pointer"
+                >
+                  <span>{lang === 'bn' ? 'বিস্তারিত' : 'Details'}</span>
+                  <ChevronDown
+                    className={`w-4 h-4 transition-transform duration-200 ${
+                      showMonthDetails ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {showMonthDetails && (
+                <div
+                  data-testid="hero-3sec-details"
+                  className="mt-3 pt-3 border-t border-white/20 space-y-1.5 text-xs text-emerald-50/95 demo-pop-in"
+                >
+                  <div className="flex items-center justify-between tabular-nums">
+                    <span>{lang === 'bn' ? 'মূল ও ভাতা' : 'Basic & Allowances'}</span>
+                    <span className="font-bold">{lang === 'bn' ? '৳ ১২,৫০০' : '৳ 12,500'}</span>
+                  </div>
+                  <div className="flex items-center justify-between tabular-nums">
+                    <span>{lang === 'bn' ? 'ওভারটাইম (৩২ ঘণ্টা)' : 'Overtime (32 hrs)'}</span>
+                    <span className="font-bold">{lang === 'bn' ? '+ ৳ ৩,২৫০' : '+ ৳ 3,250'}</span>
+                  </div>
+                  <div className="flex items-center justify-between tabular-nums">
+                    <span>{lang === 'bn' ? 'হাজিরা বোনাস (২২ দিন)' : 'Attendance Bonus (22d)'}</span>
+                    <span className="font-bold">{lang === 'bn' ? '+ ৳ ৭০০' : '+ ৳ 700'}</span>
+                  </div>
+                  <div className="pt-1.5 border-t border-white/15 text-[11.5px] font-medium text-emerald-100/90 tabular-nums">
+                    {lang === 'bn'
+                      ? `আজ: ${demoDates.todayWithWeekdayBn} · শুক্রবার সাপ্তাহিক ছুটি (ডিউটি হলে ২× ওটি)`
+                      : `Today: ${demoDates.todayWithWeekdayEn} · Friday holiday (2× OT if worked)`}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Stacked Top Action Buttons: Primary Login directly above Secondary Install */}
             <div
               data-testid="hero-top-actions"
-              className="w-full sm:max-w-[320px] flex flex-col gap-2.5"
+              className="w-full sm:max-w-[368px] flex flex-col gap-2.5"
             >
               <button
                 type="button"
                 data-testid="hero-login-jump-btn"
                 onClick={handleJumpToLogin}
-                className="w-full min-h-[46px] px-5 py-2.5 rounded-2xl bg-[#047857] hover:bg-[#058a65] active:scale-[0.99] text-white border border-emerald-300/50 shadow-[0_10px_24px_-8px_rgba(2,28,22,0.58),inset_0_1px_0_rgba(255,255,255,0.2)] text-sm font-bold inline-flex items-center justify-center gap-2 transition-all whitespace-nowrap cursor-pointer"
+                className="w-full min-h-[52px] px-5 py-3 rounded-2xl bg-[#059669] hover:bg-[#047857] active:scale-[0.98] text-white border border-emerald-200/55 shadow-[0_12px_26px_-10px_rgba(2,28,22,0.58),inset_0_1px_0_rgba(255,255,255,0.22)] text-sm font-bold inline-flex items-center justify-center gap-2 transition-all whitespace-nowrap cursor-pointer"
               >
                 <LogIn className="w-4 h-4 shrink-0" />
                 <span>{lang === 'bn' ? 'লগইন' : 'Login'}</span>
               </button>
               <PWAInstallButton lang={lang} variant="hero-secondary" />
+            </div>
+
+            {/* Clean Unboxed Trust Marker */}
+            <div
+              data-testid="auth-trust-badge"
+              className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs font-semibold text-emerald-50/95 text-center px-2"
+            >
+              <ShieldCheck className="w-4 h-4 text-emerald-200 shrink-0" />
+              <span>
+                {lang === 'bn'
+                  ? '১০০% ফ্রি · অফলাইনেও কাজ করে · আপনার ডেটা সুরক্ষিত'
+                  : '100% Free · Works Offline · Private & Encrypted'}
+              </span>
             </div>
 
             {/* Medium Real-Phone 3-Slide Crossfade Showcase */}
@@ -481,30 +593,19 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
           </div>
         </aside>
 
-        {/* RIGHT (Desktop) / BOTTOM (Mobile & Tablet): Clean Login Workspace */}
-        <div className="lg:col-span-6 flex-1 flex flex-col justify-center bg-[#f8fafc] dark:bg-slate-950">
+        {/* RIGHT (Desktop) / BOTTOM (Mobile & Tablet): Warm Ivory Login Workspace */}
+        <div className="lg:col-span-6 flex-1 flex flex-col justify-center bg-[#FFFBF2] dark:bg-slate-950">
           {/* Centered Login Card */}
           <main className="flex-1 flex items-center justify-center px-4 py-8 sm:px-6 sm:py-10 lg:pt-20 lg:pb-10 lg:px-10">
             <div
               ref={authCardRef}
               data-testid="auth-card"
-              className={`w-full max-w-[452px] bg-white dark:bg-slate-900 border border-slate-200/85 dark:border-slate-800/90 rounded-3xl p-7 sm:p-9 shadow-[0_24px_60px_-24px_rgba(15,23,42,0.16),0_6px_20px_-8px_rgba(4,120,87,0.09)] dark:shadow-[0_24px_60px_-20px_rgba(0,0,0,0.65)] space-y-5 transition-[opacity,transform] duration-500 ease-out motion-reduce:transition-none ${
+              className={`wow-fade-rise w-full max-w-[452px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-emerald-900/50 rounded-[24px] p-[18px] sm:p-7 shadow-[0_18px_48px_-20px_rgba(6,78,59,0.16),0_6px_18px_-8px_rgba(5,150,105,0.08)] dark:shadow-[0_24px_60px_-20px_rgba(0,0,0,0.65)] space-y-4 transition-[opacity,transform] duration-500 ease-out motion-reduce:transition-none ${
                 hasEntered ? 'opacity-100' : 'opacity-0 translate-y-3'
               }`}
             >
-              {/* Card Header: Small Logo + Welcome Back Heading */}
-              <div className="flex flex-col items-center text-center">
-                <div className="w-12 h-12 rounded-full bg-emerald-50 dark:bg-emerald-950/80 p-0.5 border border-emerald-200/80 dark:border-emerald-800/80 shadow-xs flex items-center justify-center mb-3 overflow-hidden">
-                  <img
-                    src="/logo-128.png"
-                    alt="শ্রমিক সাথী লোগো"
-                    data-testid="auth-card-logo"
-                    width={46}
-                    height={46}
-                    decoding="async"
-                    className="w-full h-full object-cover scale-105 rounded-full"
-                  />
-                </div>
+              {/* Card Header — clean text only, no redundant logo repeat */}
+              <div className="flex flex-col items-center text-center pt-1">
                 <span className="sr-only">
                   <BrandWordmark size="lg" dataTestId="auth-card-wordmark" />
                 </span>
@@ -520,7 +621,7 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
                     ? 'নতুন অ্যাকাউন্ট তৈরি করুন'
                     : 'Create your account'}
                 </h1>
-                <p className="mt-1.5 text-xs sm:text-[13px] text-slate-500 dark:text-slate-400">
+                <p className="mt-1.5 text-xs sm:text-[13px] text-slate-600 dark:text-slate-400">
                   {authMode === 'signin'
                     ? lang === 'bn'
                       ? 'আপনার শ্রমিক সাথী অ্যাকাউন্টে লগইন করুন'
@@ -558,7 +659,7 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
                   data-testid="google-signin-btn"
                   onClick={handleGoogleSignIn}
                   disabled={isSubmitting}
-                  className="w-full min-h-[50px] px-4 py-2.5 rounded-2xl bg-white hover:bg-slate-50/90 dark:bg-slate-800/90 dark:hover:bg-slate-800 border border-slate-200/90 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 text-slate-800 dark:text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2.5 shadow-[0_2px_10px_-3px_rgba(15,23,42,0.07)] active:scale-[0.99] transition-all cursor-pointer disabled:opacity-60"
+                  className="w-full min-h-[52px] px-4 py-2.5 rounded-2xl bg-white hover:bg-emerald-50/50 dark:bg-slate-800/90 dark:hover:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 hover:border-[#059669]/50 dark:hover:border-slate-600 text-slate-800 dark:text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2.5 shadow-[0_2px_10px_-3px_rgba(6,78,59,0.08)] active:scale-[0.98] transition-all cursor-pointer disabled:opacity-60"
                 >
                   <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                     <path
@@ -690,25 +791,25 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
                       aria-invalid={Boolean(fieldErrors.identifier)}
                       placeholder={
                         lang === 'bn'
-                          ? 'যেমন: rahim01, ইমেইল বা 017XXXXXXXX'
-                          : 'e.g., worker01, email, or 017XXXXXXXX'
+                          ? 'আপনার ইমেইল বা ০১৭XXXXXXXX দিন'
+                          : 'e.g., email, phone, or username'
                       }
-                      className={`w-full min-h-[48px] pl-11 pr-4 py-2.5 rounded-2xl border bg-[#f7f8f6] dark:bg-slate-800/75 text-xs sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 transition-all focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:ring-4 ${
+                      className={`w-full min-h-[48px] pl-11 pr-4 py-2.5 rounded-2xl border bg-[#FFFBF2]/70 dark:bg-slate-800/75 text-xs sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 transition-all focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:ring-4 ${
                         fieldErrors.identifier
                           ? 'border-rose-500 focus:ring-rose-500/15'
-                          : 'border-slate-200/90 dark:border-slate-700 focus:border-[#047857] focus:ring-[#047857]/15 dark:focus:ring-emerald-500/20'
+                          : 'border-[#D1FAE5] dark:border-slate-700 focus:border-[#059669] focus:ring-[#059669]/15 dark:focus:ring-emerald-500/20'
                       }`}
                     />
                   </div>
                   {fieldErrors.identifier && (
-                    <p className="mt-1.5 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                    <p className="mt-1.5 text-xs font-semibold text-rose-600 dark:text-rose-400">
                       {fieldErrors.identifier}
                     </p>
                   )}
                 </div>
 
                 <div>
-                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <div className="flex items-center justify-between gap-2 mb-1">
                     <label
                       htmlFor="auth-password"
                       className="block text-[13px] font-bold text-slate-800 dark:text-slate-200"
@@ -726,14 +827,14 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
                           setResetSuccess('');
                           setShowResetModal(true);
                         }}
-                        className="text-xs font-bold text-[#047857] dark:text-emerald-400 hover:text-[#065f46] dark:hover:text-emerald-300 hover:underline underline-offset-4 transition-colors cursor-pointer"
+                        className="min-h-[44px] inline-flex items-center text-xs font-bold text-[#047857] dark:text-emerald-400 hover:text-[#065f46] dark:hover:text-emerald-300 hover:underline underline-offset-4 transition-colors cursor-pointer"
                       >
                         {lang === 'bn' ? 'পাসওয়ার্ড ভুলে গেছেন?' : 'Forgot Password?'}
                       </button>
                     )}
                   </div>
                   <div className="relative group">
-                    <Lock className="w-4 h-4 text-slate-400 group-focus-within:text-[#047857] dark:group-focus-within:text-emerald-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none transition-colors" />
+                    <Lock className="w-4 h-4 text-slate-400 group-focus-within:text-[#059669] dark:group-focus-within:text-emerald-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none transition-colors" />
                     <input
                       id="auth-password"
                       data-testid="auth-password-input"
@@ -753,10 +854,10 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
                           ? 'পাসওয়ার্ড লিখুন'
                           : 'Enter password'
                       }
-                      className={`w-full min-h-[48px] pl-11 pr-11 py-2.5 rounded-2xl border bg-[#f7f8f6] dark:bg-slate-800/75 text-xs sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 transition-all focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:ring-4 ${
+                      className={`w-full min-h-[48px] pl-11 pr-12 py-2.5 rounded-2xl border bg-[#FFFBF2]/70 dark:bg-slate-800/75 text-xs sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 transition-all focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:ring-4 ${
                         fieldErrors.password
                           ? 'border-rose-500 focus:ring-rose-500/15'
-                          : 'border-slate-200/90 dark:border-slate-700 focus:border-[#047857] focus:ring-[#047857]/15 dark:focus:ring-emerald-500/20'
+                          : 'border-[#D1FAE5] dark:border-slate-700 focus:border-[#059669] focus:ring-[#059669]/15 dark:focus:ring-emerald-500/20'
                       }`}
                     />
                     <button
@@ -764,7 +865,7 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
                       data-testid="auth-toggle-password-btn"
                       onClick={() => setShowPassword((v) => !v)}
                       aria-label={showPassword ? 'Hide password' : 'Show password'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-emerald-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                     >
                       {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
@@ -855,7 +956,7 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
                   type="submit"
                   data-testid="auth-submit-btn"
                   disabled={isSubmitting}
-                  className="w-full min-h-[52px] px-5 py-3 rounded-2xl bg-[#047857] hover:bg-[#065f46] active:scale-[0.99] disabled:opacity-60 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-[0_12px_26px_-10px_rgba(4,120,87,0.55)] hover:shadow-[0_16px_30px_-10px_rgba(4,120,87,0.65)] transition-all cursor-pointer"
+                  className="w-full min-h-[52px] px-5 py-3 rounded-2xl bg-[#059669] hover:bg-[#047857] active:scale-[0.98] disabled:opacity-60 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-[0_12px_26px_-10px_rgba(5,150,105,0.5)] hover:shadow-[0_16px_30px_-10px_rgba(4,120,87,0.6)] transition-all cursor-pointer"
                 >
                   {authMode === 'signin' ? (
                     <>
@@ -888,7 +989,7 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
               </form>
 
               {/* Bottom Mode Switcher */}
-              <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800 text-center">
+              <div className="pt-3.5 border-t border-[#D1FAE5]/70 dark:border-slate-800 text-center">
                 <p className="text-xs sm:text-[13px] text-slate-600 dark:text-slate-400">
                   {authMode === 'signin' ? (
                     <>
@@ -902,7 +1003,7 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
                           setFieldErrors({});
                           setAcceptedTerms(false);
                         }}
-                        className="font-extrabold text-[#047857] dark:text-emerald-400 hover:text-[#065f46] dark:hover:text-emerald-300 hover:underline underline-offset-4 ml-1 transition-colors cursor-pointer"
+                        className="min-h-[48px] inline-flex items-center font-extrabold text-[#047857] dark:text-emerald-400 hover:text-[#065f46] dark:hover:text-emerald-300 hover:underline underline-offset-4 ml-1 transition-colors cursor-pointer"
                       >
                         {lang === 'bn' ? 'সাইন আপ করুন' : 'Sign Up'}
                       </button>
@@ -918,7 +1019,7 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
                           setAuthError('');
                           setFieldErrors({});
                         }}
-                        className="font-extrabold text-[#047857] dark:text-emerald-400 hover:text-[#065f46] dark:hover:text-emerald-300 hover:underline underline-offset-4 ml-1 transition-colors cursor-pointer"
+                        className="min-h-[48px] inline-flex items-center font-extrabold text-[#047857] dark:text-emerald-400 hover:text-[#065f46] dark:hover:text-emerald-300 hover:underline underline-offset-4 ml-1 transition-colors cursor-pointer"
                       >
                         {lang === 'bn' ? 'লগইন করুন' : 'Login'}
                       </button>
@@ -933,6 +1034,9 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
 
       {/* Full-Width Features Showcase Section (Below Login Hero) */}
       <LoginFeaturesSection lang={lang} />
+
+      {/* Attributable Worker Testimonial Strip */}
+      <LoginTestimonialsSection lang={lang} />
 
       {/* Login-Page-Only Solid Deep Emerald Footer */}
       <LoginFooter lang={lang} onOpenTerms={() => setShowTermsModal(true)} />

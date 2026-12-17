@@ -2,14 +2,17 @@ import React, { lazy, Suspense, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Banknote,
+  Bell,
   Calendar,
+  CalendarCheck2,
   CheckCircle2,
   Clock,
-  Globe,
   Home,
   Megaphone,
   Menu,
+  Mic,
   Moon,
+  Plus,
   RefreshCw,
   ShieldCheck,
   Sun,
@@ -27,9 +30,6 @@ import { DashboardView } from './components/DashboardView';
 import { AlarmRingingOverlay, loadSavedAlarms } from './components/AlarmView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 
-const OvertimeView = lazy(() =>
-  import('./components/OvertimeView').then((m) => ({ default: m.OvertimeView }))
-);
 const SalaryView = lazy(() =>
   import('./components/SalaryView').then((m) => ({ default: m.SalaryView }))
 );
@@ -76,6 +76,8 @@ import { buildUniqueSortedMonthOptions, formatDateReadable, formatMonthLabel, T 
 import { parseCalendarReminderMeta } from './utils/calendarReminders';
 import { toBengaliDigits } from './utils/subscriptionLogic';
 import { resolveHeaderSyncStatus } from './utils/syncStatusDisplay';
+import { getTimeOfDayGreeting, resolveWorkerDisplayName } from './utils/homeAnalytics';
+import { filterVisibleUserAnnouncements } from './utils/homeDashboardV2';
 import type { PlatformAnnouncement } from './utils/adminLogic';
 
 const VALID_NAV_TABS: NavTab[] = [
@@ -140,6 +142,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     toggleDarkMode,
     lang,
     setLang,
+    profile,
     overtime,
     attendance,
     salaryRecords,
@@ -192,14 +195,68 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       expenses,
     ]
   );
+  const [attendanceSubTab, setAttendanceSubTab] = useState<'attendance' | 'overtime'>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const urlTab = params.get('tab') || params.get('view');
+      const urlSub = params.get('sub');
+      if (urlTab === 'overtime' || (urlTab === 'attendance' && urlSub === 'overtime')) {
+        return 'overtime';
+      }
+      const storedTab = localStorage.getItem('shromik_sathi_active_tab');
+      if (storedTab === 'overtime') {
+        return 'overtime';
+      }
+    }
+    return 'attendance';
+  });
+  const [expensesSubTab, setExpensesSubTab] = useState<'expenses' | 'loans'>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const urlTab = params.get('tab') || params.get('view');
+      const urlSub = params.get('sub');
+      if (
+        urlTab === 'loans' ||
+        urlSub === 'personal_loans' ||
+        (urlTab === 'expenses' && urlSub === 'loans')
+      ) {
+        return 'loans';
+      }
+      const storedSub = localStorage.getItem('shromik_sathi_expenses_subtab');
+      const storedTab = localStorage.getItem('shromik_sathi_active_tab');
+      const storedMoreSub = localStorage.getItem('shromik_sathi_more_subview');
+      if (
+        storedTab === 'loans' ||
+        (storedTab === 'expenses' && storedSub === 'loans') ||
+        (storedTab === 'more' && storedMoreSub === 'personal_loans')
+      ) {
+        return 'loans';
+      }
+    }
+    return 'expenses';
+  });
   const [activeTab, setActiveTab] = useState<NavTab>(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       const urlTab = params.get('tab') || params.get('view');
+      const urlSub = params.get('sub');
+      if (urlTab === 'overtime') {
+        return 'attendance';
+      }
+      if (urlTab === 'loans' || urlSub === 'personal_loans') {
+        return 'expenses';
+      }
       if (urlTab && VALID_NAV_TABS.includes(urlTab as NavTab)) {
         return urlTab as NavTab;
       }
       const storedTab = localStorage.getItem('shromik_sathi_active_tab');
+      const storedMoreSub = localStorage.getItem('shromik_sathi_more_subview');
+      if (storedTab === 'overtime') {
+        return 'attendance';
+      }
+      if (storedTab === 'loans' || (storedTab === 'more' && storedMoreSub === 'personal_loans')) {
+        return 'expenses';
+      }
       if (storedTab && VALID_NAV_TABS.includes(storedTab as NavTab)) {
         return storedTab as NavTab;
       }
@@ -224,19 +281,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [renewalModalTrigger, setRenewalModalTrigger] = useState(0);
   const [attendanceFocusDate, setAttendanceFocusDate] = useState<string | undefined>(undefined);
   const [voiceModalOpen, setVoiceModalOpen] = useState(false);
-  // Permanently ignored announcement popups (still remain saved in Admin Notices)
-  const [permDismissedAnnouncementIds, setPermDismissedAnnouncementIds] = useState<string[]>(() => {
-    if (typeof window === 'undefined') return [];
-    try {
-      const raw = localStorage.getItem('shromik_sathi_perm_dismissed_announcements_v1');
-      const parsed = raw ? JSON.parse(raw) : [];
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
-  });
-  // Dismissed for current visit only (reappears next time user reopens the app)
-  const [sessionDismissedAnnouncementIds, setSessionDismissedAnnouncementIds] = useState<string[]>([]);
+  const [isNoticePopoverOpen, setIsNoticePopoverOpen] = useState(false);
+  const [isQuickEntrySheetOpen, setIsQuickEntrySheetOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState('');
   const toastTimerRef = React.useRef<number | null>(null);
   const [ringingAlarm, setRingingAlarm] = useState<AlarmItem | null>(null);
@@ -246,53 +292,32 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   remindersRef.current = reminders;
   syncedAlarmsRef.current = syncedAlarms;
 
-  const activePopupAnnouncement = React.useMemo<PlatformAnnouncement | null>(() => {
-    if (!isOnline || publishedAnnouncements.length === 0) return null;
-    return (
-      publishedAnnouncements.find(
-        (ann) =>
-          !permDismissedAnnouncementIds.includes(ann.id) &&
-          !sessionDismissedAnnouncementIds.includes(ann.id)
-      ) || null
-    );
-  }, [
-    isOnline,
-    publishedAnnouncements,
-    permDismissedAnnouncementIds,
-    sessionDismissedAnnouncementIds,
-  ]);
+  const visibleAnnouncements = React.useMemo<PlatformAnnouncement[]>(
+    () => filterVisibleUserAnnouncements(publishedAnnouncements, isAdminUser),
+    [publishedAnnouncements, isAdminUser]
+  );
 
-  const handleSessionDismissAnnouncement = (id: string) => {
-    setSessionDismissedAnnouncementIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
-  };
+  const pendingRemindersCount = React.useMemo(
+    () => reminders.filter((r) => !r.isCompleted).length,
+    [reminders]
+  );
 
-  const handlePermanentDismissAnnouncement = (id: string) => {
-    setPermDismissedAnnouncementIds((prev) => {
-      const next = prev.includes(id) ? prev : [...prev, id];
-      try {
-        localStorage.setItem(
-          'shromik_sathi_perm_dismissed_announcements_v1',
-          JSON.stringify(next)
-        );
-      } catch {
-        // ignore storage errors
-      }
-      return next;
-    });
-    setSessionDismissedAnnouncementIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
-  };
+  const unreadNoticesCount = visibleAnnouncements.length + pendingRemindersCount;
 
 
   // Persist current tab and sub-view so reloading (online or offline) stays on the exact same page
   useEffect(() => {
     if (typeof window === 'undefined') return;
     try {
-      localStorage.setItem('shromik_sathi_active_tab', activeTab);
+      const persistedTab =
+        activeTab === 'attendance' && attendanceSubTab === 'overtime' ? 'overtime' : activeTab;
+      localStorage.setItem('shromik_sathi_active_tab', persistedTab);
+      localStorage.setItem('shromik_sathi_expenses_subtab', expensesSubTab);
       localStorage.setItem('shromik_sathi_more_subview', moreSubView);
     } catch {
       // ignore storage errors
     }
-  }, [activeTab, moreSubView]);
+  }, [activeTab, attendanceSubTab, expensesSubTab, moreSubView]);
 
   // Keep Service Worker and Background Alarm Guard synchronized with active alarms
   useEffect(() => {
@@ -399,7 +424,6 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     let cancelled = false;
     const warmChunks = () => {
       if (cancelled) return;
-      void import('./components/OvertimeView');
       void import('./components/AttendanceView');
       void import('./components/MoreHubView');
     };
@@ -528,8 +552,18 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   };
 
   const dict = T[lang];
+  const bstHour = Number(getAccurateBstNow().hh);
+  const timeGreeting = getTimeOfDayGreeting(Number.isFinite(bstHour) ? bstHour : 9, lang);
+  const workerDisplayName = resolveWorkerDisplayName({
+    profileFullName: profile.fullName,
+    authDisplayName: user?.displayName,
+    email: user?.email,
+    lang,
+  });
 
   const handleNavigate = (tab: NavTab, sub?: MoreSubView, targetDateISO?: string) => {
+    setIsNoticePopoverOpen(false);
+    setIsQuickEntrySheetOpen(false);
     if (targetDateISO && /^\d{4}-\d{2}-\d{2}$/.test(targetDateISO)) {
       const targetM = targetDateISO.slice(0, 7);
       if (targetM !== selectedMonth) {
@@ -539,21 +573,47 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     }
     if (sub === 'admin_panel' && isAdminUser) {
       setActiveTab('admin');
-      if (typeof window !== 'undefined' && window.scrollY > 0) {
+      if (typeof window !== 'undefined') {
         window.scrollTo(0, 0);
       }
       return;
     }
-    setActiveTab(tab);
+    if (sub === 'personal_loans' || sub === 'finance') {
+      setActiveTab('expenses');
+      setExpensesSubTab(sub === 'personal_loans' ? 'loans' : 'expenses');
+      if (typeof window !== 'undefined') {
+        window.scrollTo(0, 0);
+      }
+      return;
+    }
+    if (tab === 'overtime') {
+      setActiveTab('attendance');
+      setAttendanceSubTab('overtime');
+    } else if (tab === 'attendance') {
+      setActiveTab('attendance');
+      setAttendanceSubTab('attendance');
+    } else if (tab === 'expenses') {
+      setActiveTab('expenses');
+      setExpensesSubTab('expenses');
+    } else {
+      setActiveTab(tab);
+    }
     if (sub) {
       setMoreSubView(sub);
     } else if (tab === 'more') {
       setMoreMenuTrigger((prev) => prev + 1);
     }
-    if (typeof window !== 'undefined' && window.scrollY > 0) {
+    if (typeof window !== 'undefined') {
       window.scrollTo(0, 0);
     }
   };
+
+  // Guarantee scroll always resets to top when switching tabs or More sub-views
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      window.scrollTo(0, 0);
+    }
+  }, [activeTab, moreSubView, attendanceSubTab, expensesSubTab]);
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -599,30 +659,31 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     return <OnboardingView />;
   }
 
-  const navItems: Array<{ id: NavTab; label: string; icon: React.ReactNode }> = [
-    { id: 'dashboard', label: dict.navDashboard, icon: <Home className="w-5 h-5" /> },
-    { id: 'overtime', label: dict.navOvertime, icon: <Clock className="w-5 h-5" /> },
-    { id: 'salary', label: dict.navSalary, icon: <Banknote className="w-5 h-5" /> },
-    { id: 'attendance', label: dict.navAttendance, icon: <Calendar className="w-5 h-5" /> },
-    { id: 'expenses', label: dict.navExpenses, icon: <Wallet className="w-5 h-5" /> },
-    { id: 'more', label: dict.navMore, icon: <Menu className="w-5 h-5" /> },
+  const desktopNavItems: Array<{ id: NavTab; label: string; icon: React.ReactNode }> = [
+    { id: 'dashboard', label: lang === 'bn' ? 'হোম' : 'Home', icon: <Home className="w-4 h-4 shrink-0" /> },
+    { id: 'attendance', label: lang === 'bn' ? 'হাজিরা' : 'Attendance', icon: <CalendarCheck2 className="w-4 h-4 shrink-0" /> },
+    { id: 'salary', label: lang === 'bn' ? 'বেতন' : 'Salary', icon: <Banknote className="w-4 h-4 shrink-0" /> },
+    { id: 'expenses', label: lang === 'bn' ? 'হিসাব' : 'Accounts', icon: <Wallet className="w-4 h-4 shrink-0" /> },
+    { id: 'overtime', label: lang === 'bn' ? 'ওভারটাইম' : 'Overtime', icon: <Clock className="w-4 h-4 shrink-0" /> },
+    { id: 'more', label: lang === 'bn' ? 'আরও' : 'More', icon: <Menu className="w-4 h-4 shrink-0" /> },
     ...(isAdminUser
       ? [
           {
             id: 'admin' as NavTab,
             label: lang === 'bn' ? 'অ্যাডমিন প্যানেল' : 'Admin Panel',
-            icon: <ShieldCheck className="w-5 h-5" />,
+            icon: <ShieldCheck className="w-4 h-4 shrink-0" />,
           },
         ]
       : []),
   ];
 
-  // Strictly 4-tab mobile bottom navigation for garment workers
+  // Strictly 5 mobile bottom navigation destinations: হোম, হাজিরা, বেতন, হিসাব, আরও
   const mobileNavItems: Array<{ id: NavTab; label: string; icon: React.ReactNode }> = [
-    { id: 'dashboard', label: dict.navDashboard, icon: <Home className="w-5 h-5" /> },
-    { id: 'overtime', label: dict.navOvertime, icon: <Clock className="w-5 h-5" /> },
-    { id: 'attendance', label: dict.navAttendance, icon: <Calendar className="w-5 h-5" /> },
-    { id: 'more', label: dict.navMore, icon: <Menu className="w-5 h-5" /> },
+    { id: 'dashboard', label: lang === 'bn' ? 'হোম' : 'Home', icon: <Home className="w-5 h-5" /> },
+    { id: 'attendance', label: lang === 'bn' ? 'হাজিরা' : 'Attend', icon: <CalendarCheck2 className="w-5 h-5" /> },
+    { id: 'salary', label: lang === 'bn' ? 'বেতন' : 'Salary', icon: <Banknote className="w-5 h-5" /> },
+    { id: 'expenses', label: lang === 'bn' ? 'হিসাব' : 'Accounts', icon: <Wallet className="w-5 h-5" /> },
+    { id: 'more', label: lang === 'bn' ? 'আরও' : 'More', icon: <Menu className="w-5 h-5" /> },
   ];
   const isAdminModeActive =
     isAdminUser &&
@@ -662,39 +723,51 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col pb-20 md:pb-8">
-      {/* Top Navigation Bar: Logo + App Title + Sync/Offline Status on Left, Desktop Nav in Center, Month + Lang Icon + Theme Icon on Right */}
+    <div className="min-h-screen bg-[#FFFBF2] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col pb-40 md:pb-10">
+      {/* Top App Bar (56px): Avatar + Greeting, Current-Month Pill, Bell Notices, Dark/Language Toggles */}
       <header
         className={`sticky ${
           isTestEnvironment ? 'top-8' : 'top-0'
-        } z-30 h-14 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 no-print`}
+        } z-30 h-14 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-[#D1FAE5] dark:border-slate-800 no-print`}
       >
-        <div className="max-w-7xl mx-auto h-full px-2.5 sm:px-6 lg:px-8 flex items-center justify-between gap-1.5 sm:gap-4 lg:gap-6">
-          {/* Zone 1: Brand Emblem + Wordmark + Offline Status Badge / Sync Status Icon */}
-          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink-0">
-            <a
-              href="#dashboard"
-              data-testid="header-brand-link"
-              aria-label={dict.appTitle}
-              onClick={(e) => {
-                e.preventDefault();
-                handleNavigate('dashboard');
-              }}
-              className="inline-flex items-center gap-1 sm:gap-2 text-base sm:text-lg font-bold text-slate-900 dark:text-white whitespace-nowrap shrink-0"
+        <div className="max-w-[1120px] mx-auto h-full px-3 sm:px-6 flex items-center justify-between gap-1.5 sm:gap-2">
+          {/* Left: Avatar + Greeting + Subtle Sync Indicator */}
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+            <button
+              type="button"
+              data-testid="header-avatar-greeting-btn"
+              onClick={() => handleNavigate('more', 'profile')}
+              className="flex items-center gap-2 min-w-0 text-left rounded-2xl py-1 pr-1 hover:bg-[#D1FAE5]/35 dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
             >
-              <span className="w-7 h-7 min-[410px]:w-8 min-[410px]:h-8 sm:w-9 sm:h-9 rounded-full bg-emerald-50 dark:bg-emerald-950/80 p-0.5 border border-emerald-200/80 dark:border-emerald-800/80 shadow-2xs flex items-center justify-center shrink-0 overflow-hidden">
-                <img
-                  src="/logo-128.png"
-                  alt="শ্রমিক সাথী লোগো"
-                  data-testid="header-brand-logo"
-                  width={32}
-                  height={32}
-                  decoding="async"
-                  className="w-full h-full object-contain rounded-full"
-                />
+              <span className="w-9 h-9 rounded-full bg-[#D1FAE5] dark:bg-emerald-950/80 border border-emerald-300/70 dark:border-emerald-800 flex items-center justify-center overflow-hidden shrink-0">
+                {profile.photoUrl || user?.photoURL ? (
+                  <img
+                    src={profile.photoUrl || user?.photoURL || ''}
+                    alt={workerDisplayName}
+                    data-testid="header-user-avatar-img"
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <span
+                    data-testid="header-user-avatar-fallback"
+                    className="text-sm font-extrabold text-[#064E3B] dark:text-emerald-200"
+                  >
+                    {(workerDisplayName || 'স').trim().charAt(0)}
+                  </span>
+                )}
               </span>
-              <BrandWordmark size="header" dataTestId="header-brand-wordmark" />
-            </a>
+              <span className="min-w-0 flex flex-col leading-tight">
+                <span className="text-[11px] font-semibold text-[#059669] dark:text-emerald-400 truncate">
+                  <span className="sm:hidden">
+                    {timeGreeting.replace(/^আসসালামু আলাইকুম,\s*/, '')}
+                  </span>
+                  <span className="hidden sm:inline">{timeGreeting}</span>
+                </span>
+                <span className="text-sm font-extrabold text-slate-900 dark:text-white truncate max-w-[105px] sm:max-w-[200px]">
+                  {workerDisplayName}
+                </span>
+              </span>
+            </button>
 
             {syncStatusUI.isOffline ? (
               <span
@@ -702,12 +775,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 data-testid="header-offline-status-badge"
                 title={syncStatusUI.tooltip}
                 aria-label={syncStatusUI.accessibleLabel}
-                className="w-7 h-7 sm:w-8 sm:h-8 rounded-full border border-amber-300/80 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/75 inline-flex items-center justify-center shrink-0 select-none"
+                className="w-7 h-7 rounded-full border border-amber-300/80 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/75 inline-flex items-center justify-center shrink-0"
               >
-                <WifiOff
-                  className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-600 dark:text-amber-400 shrink-0"
-                  aria-hidden="true"
-                />
+                <WifiOff className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
               </span>
             ) : (
               <button
@@ -720,50 +790,28 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 }}
                 title={syncStatusUI.tooltip}
                 aria-label={syncStatusUI.accessibleLabel}
-                className="inline-flex items-center justify-center shrink-0 cursor-pointer p-1 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                className="hidden sm:inline-flex items-center justify-center w-7 h-7 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
               >
                 {syncState === 'syncing' ? (
                   <RefreshCw className="w-3.5 h-3.5 text-sky-500 animate-spin" aria-hidden="true" />
                 ) : (
-                  <CheckCircle2
-                    className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400"
-                    aria-hidden="true"
-                  />
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
                 )}
               </button>
             )}
           </div>
 
-          {/* Zone 2: Desktop single-line navigation links */}
-          <nav
-            aria-label="Primary Navigation"
-            className="hidden md:flex items-center md:gap-3.5 lg:gap-5 xl:gap-6 text-xs lg:text-sm font-medium text-slate-600 dark:text-slate-300 min-w-0"
-          >
-            {navItems.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                data-testid={`nav-${item.id}`}
-                onClick={() => handleNavigate(item.id)}
-                className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                  activeTab === item.id
-                    ? 'border-emerald-700 dark:border-emerald-400 text-emerald-800 dark:text-emerald-300 font-bold'
-                    : 'border-transparent hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </nav>
-
-          {/* Zone 3: Compact Month Badge (অক্টোবর) + Language Icon + Dark/Light Mode Icon */}
+          {/* Right: Month Pill, Bell, Admin (if admin), Language Toggle, Dark Toggle */}
           <div
             data-testid="header-quick-controls"
-            className="flex items-center gap-1 sm:gap-2 shrink-0"
+            className="flex items-center gap-1 sm:gap-1.5 shrink-0"
           >
-            {/* 1. Compact Month Selector (shows short month name e.g. অক্টোবর) */}
-            <div className="h-8 sm:h-9 px-1.5 sm:px-2.5 rounded-xl bg-emerald-50/90 dark:bg-emerald-950/60 border border-emerald-200/80 dark:border-emerald-800/80 inline-flex items-center gap-1 shrink-0">
-              <Calendar className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+            {/* Current-Month Pill */}
+            <div
+              data-testid="header-month-pill"
+              className="h-9 px-2 sm:px-3 rounded-full bg-[#FFFBF2] dark:bg-emerald-950/60 border border-[#D1FAE5] dark:border-emerald-800/80 inline-flex items-center gap-1 shrink-0"
+            >
+              <Calendar className="w-3.5 h-3.5 text-[#064E3B] dark:text-emerald-400 shrink-0" />
               <label htmlFor="global-month-select" className="sr-only">
                 {lang === 'bn' ? 'মাস নির্বাচন করুন' : 'Select Month'}
               </label>
@@ -772,7 +820,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 aria-label={lang === 'bn' ? 'মাস নির্বাচন করুন' : 'Select Month'}
                 value={selectedMonth}
                 onChange={(e) => setSelectedMonth(e.target.value)}
-                className="bg-transparent text-xs font-bold text-emerald-950 dark:text-emerald-200 focus:outline-none cursor-pointer pr-0.5"
+                className="bg-transparent text-xs font-bold text-[#064E3B] dark:text-emerald-200 focus:outline-none cursor-pointer pr-0.5 max-w-[96px] sm:max-w-none"
               >
                 {monthOptions.map((m) => (
                   <option
@@ -786,45 +834,150 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               </select>
             </div>
 
-            {/* Admin Quick-Toggle Button (Visible to Super Admin / Admin) */}
+            {/* Bell (Real Admin Notices & Reminders) */}
+            <div className="relative">
+              <button
+                type="button"
+                data-testid="header-bell-btn"
+                onClick={() => setIsNoticePopoverOpen((v) => !v)}
+                aria-expanded={isNoticePopoverOpen}
+                aria-label={lang === 'bn' ? 'নোটিশ ও রিমাইন্ডার' : 'Notices & Reminders'}
+                title={lang === 'bn' ? 'নোটিশ ও রিমাইন্ডার' : 'Notices & Reminders'}
+                className="relative w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-slate-100/90 hover:bg-[#D1FAE5]/60 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+              >
+                <Bell className="w-4 h-4 text-[#064E3B] dark:text-emerald-400" />
+                {unreadNoticesCount > 0 && (
+                  <span
+                    data-testid="header-bell-badge"
+                    className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#F59E0B] text-slate-950 text-[10px] font-extrabold leading-none flex items-center justify-center tabular-nums"
+                  >
+                    {lang === 'bn' ? toBengaliDigits(unreadNoticesCount) : unreadNoticesCount}
+                  </span>
+                )}
+              </button>
+
+              {isNoticePopoverOpen && (
+                <>
+                  <div
+                    onClick={() => setIsNoticePopoverOpen(false)}
+                    className="fixed inset-0 z-40"
+                    aria-hidden="true"
+                  />
+                  <div
+                    data-testid="header-notice-popover"
+                    role="dialog"
+                    aria-label={lang === 'bn' ? 'নোটিশ ও রিমাইন্ডার' : 'Notices & Reminders'}
+                    className={`fixed sm:absolute right-3 sm:right-0 ${
+                      isTestEnvironment ? 'top-[94px] sm:top-11' : 'top-[62px] sm:top-11'
+                    } w-[calc(100vw-24px)] sm:w-80 z-50 rounded-[24px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-700 shadow-xl p-4 space-y-3`}
+                  >
+                    <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+                      <h3 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                        <Megaphone className="w-4 h-4 text-[#059669]" />
+                        <span>{lang === 'bn' ? 'নোটিশ ও রিমাইন্ডার' : 'Notices & Reminders'}</span>
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => setIsNoticePopoverOpen(false)}
+                        aria-label={lang === 'bn' ? 'বন্ধ করুন' : 'Close'}
+                        className="w-8 h-8 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+                      >
+                        <X className="w-4 h-4 text-slate-500" />
+                      </button>
+                    </div>
+
+                    {visibleAnnouncements.length === 0 && pendingRemindersCount === 0 ? (
+                      <p className="py-4 text-center text-sm font-medium text-slate-500 dark:text-slate-400">
+                        {lang === 'bn' ? 'কোনো নতুন নোটিশ নেই' : 'No new notices'}
+                      </p>
+                    ) : (
+                      <div className="space-y-2 max-h-64 overflow-y-auto">
+                        {visibleAnnouncements.slice(0, 3).map((ann) => (
+                          <button
+                            key={ann.id}
+                            type="button"
+                            onClick={() => handleNavigate('more', 'announcements')}
+                            className="w-full text-left p-2.5 rounded-xl bg-[#FFFBF2] dark:bg-slate-800/70 border border-[#D1FAE5] dark:border-slate-700 hover:border-emerald-400 transition-colors cursor-pointer space-y-0.5"
+                          >
+                            <p className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                              {lang === 'bn' ? ann.titleBn || ann.titleEn : ann.titleEn || ann.titleBn}
+                            </p>
+                            <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2">
+                              {lang === 'bn' ? ann.messageBn || ann.messageEn : ann.messageEn || ann.messageBn}
+                            </p>
+                            {(ann.publishedAt || ann.createdAt) && (
+                              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                                {formatDateReadable((ann.publishedAt || ann.createdAt).slice(0, 10), lang)}
+                              </p>
+                            )}
+                          </button>
+                        ))}
+                        {pendingRemindersCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handleNavigate('more', 'reminders')}
+                            className="w-full text-left p-2.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/60 text-xs font-bold text-amber-900 dark:text-amber-200 cursor-pointer"
+                          >
+                            {lang === 'bn'
+                              ? `${toBengaliDigits(pendingRemindersCount)}টি বাকি রিমাইন্ডার আছে`
+                              : `${pendingRemindersCount} active reminder(s)`}
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="flex items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => handleNavigate('more', 'announcements')}
+                        className="flex-1 min-h-[40px] rounded-xl bg-[#064E3B] hover:bg-[#059669] text-white text-xs font-bold transition-colors cursor-pointer"
+                      >
+                        {lang === 'bn' ? 'সব নোটিশ' : 'All Notices'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleNavigate('more', 'reminders')}
+                        className="flex-1 min-h-[40px] rounded-xl border border-[#D1FAE5] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold text-slate-800 dark:text-slate-200 hover:bg-emerald-50 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                      >
+                        {lang === 'bn' ? 'রিমাইন্ডার' : 'Reminders'}
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+
             {isAdminUser && (
               <button
                 type="button"
                 data-testid="header-admin-btn"
-                onClick={() =>
-                  handleNavigate(activeTab === 'admin' ? 'dashboard' : 'admin')
-                }
+                onClick={() => handleNavigate(activeTab === 'admin' ? 'dashboard' : 'admin')}
                 aria-label={lang === 'bn' ? 'অ্যাডমিন ড্যাশবোর্ড' : 'Admin Dashboard'}
                 title={lang === 'bn' ? 'অ্যাডমিন ড্যাশবোর্ড' : 'Admin Dashboard'}
-                className={`h-8 w-8 sm:h-9 sm:w-auto sm:px-2.5 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1 transition-colors shrink-0 ${
+                className={`h-9 w-9 sm:w-auto sm:px-2.5 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1 transition-colors shrink-0 cursor-pointer ${
                   activeTab === 'admin'
-                    ? 'bg-emerald-700 text-white border-emerald-700 shadow-2xs'
-                    : 'bg-emerald-50/90 hover:bg-emerald-100 dark:bg-emerald-950/60 border-emerald-200/80 dark:border-emerald-800/80 text-emerald-900 dark:text-emerald-200'
+                    ? 'bg-[#064E3B] text-white border-[#064E3B]'
+                    : 'bg-emerald-50/90 hover:bg-emerald-100 dark:bg-emerald-950/60 border-[#D1FAE5] dark:border-emerald-800 text-[#064E3B] dark:text-emerald-200'
                 }`}
               >
-                <ShieldCheck className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
-                <span className="hidden sm:inline">
-                  {lang === 'bn' ? 'অ্যাডমিন' : 'Admin'}
-                </span>
+                <ShieldCheck className="w-4 h-4 shrink-0" />
+                <span className="hidden lg:inline">{lang === 'bn' ? 'অ্যাডমিন' : 'Admin'}</span>
               </button>
             )}
 
-            {/* Smart PWA Install Button (Auto-hides once installed) */}
-            <PWAInstallButton lang={lang} variant="header" />
-
-            {/* 2. Language Toggle (Icon Only) */}
+            {/* Language Toggle */}
             <button
               type="button"
               data-testid="header-lang-toggle-btn"
               onClick={() => setLang(lang === 'bn' ? 'en' : 'bn')}
-              aria-label={lang === 'bn' ? 'Switch to English' : 'বাংলায় পরিবর্তন করুন'}
-              title={lang === 'bn' ? 'Switch to English' : 'বাংলায় পরিবর্তন করুন'}
-              className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-slate-100/90 hover:bg-emerald-50 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center transition-colors shrink-0"
+              aria-label={lang === 'bn' ? 'Switch to English' : 'বাংলায় পরিবর্তন করুন'}
+              title={lang === 'bn' ? 'Switch to English' : 'বাংলায় পরিবর্তন করুন'}
+              className="h-8 sm:h-9 px-2 sm:px-2.5 rounded-xl bg-slate-100/90 hover:bg-[#D1FAE5]/60 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 text-xs font-extrabold text-[#064E3B] dark:text-emerald-300 flex items-center justify-center transition-colors shrink-0 cursor-pointer whitespace-nowrap"
             >
-              <Globe className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+              {lang === 'bn' ? 'EN' : 'বাং'}
             </button>
 
-            {/* 3. Dark / Light Theme Toggle (Icon Only) */}
+            {/* Dark / Light Theme Toggle */}
             <button
               type="button"
               data-testid="header-theme-toggle-btn"
@@ -847,7 +1000,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                   ? 'ডার্ক মোড চালু করুন'
                   : 'Switch to Dark Mode'
               }
-              className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-slate-100/90 hover:bg-emerald-50 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center transition-colors shrink-0"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-slate-100/90 hover:bg-[#D1FAE5]/60 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center transition-colors shrink-0 cursor-pointer"
             >
               {darkMode ? (
                 <Sun className="w-4 h-4 text-amber-500" />
@@ -878,23 +1031,23 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           data-banner-mode={subscriptionRenewalNotice.bannerMode}
           role="region"
           aria-label={lang === 'bn' ? 'সাবস্ক্রিপশন নোটিশ' : 'Subscription Notice'}
-          className="w-full max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pt-2.5 sm:pt-3 no-print"
+          className="w-full max-w-[1120px] mx-auto px-4 sm:px-6 pt-3 no-print"
         >
-          <div className="rounded-2xl bg-gradient-to-r from-amber-50/95 via-white to-emerald-50/90 dark:from-slate-900/95 dark:via-slate-900/90 dark:to-emerald-950/60 border border-amber-300/90 dark:border-amber-500/40 px-2.5 py-2 sm:px-5 sm:py-3 shadow-xs dark:shadow-[0_4px_20px_-4px_rgba(245,158,11,0.14)] flex items-center justify-between gap-1.5 sm:gap-4">
-            <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
-              <span className="w-6 h-6 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl bg-amber-100/90 dark:bg-amber-500/15 border border-amber-300/80 dark:border-amber-400/30 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0 shadow-2xs">
-                <Clock className="w-3.5 h-3.5 sm:w-[18px] sm:h-[18px]" />
+          <div className="rounded-[24px] bg-white dark:bg-slate-900 border border-amber-300/90 dark:border-amber-500/40 px-4 py-2.5 shadow-xs flex items-center justify-between gap-2 sm:gap-4">
+            <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+              <span className="w-7 h-7 sm:w-9 sm:h-9 rounded-xl bg-amber-100/90 dark:bg-amber-500/15 border border-amber-300/80 dark:border-amber-400/30 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                <Clock className="w-4 h-4" />
               </span>
               <span
                 data-testid="subscription-renewal-text"
-                className="text-[12px] sm:text-[15px] font-extrabold tracking-tight text-slate-900 dark:text-slate-100 leading-snug whitespace-nowrap"
+                className="text-xs sm:text-sm font-extrabold tracking-tight text-slate-900 dark:text-slate-100 leading-snug"
               >
                 {subscriptionRenewalNotice.bannerMode === 'no_subscription' ? (
                   lang === 'bn' ? (
                     <>
                       আপনার কোনো{' '}
                       <span className="text-amber-700 dark:text-amber-300">
-                        সাবস্ক্রিপশন নেওয়া নেই
+                        সাবস্ক্রিপশন নেওয়া নেই
                       </span>
                     </>
                   ) : (
@@ -910,7 +1063,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                     <>
                       সাবস্ক্রিপশনের{' '}
                       <span className="text-rose-600 dark:text-rose-400">
-                        মেয়াদ শেষ হয়েছে
+                        মেয়াদ শেষ হয়েছে
                       </span>
                     </>
                   ) : (
@@ -952,218 +1105,281 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 }
                 window.scrollTo(0, 0);
               }}
-              className="min-h-[32px] sm:min-h-[38px] px-2.5 sm:px-4 py-1 sm:py-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 dark:from-emerald-500 dark:to-teal-500 dark:hover:from-emerald-400 dark:hover:to-teal-400 text-white dark:text-slate-950 text-[11px] sm:text-[13px] font-extrabold inline-flex items-center justify-center gap-1 sm:gap-1.5 shadow-xs transition-all active:scale-[0.98] cursor-pointer shrink-0 whitespace-nowrap"
+              className="min-h-[38px] px-3 sm:px-4 py-1.5 rounded-xl bg-gradient-to-r from-[#064E3B] to-[#059669] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 shadow-xs transition-transform active:scale-[0.98] cursor-pointer shrink-0 whitespace-nowrap"
             >
-              <RefreshCw className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+              <RefreshCw className="w-3.5 h-3.5 shrink-0" />
               <span>
                 {subscriptionRenewalNotice.bannerMode === 'no_subscription'
                   ? lang === 'bn'
                     ? 'সাবস্ক্রিপশন নিন'
                     : 'Get Subscription'
                   : lang === 'bn'
-                  ? 'সাবস্ক্রিপশন রিনিউ করুন'
-                  : 'Renew Subscription'}
+                  ? 'রিনিউ করুন'
+                  : 'Renew'}
               </span>
             </button>
           </div>
         </div>
       )}
 
-      {/* Main Content Area */}
-      <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-3 sm:py-5 overflow-x-clip">
-        {firebaseSetupError && (
-          <div
-            role="alert"
-            data-testid="firebase-setup-error-banner"
-            className="mb-3 rounded-2xl border border-rose-200 dark:border-rose-800/80 bg-rose-50 dark:bg-rose-950/50 px-3.5 py-3 text-xs text-rose-900 dark:text-rose-200 flex items-center gap-2.5 no-print"
+      {/* Centered Desktop (1120px) + Mobile-First Workspace Shell */}
+      <div className="flex-1 w-full max-w-[1120px] mx-auto px-4 sm:px-6 py-4 md:py-5 md:flex md:items-start md:gap-5">
+        {/* Desktop Sidebar (Replaces mobile bottom nav on >= md viewports) */}
+        <aside
+          data-testid="desktop-sidebar-nav"
+          aria-label="Primary Sidebar Navigation"
+          className={`hidden md:flex md:flex-col w-[224px] shrink-0 sticky ${
+            isTestEnvironment ? 'top-[104px]' : 'top-[72px]'
+          } rounded-[24px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 p-3.5 shadow-[0_6px_24px_-8px_rgba(6,78,59,0.08)] space-y-3 no-print`}
+        >
+          <a
+            href="#dashboard"
+            data-testid="header-brand-link"
+            aria-label={dict.appTitle}
+            onClick={(e) => {
+              e.preventDefault();
+              handleNavigate('dashboard');
+            }}
+            className="flex items-center gap-2.5 px-2 pb-3 border-b border-slate-100 dark:border-slate-800 whitespace-nowrap"
           >
-            <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-            <span className="font-semibold leading-snug">
-              {lang === 'bn' ? firebaseSetupError.messageBn : firebaseSetupError.messageEn}
+            <span className="w-9 h-9 rounded-full bg-emerald-50 dark:bg-emerald-950/80 p-0.5 border border-[#D1FAE5] dark:border-emerald-800 flex items-center justify-center shrink-0 overflow-hidden">
+              <img
+                src="/logo-128.png"
+                alt="শ্রমিক সাথী লোগো"
+                data-testid="header-brand-logo"
+                width={32}
+                height={32}
+                decoding="async"
+                className="w-full h-full object-contain rounded-full"
+              />
             </span>
-          </div>
-        )}
-        {cloudSyncError && isOnline && (
-          <div
-            role="alert"
-            data-testid="cloud-sync-error-banner"
-            className="mb-3 rounded-2xl border border-amber-200 dark:border-amber-800/80 bg-amber-50 dark:bg-amber-950/50 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200 flex items-center justify-between gap-2.5 no-print"
+            <BrandWordmark size="header" dataTestId="header-brand-wordmark" />
+          </a>
+
+          <nav className="space-y-1 flex-1">
+            {desktopNavItems.map((item) => {
+              const isActive =
+                item.id === 'attendance'
+                  ? activeTab === 'attendance' && attendanceSubTab === 'attendance'
+                  : item.id === 'overtime'
+                  ? activeTab === 'attendance' && attendanceSubTab === 'overtime'
+                  : activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  data-testid={`nav-${item.id}`}
+                  aria-current={isActive ? 'page' : undefined}
+                  onClick={() => handleNavigate(item.id)}
+                  className={`w-full min-h-[46px] px-3 py-2 rounded-2xl text-sm flex items-center gap-3 transition-all cursor-pointer whitespace-nowrap active:scale-[0.98] ${
+                    isActive
+                      ? 'bg-gradient-to-r from-[#064E3B] to-[#059669] text-white font-bold shadow-xs'
+                      : 'text-slate-700 dark:text-slate-300 font-semibold hover:bg-[#D1FAE5]/45 dark:hover:bg-slate-800 hover:text-[#064E3B] dark:hover:text-emerald-300'
+                  }`}
+                >
+                  {item.icon}
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          <button
+            type="button"
+            data-testid="desktop-quick-entry-btn"
+            onClick={() => setIsQuickEntrySheetOpen(true)}
+            className="w-full min-h-[48px] px-3.5 py-2.5 rounded-2xl bg-gradient-to-r from-[#064E3B] to-[#059669] text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm hover:opacity-95 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
           >
-            <div className="flex items-center gap-2 min-w-0">
-              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-              <span className="font-medium leading-snug">{cloudSyncError}</span>
-            </div>
-            <button
-              type="button"
-              onClick={clearCloudSyncError}
-              aria-label={lang === 'bn' ? 'সতর্কবার্তা বন্ধ করুন' : 'Dismiss sync error'}
-              className="w-7 h-7 rounded-lg text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/60 flex items-center justify-center shrink-0 cursor-pointer"
+            <Plus className="w-4 h-4 shrink-0" />
+            <span>{lang === 'bn' ? 'দ্রুত এন্ট্রি' : 'Quick Entry'}</span>
+          </button>
+
+          <PWAInstallButton lang={lang} variant="header" />
+        </aside>
+
+        {/* Main Content Area */}
+        <main className="flex-1 min-w-0 overflow-x-clip">
+          {firebaseSetupError && (
+            <div
+              role="alert"
+              data-testid="firebase-setup-error-banner"
+              className="mb-3.5 rounded-[24px] border border-rose-200 dark:border-rose-800/80 bg-rose-50 dark:bg-rose-950/50 px-4 py-3 text-sm text-rose-900 dark:text-rose-200 flex items-center gap-2.5 no-print"
             >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        )}
-
-        {/* Live Admin Notice Popup (Online only, Clean & Subtitle-Free, Session Close vs Permanent Ignore) */}
-        {activePopupAnnouncement && !ringingAlarm && (
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="live-admin-notice-title"
-            data-testid="live-admin-announcement-popup"
-            className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 no-print"
-          >
-            <div className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
-              <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
-                    <Megaphone className="w-4 h-4" />
-                  </span>
-                  <h2
-                    id="live-admin-notice-title"
-                    className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white truncate"
-                  >
-                    {lang === 'bn' ? 'অ্যাডমিন নোটিশ' : 'Admin Notice'}
-                  </h2>
-                </div>
-                <button
-                  type="button"
-                  data-testid="announcement-popup-close-btn"
-                  onClick={() => handleSessionDismissAnnouncement(activePopupAnnouncement.id)}
-                  aria-label={lang === 'bn' ? 'বন্ধ করুন' : 'Close'}
-                  className="w-9 h-9 rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center shrink-0 cursor-pointer transition-colors"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="p-5 space-y-3 max-h-[55dvh] overflow-y-auto">
-                <div className="space-y-1">
-                  <h3 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white leading-snug">
-                    {lang === 'bn'
-                      ? activePopupAnnouncement.titleBn || activePopupAnnouncement.titleEn
-                      : activePopupAnnouncement.titleEn || activePopupAnnouncement.titleBn}
-                  </h3>
-                  {(activePopupAnnouncement.publishedAt || activePopupAnnouncement.createdAt) && (
-                    <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
-                      {formatDateReadable(
-                        (
-                          activePopupAnnouncement.publishedAt ||
-                          activePopupAnnouncement.createdAt
-                        ).slice(0, 10),
-                        lang
-                      )}
-                    </p>
-                  )}
-                </div>
-
-                <p className="text-sm text-slate-700 dark:text-slate-300 whitespace-pre-line leading-relaxed">
-                  {lang === 'bn'
-                    ? activePopupAnnouncement.messageBn || activePopupAnnouncement.messageEn
-                    : activePopupAnnouncement.messageEn || activePopupAnnouncement.messageBn}
-                </p>
-              </div>
-
-              <div className="px-5 py-3.5 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/80 flex flex-wrap items-center justify-between gap-2">
-                <button
-                  type="button"
-                  data-testid="announcement-popup-permanent-ignore-btn"
-                  onClick={() => handlePermanentDismissAnnouncement(activePopupAnnouncement.id)}
-                  className="min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  {lang === 'bn' ? 'আর দেখাবেন না' : "Don't show again"}
-                </button>
-
-                <div className="flex items-center gap-2 ml-auto">
-                  <button
-                    type="button"
-                    data-testid="announcement-popup-later-btn"
-                    onClick={() => handleSessionDismissAnnouncement(activePopupAnnouncement.id)}
-                    className="min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    {lang === 'bn' ? 'পরে দেখব' : 'Later'}
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="announcement-popup-view-all-btn"
-                    onClick={() => {
-                      handleSessionDismissAnnouncement(activePopupAnnouncement.id);
-                      handleNavigate('more', 'announcements');
-                    }}
-                    className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shadow-xs"
-                  >
-                    {lang === 'bn' ? 'সব নোটিশ' : 'All Notices'}
-                  </button>
-                </div>
-              </div>
+              <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+              <span className="font-semibold leading-snug">
+                {lang === 'bn' ? firebaseSetupError.messageBn : firebaseSetupError.messageEn}
+              </span>
             </div>
-          </div>
-        )}
-        {(activeTab === 'dashboard' || (activeTab === 'admin' && !isAdminUser)) && (
-          <DashboardView
-            onNavigateTab={handleNavigate}
-            onOpenVoiceModal={() => setVoiceModalOpen(true)}
-          />
-        )}
-        <Suspense fallback={<TabLoadingFallback lang={lang} />}>
-          {activeTab === 'overtime' && <OvertimeView />}
-          {activeTab === 'salary' && <SalaryView />}
-          {activeTab === 'attendance' && (
-            <AttendanceView
-              initialSelectedDate={attendanceFocusDate}
-              onOpenReports={() => handleNavigate('more', 'reports')}
-            />
           )}
-          {activeTab === 'expenses' && <ExpensesView />}
-          {activeTab === 'more' && (
-            <MoreHubView
-              activeSubView={moreSubView}
-              onChangeSubView={(sub) => setMoreSubView(sub)}
-              onNavigateTab={handleNavigate}
-              openDrawerTrigger={moreMenuTrigger}
-              openRenewalTrigger={renewalModalTrigger}
-            />
+          {cloudSyncError && isOnline && (
+            <div
+              role="alert"
+              data-testid="cloud-sync-error-banner"
+              className="mb-3.5 rounded-[24px] border border-amber-200 dark:border-amber-800/80 bg-amber-50 dark:bg-amber-950/50 px-4 py-3 text-sm text-amber-900 dark:text-amber-200 flex items-center justify-between gap-2.5 no-print"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                <span className="font-medium leading-snug">{cloudSyncError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={clearCloudSyncError}
+                aria-label={lang === 'bn' ? 'সতর্কবার্তা বন্ধ করুন' : 'Dismiss sync error'}
+                className="w-8 h-8 rounded-lg text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/60 flex items-center justify-center shrink-0 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           )}
-          {isAdminUser && activeTab === 'admin' && (
-            <AdminDashboardView onExitAdmin={() => handleNavigate('dashboard')} />
-          )}
-        </Suspense>
-      </main>
 
-      {/* Fixed Mobile Bottom Navigation Bar: Strictly 4 buttons (হোম, ওভারটাইম, হাজিরা, আরও) */}
+          {(activeTab === 'dashboard' || (activeTab === 'admin' && !isAdminUser)) && (
+            <DashboardView
+              onNavigateTab={handleNavigate}
+              onOpenVoiceModal={() => setVoiceModalOpen(true)}
+            />
+          )}
+          <Suspense fallback={<TabLoadingFallback lang={lang} />}>
+            {activeTab === 'salary' && <SalaryView />}
+            {activeTab === 'attendance' && (
+              <AttendanceView
+                initialSelectedDate={attendanceFocusDate}
+                initialSubTab={attendanceSubTab}
+                onSubTabChange={setAttendanceSubTab}
+                onOpenSettings={() => handleNavigate('more', 'profile')}
+                onOpenReports={() => handleNavigate('more', 'reports')}
+              />
+            )}
+            {activeTab === 'expenses' && (
+              <ExpensesView
+                initialSubTab={expensesSubTab}
+                onSubTabChange={setExpensesSubTab}
+              />
+            )}
+            {activeTab === 'more' && (
+              <MoreHubView
+                activeSubView={moreSubView}
+                onChangeSubView={(sub) => setMoreSubView(sub)}
+                onNavigateTab={handleNavigate}
+                openDrawerTrigger={moreMenuTrigger}
+                openRenewalTrigger={renewalModalTrigger}
+              />
+            )}
+            {isAdminUser && activeTab === 'admin' && (
+              <AdminDashboardView onExitAdmin={() => handleNavigate('dashboard')} />
+            )}
+          </Suspense>
+        </main>
+      </div>
+
+      {/* Centre Round Quick-Entry "+" Floating Button (56px, Emerald Gradient) */}
+      <button
+        type="button"
+        data-testid="mobile-center-quick-add-btn"
+        onClick={() => setIsQuickEntrySheetOpen(true)}
+        aria-label={lang === 'bn' ? 'দ্রুত এন্ট্রি যোগ করুন' : 'Quick Entry'}
+        className="md:hidden fixed bottom-[76px] left-1/2 -translate-x-1/2 z-40 w-14 h-14 rounded-full bg-gradient-to-br from-[#064E3B] to-[#059669] text-white shadow-[0_10px_24px_-6px_rgba(5,150,105,0.55)] ring-4 ring-[#FFFBF2] dark:ring-slate-950 flex items-center justify-center active:scale-[0.96] transition-transform cursor-pointer no-print"
+      >
+        <Plus className="w-6 h-6" />
+      </button>
+
+      {/* Fixed Mobile Bottom Navigation Bar: Exactly 5 items (হোম, হাজিরা, বেতন, হিসাব, আরও), height 68px */}
       <nav
+        data-testid="mobile-bottom-nav"
         aria-label="Mobile Bottom Navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 grid grid-cols-4 items-center px-2 no-print shadow-lg"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-[68px] bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-[#D1FAE5] dark:border-slate-800 grid grid-cols-5 items-center px-1.5 no-print shadow-[0_-6px_24px_-8px_rgba(6,78,59,0.12)]"
       >
         {mobileNavItems.map((item) => {
-          const isActive =
-            activeTab === item.id ||
-            (item.id === 'more' && (activeTab === 'salary' || activeTab === 'expenses'));
+          const isActive = activeTab === item.id;
           return (
             <button
               key={item.id}
               type="button"
               data-testid={`mobile-nav-${item.id}`}
+              aria-current={isActive ? 'page' : undefined}
               onClick={() => handleNavigate(item.id)}
-              className={`min-h-[48px] flex flex-col items-center justify-center rounded-xl transition-all ${
+              className={`min-h-[48px] flex flex-col items-center justify-center rounded-2xl transition-all cursor-pointer active:scale-[0.98] ${
                 isActive
-                  ? 'text-emerald-700 dark:text-emerald-400 font-bold scale-[1.02]'
-                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  ? 'text-[#064E3B] dark:text-emerald-400 font-bold bg-[#D1FAE5]/45 dark:bg-emerald-950/60'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              <div className="relative">
-                {item.icon}
-                {isActive && (
-                  <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 w-1.5 h-1.5 rounded-full bg-emerald-600 dark:bg-emerald-400" />
-                )}
-              </div>
-              <span className="text-xs leading-snug mt-1 whitespace-nowrap">
+              {item.icon}
+              <span className="text-xs leading-tight mt-1 whitespace-nowrap">
                 {item.label}
               </span>
             </button>
           );
         })}
       </nav>
+
+      {/* Quick Entry Action Sheet (triggered by + button) */}
+      {isQuickEntrySheetOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="quick-entry-sheet"
+          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-4 no-print"
+        >
+          <div
+            onClick={() => setIsQuickEntrySheetOpen(false)}
+            className="fixed inset-0"
+            aria-hidden="true"
+          />
+          <div className="relative z-10 w-full max-w-md rounded-[24px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
+                {lang === 'bn' ? 'দ্রুত এন্ট্রি' : 'Quick Entry'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setIsQuickEntrySheetOpen(false)}
+                aria-label={lang === 'bn' ? 'বন্ধ করুন' : 'Close'}
+                className="w-9 h-9 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4 text-slate-500" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => handleNavigate('attendance')}
+                className="min-h-[56px] p-3.5 rounded-2xl bg-[#FFFBF2] dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 text-sm font-bold text-[#064E3B] dark:text-emerald-300 flex items-center gap-2.5 hover:bg-[#D1FAE5]/40 active:scale-[0.98] transition-all cursor-pointer"
+              >
+                <CalendarCheck2 className="w-5 h-5 shrink-0" />
+                <span>{lang === 'bn' ? 'হাজিরা দিন' : 'Attendance'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleNavigate('overtime')}
+                className="min-h-[56px] p-3.5 rounded-2xl bg-[#FFFBF2] dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 text-sm font-bold text-[#064E3B] dark:text-emerald-300 flex items-center gap-2.5 hover:bg-[#D1FAE5]/40 active:scale-[0.98] transition-all cursor-pointer"
+              >
+                <Clock className="w-5 h-5 shrink-0" />
+                <span>{lang === 'bn' ? 'ওভারটাইম যোগ' : 'Overtime'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleNavigate('expenses')}
+                className="min-h-[56px] p-3.5 rounded-2xl bg-[#FFFBF2] dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 text-sm font-bold text-[#064E3B] dark:text-emerald-300 flex items-center gap-2.5 hover:bg-[#D1FAE5]/40 active:scale-[0.98] transition-all cursor-pointer"
+              >
+                <Wallet className="w-5 h-5 shrink-0" />
+                <span>{lang === 'bn' ? 'খরচ যোগ' : 'Add Expense'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsQuickEntrySheetOpen(false);
+                  setVoiceModalOpen(true);
+                }}
+                className="min-h-[56px] p-3.5 rounded-2xl bg-gradient-to-r from-[#064E3B] to-[#059669] text-white text-sm font-bold flex items-center gap-2.5 active:scale-[0.98] transition-all cursor-pointer"
+              >
+                <Mic className="w-5 h-5 shrink-0" />
+                <span>{lang === 'bn' ? 'ভয়েস এন্ট্রি' : 'Voice Entry'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Bengali Voice Entry Modal */}
       {voiceModalOpen && (

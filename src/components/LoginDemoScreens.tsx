@@ -33,6 +33,7 @@ import {
   Wallet,
   WifiOff,
 } from 'lucide-react';
+import { getLoginDemoDateBundle } from '../utils/loginDemoDates';
 
 export type DemoFeatureId =
   | 'home'
@@ -645,24 +646,14 @@ const DemoScreenShell: React.FC<{
 
 const ScreenHome: React.FC<{ isBn: boolean; step: number }> = ({ isBn, step }) => {
   const otAdded = step >= 2;
+  const dates = getLoginDemoDateBundle();
   return (
     <DemoScreenShell
       isBn={isBn}
       navTab="home"
       title={isBn ? 'শ্রমিক সাথী' : 'Shromik Sathi'}
-      rightMeta={isBn ? 'নভেম্বর ২০২৬' : 'Nov 2026'}
-      icon={
-        <img
-          src="/logo-128.png"
-          alt=""
-          aria-hidden="true"
-          width={18}
-          height={18}
-          loading="lazy"
-          decoding="async"
-          className="w-4 h-4 rounded-full object-cover shrink-0"
-        />
-      }
+      rightMeta={isBn ? dates.monthYearBn : dates.monthYearEn}
+      icon={<Home className="w-3.5 h-3.5 text-[#047857] dark:text-emerald-400 shrink-0" />}
     >
       {/* Earned Salary Hero Card */}
       <div
@@ -858,32 +849,9 @@ const ScreenSalary: React.FC<{ isBn: boolean; step: number }> = ({ isBn, step })
   </DemoScreenShell>
 );
 
-const DEMO_CALENDAR_DAYS = [
-  { dBn: '১', dEn: '1', type: 'present' },
-  { dBn: '২', dEn: '2', type: 'present' },
-  { dBn: '৩', dEn: '3', type: 'present' },
-  { dBn: '৪', dEn: '4', type: 'present' },
-  { dBn: '৫', dEn: '5', type: 'present' },
-  { dBn: '৬', dEn: '6', type: 'holiday' },
-  { dBn: '৭', dEn: '7', type: 'present' },
-  { dBn: '৮', dEn: '8', type: 'present' },
-  { dBn: '৯', dEn: '9', type: 'present' },
-  { dBn: '১০', dEn: '10', type: 'present' },
-  { dBn: '১১', dEn: '11', type: 'present' },
-  { dBn: '১২', dEn: '12', type: 'present' },
-  { dBn: '১৩', dEn: '13', type: 'holiday' },
-  { dBn: '১৪', dEn: '14', type: 'present' },
-  { dBn: '১৫', dEn: '15', type: 'present' },
-  { dBn: '১৬', dEn: '16', type: 'present' },
-  { dBn: '১৭', dEn: '17', type: 'present' },
-  { dBn: '১৮', dEn: '18', type: 'present' },
-  { dBn: '১৯', dEn: '19', type: 'present' },
-  { dBn: '২০', dEn: '20', type: 'holiday' },
-  { dBn: '২১', dEn: '21', type: 'today' },
-] as const;
-
 const ScreenAttendance: React.FC<{ isBn: boolean; step: number }> = ({ isBn, step }) => {
   const markedToday = step >= 1;
+  const dates = getLoginDemoDateBundle();
   return (
     <DemoScreenShell
       isBn={isBn}
@@ -902,7 +870,10 @@ const ScreenAttendance: React.FC<{ isBn: boolean; step: number }> = ({ isBn, ste
           )}
         </div>
         <div className="grid grid-cols-7 gap-1">
-          {DEMO_CALENDAR_DAYS.map((cell, idx) => {
+          {dates.calendarDays.map((cell, idx) => {
+            if (cell.type === 'blank') {
+              return <div key={idx} aria-hidden="true" className="h-5 lg:h-6" />;
+            }
             const isToday = cell.type === 'today';
             return (
               <div
@@ -948,11 +919,11 @@ const ScreenAttendance: React.FC<{ isBn: boolean; step: number }> = ({ isBn, ste
           <div className="font-bold text-slate-800 dark:text-slate-100 truncate">
             {markedToday
               ? isBn
-                ? '২১ নভেম্বর · উপস্থিত সেভ হয়েছে'
-                : '21 Nov · Marked Present'
+                ? `${dates.todayWithWeekdayBn} · উপস্থিত`
+                : `${dates.todayWithWeekdayEn} · Present`
               : isBn
-              ? '২১ নভেম্বর · হাজিরা বাকি'
-              : '21 Nov · Tap to mark'}
+              ? `${dates.todayWithWeekdayBn} · বাকি`
+              : `${dates.todayWithWeekdayEn} · Tap`}
           </div>
           <div className="text-[8px] text-slate-500 dark:text-slate-400">
             {isBn ? 'উপস্থিত ২২ · সাপ্তাহিক ছুটি ৩ · অনুপস্থিত ০' : 'Present 22 · Holiday 3 · Absent 0'}
@@ -1060,13 +1031,21 @@ const ScreenOvertime: React.FC<{ isBn: boolean; step: number }> = ({ isBn, step 
           </div>
         )}
         <div className="px-2.5 py-1.5 flex justify-between items-center">
-          <span>{isBn ? '২০ নভে (শুক্র) · ৮ ঘণ্টা' : '20 Nov (Fri) · 8 hrs'}</span>
+          <span>
+            {isBn
+              ? `${getLoginDemoDateBundle().recentFridayWithWeekdayBn} · ৮ ঘ.`
+              : `${getLoginDemoDateBundle().recentFridayWithWeekdayEn} · 8h`}
+          </span>
           <span className="font-bold text-[#047857] dark:text-emerald-400 tabular-nums">
             {isBn ? '+ ৳ ৯৯৪' : '+ ৳ 994'}
           </span>
         </div>
         <div className="px-2.5 py-1.5 flex justify-between items-center">
-          <span>{isBn ? '১৮ নভে · ২.৫ ঘণ্টা' : '18 Nov · 2.5 hrs'}</span>
+          <span>
+            {isBn
+              ? `${getLoginDemoDateBundle().recentWorkdayWithWeekdayBn} · ২.৫ ঘ.`
+              : `${getLoginDemoDateBundle().recentWorkdayWithWeekdayEn} · 2.5h`}
+          </span>
           <span className="font-bold text-[#047857] dark:text-emerald-400 tabular-nums">
             {isBn ? '+ ৳ ৩১০' : '+ ৳ 310'}
           </span>
@@ -1078,12 +1057,14 @@ const ScreenOvertime: React.FC<{ isBn: boolean; step: number }> = ({ isBn, step 
 
 const ScreenReports: React.FC<{ isBn: boolean; step: number }> = ({ isBn, step }) => {
   const showSalaryTab = step >= 1;
+  const dates = getLoginDemoDateBundle();
+  const trendLabels = isBn ? dates.trendMonthsBn : dates.trendMonthsEn;
   return (
     <DemoScreenShell
       isBn={isBn}
       navTab="more"
       title={isBn ? 'রিপোর্ট ও ব্যাকআপ' : 'Reports & Backup'}
-      rightMeta={isBn ? 'নভেম্বর' : 'Nov'}
+      rightMeta={isBn ? dates.shortMonthBn : dates.shortMonthEn}
       icon={<FileSpreadsheet className="w-3.5 h-3.5 text-[#047857] dark:text-emerald-400 shrink-0" />}
     >
       {/* 3 Report Tabs */}
@@ -1152,10 +1133,10 @@ const ScreenReports: React.FC<{ isBn: boolean; step: number }> = ({ isBn, step }
             <MiniBarChart
               heightClass="h-20"
               bars={[
-                { label: isBn ? 'আগ' : 'Aug', pct: 68 },
-                { label: isBn ? 'সেপ্টে' : 'Sep', pct: 76 },
-                { label: isBn ? 'অক্টো' : 'Oct', pct: 84 },
-                { label: isBn ? 'নভে' : 'Nov', pct: 98, accent: true },
+                { label: trendLabels[0], pct: 68 },
+                { label: trendLabels[1], pct: 76 },
+                { label: trendLabels[2], pct: 84 },
+                { label: trendLabels[3], pct: 98, accent: true },
               ]}
             />
           </div>
@@ -1178,12 +1159,13 @@ const ScreenReports: React.FC<{ isBn: boolean; step: number }> = ({ isBn, step }
 
 const ScreenExpenses: React.FC<{ isBn: boolean; step: number }> = ({ isBn, step }) => {
   const addedFood = step >= 1;
+  const dates = getLoginDemoDateBundle();
   return (
     <DemoScreenShell
       isBn={isBn}
       navTab="more"
       title={isBn ? 'খরচের হিসাব' : 'Expenses'}
-      rightMeta={isBn ? 'নভেম্বর' : 'Nov'}
+      rightMeta={isBn ? dates.shortMonthBn : dates.shortMonthEn}
       icon={<Wallet className="w-3.5 h-3.5 text-[#047857] dark:text-emerald-400 shrink-0" />}
     >
       {/* Header Metric + Add */}
@@ -1326,12 +1308,17 @@ const ScreenSavingsRent: React.FC<{ isBn: boolean; step: number }> = ({ isBn, st
         </div>
         <MiniBarChart
           heightClass="h-12"
-          bars={[
-            { label: isBn ? 'আগ' : 'Aug', pct: 48 },
-            { label: isBn ? 'সেপ্টে' : 'Sep', pct: 62 },
-            { label: isBn ? 'অক্টো' : 'Oct', pct: 74 },
-            { label: isBn ? 'নভে' : 'Nov', pct: deposited ? 92 : 68, accent: true },
-          ]}
+          bars={(() => {
+            const labels = isBn
+              ? getLoginDemoDateBundle().trendMonthsBn
+              : getLoginDemoDateBundle().trendMonthsEn;
+            return [
+              { label: labels[0], pct: 48 },
+              { label: labels[1], pct: 62 },
+              { label: labels[2], pct: 74 },
+              { label: labels[3], pct: deposited ? 92 : 68, accent: true },
+            ];
+          })()}
         />
       </div>
 
@@ -1415,7 +1402,11 @@ const ScreenPersonalLoans: React.FC<{ isBn: boolean; step: number }> = ({ isBn, 
         <div className="px-2.5 py-2 flex justify-between items-center">
           <div>
             <div className="font-bold">{isBn ? 'মো: করিম (সহকর্মী)' : 'Karim (Coworker)'}</div>
-            <div className="text-[8px] text-slate-500">{isBn ? 'ফেরতের তারিখ · ১০ ডিসেম্বর' : 'Due · 10 Dec'}</div>
+            <div className="text-[8px] text-slate-500">
+              {isBn
+                ? `ফেরত · ${getLoginDemoDateBundle().upcomingDueDateWithWeekdayBn}`
+                : `Due · ${getLoginDemoDateBundle().upcomingDueDateWithWeekdayEn}`}
+            </div>
           </div>
           <span className="font-extrabold text-[#047857] dark:text-emerald-400 tabular-nums">
             {repaid ? (isBn ? '৳ ২,০০০' : '৳ 2,000') : isBn ? '৳ ৩,০০০' : '৳ 3,000'}
@@ -1533,7 +1524,7 @@ const ScreenFactoryShift: React.FC<{ isBn: boolean; step: number }> = ({ isBn, s
         </div>
       </div>
       <span className="font-extrabold text-[#047857] dark:text-emerald-400 tabular-nums">
-        {isBn ? '০৭:৫৫ AM' : '07:55 AM'}
+        {isBn ? '০৭:৫৫ সকাল' : '07:55 AM'}
       </span>
     </div>
 
@@ -1548,7 +1539,9 @@ const ScreenFactoryShift: React.FC<{ isBn: boolean; step: number }> = ({ isBn, s
         <span className="font-bold text-slate-700 dark:text-slate-200">
           {isBn ? 'কারখানাভিত্তিক বেতন তুলনা' : 'Factory Pay Comparison'}
         </span>
-        <span className="font-bold text-[#047857] dark:text-emerald-400 tabular-nums">+31%</span>
+        <span className="font-bold text-[#047857] dark:text-emerald-400 tabular-nums">
+          {isBn ? '+৩১%' : '+31%'}
+        </span>
       </div>
       <MiniBarChart
         heightClass="h-16"
@@ -1565,6 +1558,7 @@ const ScreenFactoryShift: React.FC<{ isBn: boolean; step: number }> = ({ isBn, s
 
 const ScreenDocumentVault: React.FC<{ isBn: boolean; step: number }> = ({ isBn, step }) => {
   const uploaded = step >= 1;
+  const dates = getLoginDemoDateBundle();
   return (
     <DemoScreenShell
       isBn={isBn}
@@ -1595,7 +1589,7 @@ const ScreenDocumentVault: React.FC<{ isBn: boolean; step: number }> = ({ isBn, 
           >
             <div>
               <div className="font-bold text-[#047857] dark:text-emerald-400">
-                {isBn ? 'নভেম্বর পে-স্লিপ.pdf' : 'Nov_Payslip.pdf'}
+                {isBn ? dates.payslipFileBn : dates.payslipFileEn}
               </div>
               <div className="text-[7.5px] text-slate-500">{isBn ? 'পে-স্লিপ · এইমাত্র যুক্ত' : 'Payslip · Just added'}</div>
             </div>
@@ -1616,8 +1610,8 @@ const ScreenDocumentVault: React.FC<{ isBn: boolean; step: number }> = ({ isBn, 
         </div>
         <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 px-2.5 py-2 flex items-center justify-between text-[8.5px]">
           <div>
-            <div className="font-bold">{isBn ? 'নিয়োগপত্র (Appointment)' : 'Appointment Letter'}</div>
-            <div className="text-[7.5px] text-slate-500">{isBn ? 'চাকরি নথি · ২০২৪' : 'Job Record · 2024'}</div>
+            <div className="font-bold">{isBn ? 'নিয়োগপত্র' : 'Appointment Letter'}</div>
+            <div className="text-[7.5px] text-slate-500">{isBn ? 'চাকরি নথি · সংরক্ষিত' : 'Job Record · Saved'}</div>
           </div>
           <Download className="w-3.5 h-3.5 text-slate-400" />
         </div>
@@ -1644,7 +1638,7 @@ const ScreenAlarms: React.FC<{ isBn: boolean; step: number }> = ({ isBn, step })
       >
         <div>
           <div className="text-[18px] font-extrabold tabular-nums leading-none">
-            {isBn ? '০৬:৩০ AM' : '06:30 AM'}
+            {isBn ? '০৬:৩০ সকাল' : '06:30 AM'}
           </div>
           <div className="text-[8.5px] font-semibold text-slate-600 dark:text-slate-300 mt-1">
             {isBn ? 'ডে শিফট ডিউটি · শনি–বৃহস্পতি' : 'Day Shift · Sat–Thu'}
@@ -1663,7 +1657,7 @@ const ScreenAlarms: React.FC<{ isBn: boolean; step: number }> = ({ isBn, step })
       {/* Overtime Entry Evening Reminder */}
       <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-2.5 flex items-center justify-between">
         <div>
-          <div className="text-[13px] font-extrabold tabular-nums">{isBn ? '০৯:০০ PM' : '09:00 PM'}</div>
+          <div className="text-[13px] font-extrabold tabular-nums">{isBn ? '০৯:০০ রাত' : '09:00 PM'}</div>
           <div className="text-[8px] text-slate-500">{isBn ? 'প্রতিদিনের ওটি এন্ট্রি মনে করাবে' : 'Daily OT log reminder'}</div>
         </div>
         <span className="text-[8px] font-bold text-[#047857] dark:text-emerald-400">{isBn ? 'চালু' : 'ON'}</span>
@@ -1695,7 +1689,7 @@ const ScreenContacts: React.FC<{ isBn: boolean; step: number }> = ({ isBn, step 
     isBn={isBn}
     navTab="more"
     title={isBn ? 'জরুরি যোগাযোগ' : 'Contacts'}
-    rightMeta={isBn ? 'অফলাইন রেডি' : 'Offline'}
+    rightMeta={isBn ? 'অফলাইনে চলে' : 'Offline'}
     icon={<PhoneCall className="w-3.5 h-3.5 text-[#047857] dark:text-emerald-400 shrink-0" />}
   >
     {/* Search Input */}
@@ -1776,7 +1770,13 @@ const ScreenVoiceSearch: React.FC<{ isBn: boolean; step: number }> = ({ isBn, st
     >
       <span className="flex items-center gap-1.5 text-slate-700 dark:text-slate-200 font-medium truncate">
         <Search className="w-3 h-3 text-[#047857] dark:text-emerald-400 shrink-0" />
-        {step === 2 ? (isBn ? '১৯ নভেম্বর → ৩ ঘণ্টা ওটি' : '19 Nov → 3 hrs OT') : isBn ? 'তারিখ বা ফিচার খুঁজুন…' : 'Search date or screen…'}
+        {step === 2
+          ? isBn
+            ? getLoginDemoDateBundle().searchDateSampleBn
+            : getLoginDemoDateBundle().searchDateSampleEn
+          : isBn
+          ? 'তারিখ বা ফিচার খুঁজুন…'
+          : 'Search date or screen…'}
       </span>
     </div>
 
@@ -2166,7 +2166,7 @@ const ScreenOfflineSync: React.FC<{ isBn: boolean; step: number }> = ({ isBn, st
         <div className="flex items-center justify-between text-[8.5px] font-bold">
           <span>{synced ? (isBn ? 'ক্লাউড সিঙ্ক সম্পন্ন' : 'Cloud Sync Complete') : isBn ? 'অফলাইনে ৩টি এন্ট্রি সংরক্ষিত' : '3 Entries Saved Offline'}</span>
           <span className="text-[#047857] dark:text-emerald-400 tabular-nums">
-            {synced ? '100%' : '60%'}
+            {synced ? (isBn ? '১০০%' : '100%') : isBn ? '৬০%' : '60%'}
           </span>
         </div>
         <div className="h-2 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">

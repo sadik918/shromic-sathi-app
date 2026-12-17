@@ -259,6 +259,69 @@ body::-webkit-scrollbar,
   box-shadow: none !important;
 }
 
+@keyframes wowFadeRise {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.wow-fade-rise {
+  animation: wowFadeRise 450ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes wowShimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.wow-shimmer {
+  background: linear-gradient(90deg, rgba(209, 250, 229, 0.35) 25%, rgba(255, 251, 242, 0.85) 50%, rgba(209, 250, 229, 0.35) 75%);
+  background-size: 200% 100%;
+  animation: wowShimmer 1.3s ease-in-out infinite;
+}
+
+.dark .wow-shimmer {
+  background: linear-gradient(90deg, rgba(30, 41, 59, 0.7) 25%, rgba(51, 65, 85, 0.85) 50%, rgba(30, 41, 59, 0.7) 75%);
+  background-size: 200% 100%;
+}
+
+@keyframes wowDonutDraw {
+  from {
+    stroke-dashoffset: var(--wow-circ, 220);
+  }
+  to {
+    stroke-dashoffset: var(--wow-offset, 0);
+  }
+}
+
+.wow-donut-segment {
+  animation: wowDonutDraw 700ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes wowConfettiFall {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, -10px, 0) rotate(0deg) scale(0.9);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--confetti-dx, 12px), 110px, 0) rotate(260deg) scale(1);
+  }
+}
+
+.wow-confetti-piece {
+  animation: wowConfettiFall 1600ms cubic-bezier(0.2, 0.8, 0.3, 1) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .demo-slide-enter,
   .demo-pop-in,
@@ -266,8 +329,13 @@ body::-webkit-scrollbar,
   .demo-bar-x,
   .demo-donut-arc,
   .demo-voice-bar,
-  .demo-step-active {
+  .demo-step-active,
+  .wow-fade-rise,
+  .wow-shimmer,
+  .wow-donut-segment,
+  .wow-confetti-piece {
     animation: none !important;
   }
 }
+
 

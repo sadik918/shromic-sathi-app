@@ -47,12 +47,13 @@ export function roundCurrency(value: number): number {
 export function formatBDT(amount: number, lang: Language = 'bn', showDecimals?: boolean): string {
   const safe = Number.isFinite(amount) ? amount : 0;
   const rounded = Math.round((safe + Number.EPSILON) * 100) / 100;
-  const hasPaisa = Math.abs(rounded - Math.trunc(rounded)) > 0.0001;
+  const normalized = Object.is(rounded, -0) || Math.abs(rounded) < 0.005 ? 0 : rounded;
+  const hasPaisa = Math.abs(normalized - Math.trunc(normalized)) > 0.0001;
   const displayDecimals = showDecimals !== undefined ? showDecimals : hasPaisa;
   const formatted = new Intl.NumberFormat('en-IN', {
     minimumFractionDigits: displayDecimals ? 2 : 0,
     maximumFractionDigits: displayDecimals ? 2 : 0,
-  }).format(rounded);
+  }).format(normalized);
 
   if (lang === 'bn') {
     return `৳ ${toBengaliDigits(formatted)}`;

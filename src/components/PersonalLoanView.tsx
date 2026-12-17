@@ -46,7 +46,7 @@ import {
   getTodayISO,
   summarizeAllPersonalLoans,
 } from '../utils/calculations';
-import { formatDateReadable, formatDateSlashDMY } from '../utils/i18n';
+import { formatDateReadable, formatDateSlashDMY, formatDateWithWeekday, formatMonthLabel } from '../utils/i18n';
 import { DateInputDMY } from './DateInputDMY';
 import { LoanPortfolioChartsCard } from './AnalyticsChartCards';
 import { buildLoanPortfolioAnalytics } from '../utils/homeAnalytics';
@@ -553,11 +553,11 @@ export const PersonalLoanView: React.FC = () => {
               {lang === 'bn' ? 'এই মাসে পেয়েছি' : 'Received This Month'}
             </span>
             <span className="text-[10px] font-bold text-teal-600 dark:text-teal-400">
-              {todayISO.slice(0, 7)}
+              {formatMonthLabel(todayISO.slice(0, 7), lang)}
             </span>
           </div>
           <p className="text-lg sm:text-2xl font-black text-teal-700 dark:text-teal-400 tabular-nums">
-            +{formatBDT(metrics.monthlyReceived, lang)}
+            {metrics.monthlyReceived > 0 ? `+${formatBDT(metrics.monthlyReceived, lang)}` : formatBDT(0, lang)}
           </p>
           <p className="text-[11px] text-slate-400 truncate">
             {lang === 'bn' ? 'পাওনা টাকা উদ্ধার করা হয়েছে' : 'Repayments collected this month'}
@@ -575,11 +575,11 @@ export const PersonalLoanView: React.FC = () => {
               {lang === 'bn' ? 'এই মাসে দিয়েছি' : 'Paid This Month'}
             </span>
             <span className="text-[10px] font-bold text-rose-600 dark:text-rose-400">
-              {todayISO.slice(0, 7)}
+              {formatMonthLabel(todayISO.slice(0, 7), lang)}
             </span>
           </div>
           <p className="text-lg sm:text-2xl font-black text-rose-600 dark:text-rose-400 tabular-nums">
-            -{formatBDT(metrics.monthlyPaid, lang)}
+            {metrics.monthlyPaid > 0 ? `-${formatBDT(metrics.monthlyPaid, lang)}` : formatBDT(0, lang)}
           </p>
           <p className="text-[11px] text-slate-400 truncate">
             {lang === 'bn' ? 'ধার শোধ করা হয়েছে' : 'Debts repaid this month'}
@@ -625,8 +625,8 @@ export const PersonalLoanView: React.FC = () => {
       {/* Primary Section Navigation Tabs */}
       <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
         {[
-          { id: 'lent', labelBn: 'টাকা পাব (Lent)', labelEn: 'Money Owed To Me', count: metrics.lentActiveCount },
-          { id: 'borrowed', labelBn: 'টাকা দেব (Borrowed)', labelEn: 'Money I Owe', count: metrics.borrowedActiveCount },
+          { id: 'lent', labelBn: 'টাকা পাব', labelEn: 'Money Owed To Me', count: metrics.lentActiveCount },
+          { id: 'borrowed', labelBn: 'টাকা দেব', labelEn: 'Money I Owe', count: metrics.borrowedActiveCount },
           {
             id: 'due_today',
             labelBn: 'আজকের পাওনা ও বকেয়া',
@@ -699,8 +699,8 @@ export const PersonalLoanView: React.FC = () => {
                 onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
                 className="w-full bg-transparent border-0 text-xs font-semibold text-slate-700 dark:text-slate-200 pr-1 focus:ring-0"
               >
-                <option value="all">{lang === 'bn' ? 'সকল স্ট্যাটাস' : 'All Status'}</option>
-                <option value="pending">{lang === 'bn' ? 'বকেয়া (Pending)' : 'Pending'}</option>
+                <option value="all">{lang === 'bn' ? 'সকল অবস্থা' : 'All Status'}</option>
+                <option value="pending">{lang === 'bn' ? 'বকেয়া' : 'Pending'}</option>
                 <option value="partially_repaid">{lang === 'bn' ? 'আংশিক শোধ' : 'Partial'}</option>
                 <option value="due_today">{lang === 'bn' ? 'আজকের মেয়াদের' : 'Due Today'}</option>
                 <option value="overdue">{lang === 'bn' ? 'মেয়াদোত্তীর্ণ' : 'Overdue'}</option>
@@ -830,7 +830,7 @@ export const PersonalLoanView: React.FC = () => {
                             ? 'আংশিক শোধ'
                             : 'Partially Repaid'
                           : lang === 'bn'
-                          ? 'বকেয়া (Pending)'
+                          ? 'বকেয়া'
                           : 'Pending'}
                       </span>
                     </div>
@@ -875,11 +875,11 @@ export const PersonalLoanView: React.FC = () => {
                     <div className="space-y-1">
                       <div className="flex justify-between text-[10px] text-slate-400 font-semibold">
                         <span>
-                          {lang === 'bn' ? 'পরিশোধের অগ্রগতি' : 'Repayment Progress'} ({pct}%)
+                          {lang === 'bn' ? 'পরিশোধের অগ্রগতি' : 'Repayment Progress'} ({formatNumber(pct, lang)}%)
                         </span>
                         <span>
                           {loan.transactionDate &&
-                            `${lang === 'bn' ? 'তারিখ:' : 'Date:'} ${formatDateSlashDMY(
+                            `${lang === 'bn' ? 'তারিখ:' : 'Date:'} ${formatDateWithWeekday(
                               loan.transactionDate,
                               lang
                             )}`}
@@ -901,14 +901,14 @@ export const PersonalLoanView: React.FC = () => {
 
                     {/* Meta Dates & Reason */}
                     <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1 border-t border-slate-100 dark:border-slate-800 gap-2">
-                      <span className="truncate max-w-[60%]">
+                      <span className="truncate max-w-[55%]">
                         {loan.reason || loan.notes || (lang === 'bn' ? 'সাধারণ লেনদেন' : 'General')}
                       </span>
 
                       {(loan.expectedRepaymentDate || loan.nextDueDate) && (
                         <span className="font-semibold tabular-nums shrink-0">
                           {lang === 'bn' ? 'মেয়াদ:' : 'Due:'}{' '}
-                          {formatDateReadable(
+                          {formatDateWithWeekday(
                             loan.expectedRepaymentDate || loan.nextDueDate || '',
                             lang
                           )}
