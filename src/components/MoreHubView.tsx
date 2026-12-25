@@ -84,6 +84,7 @@ import {
   type BackupBundle,
 } from '../utils/calculations';
 import { formatDateReadable, formatDateSlashDMY } from '../utils/i18n';
+import type { XonaHighlightTarget } from '../utils/xonaSourceTag';
 
 interface MoreHubViewProps {
   activeSubView: MoreSubView;
@@ -97,6 +98,7 @@ interface MoreHubViewProps {
   onChangeAlarmSubTab?: (subTab: 'alarm' | 'reminders') => void;
   contactsFactorySubTab?: 'contacts' | 'factory';
   onChangeContactsFactorySubTab?: (subTab: 'contacts' | 'factory') => void;
+  highlightTarget?: XonaHighlightTarget | null;
 }
 
 export const MoreHubView: React.FC<MoreHubViewProps> = ({
@@ -111,6 +113,7 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
   onChangeAlarmSubTab,
   contactsFactorySubTab = 'contacts',
   onChangeContactsFactorySubTab,
+  highlightTarget,
 }) => {
   const {
     user,
@@ -1205,6 +1208,7 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
               onChangeCalculatorSubTab?.('law');
               onChangeSubView('calculator');
             }}
+            highlightTarget={highlightTarget}
           />
         </Suspense>
       )}
@@ -1243,6 +1247,7 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
               onChangeCalculatorSubTab?.('law');
               onChangeSubView('calculator');
             }}
+            highlightTarget={highlightTarget}
           />
         </Suspense>
       )}
@@ -1263,7 +1268,7 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
       {/* 12. PERSONAL LOANS SUBVIEW */}
       {activeSubView === 'personal_loans' && (
         <Suspense fallback={<div className="py-12 text-center text-xs font-semibold text-slate-500">লোড হচ্ছে...</div>}>
-          <ExpensesView initialSubTab="loans" />
+          <ExpensesView initialSubTab="loans" highlightTarget={highlightTarget} />
         </Suspense>
       )}
 

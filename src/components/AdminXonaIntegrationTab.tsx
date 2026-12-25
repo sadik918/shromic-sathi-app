@@ -21,13 +21,12 @@ import {
   XONA_VOICE_OPTIONS,
   isBanglaVoiceAvailable,
   listAvailableXonaVoices,
-  normalizeTextForXonaTts,
-  pickXonaFemaleVoice,
   readXonaAdminDeviceVoice,
   writeXonaAdminDeviceVoice,
   type XonaAdminStatus,
   type XonaVoiceProfileId,
 } from '../utils/xonaGuide';
+import { playXonaSpeechWithFallback } from '../utils/xonaTts';
 import { getUnifiedIntegrationStatusMeta } from '../utils/integrationsHub';
 import { isSafeHttpsGatewayUrl } from '../utils/payverify';
 import {
@@ -96,24 +95,36 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
   const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [isPreviewingVoice, setIsPreviewingVoice] = useState(false);
   const [draftApiBaseUrl, setDraftApiBaseUrl] = useState(XONA_DEFAULT_WORKER_URL);
+  const previewAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     const syncVoices = () => {
       try {
-        setAvailableVoices(window.speechSynthesis.getVoices() || []);
+        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+          setAvailableVoices(window.speechSynthesis.getVoices() || []);
+        }
       } catch {
         setAvailableVoices([]);
       }
     };
     syncVoices();
-    window.speechSynthesis.addEventListener?.('voiceschanged', syncVoices);
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.addEventListener?.('voiceschanged', syncVoices);
+    }
     return () => {
-      window.speechSynthesis.removeEventListener?.('voiceschanged', syncVoices);
       try {
-        window.speechSynthesis.cancel();
+        previewAbortRef.current?.abort();
       } catch {
         // ignore
+      }
+      previewAbortRef.current = null;
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.removeEventListener?.('voiceschanged', syncVoices);
+        try {
+          window.speechSynthesis.cancel();
+        } catch {
+          // ignore
+        }
       }
     };
   }, []);
@@ -332,45 +343,61 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
     }
   };
 
-  const handlePreviewVoice = () => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      showError(isBn ? 'এই ব্রাউজারে ভয়েস পড়া সমর্থিত নয়।' : 'Speech synthesis not supported.');
-      return;
-    }
+  const handlePreviewVoice = async () => {
     if (isPreviewingVoice) {
-      window.speechSynthesis.cancel();
+      try {
+        previewAbortRef.current?.abort();
+      } catch {
+        // ignore
+      }
+      previewAbortRef.current = null;
+      try {
+        window.speechSynthesis?.cancel();
+      } catch {
+        // ignore
+      }
       setIsPreviewingVoice(false);
       return;
     }
+
     const voices =
-      availableVoices.length > 0 ? availableVoices : window.speechSynthesis.getVoices() || [];
+      availableVoices.length > 0
+        ? availableVoices
+        : typeof window !== 'undefined' && 'speechSynthesis' in window
+        ? window.speechSynthesis.getVoices() || []
+        : [];
     const profile =
       XONA_VOICE_OPTIONS.find((v) => v.id === draftVoice) || XONA_VOICE_OPTIONS[0];
     const spokenLang: 'bn' | 'en' = profile.langPref.toLowerCase().startsWith('en') ? 'en' : 'bn';
-    const sample = normalizeTextForXonaTts(
+    const sample =
       spokenLang === 'bn'
         ? 'আসসালামু আলাইকুম, আমি জোনা। আজ ২৫ ডিসেম্বর, শুক্রবার — আপনার আনুমানিক ওটি আয় ৳১২৮ টাকা।'
-        : 'Hello, I am জোনা. Today is 25 December, your estimated overtime pay is ৳128.',
-      spokenLang
-    );
-    window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(sample);
-    const chosen = pickXonaFemaleVoice(voices, draftVoice, spokenLang, draftDeviceVoice || undefined);
-    if (chosen) {
-      utter.voice = chosen;
-      utter.lang = chosen.lang;
-    } else {
-      utter.lang = spokenLang === 'bn' ? 'bn-BD' : 'en-US';
-      if (spokenLang === 'bn' && voices.length > 0) {
-        showError(isBn ? XONA_NO_BN_VOICE_NOTE_BN : XONA_NO_BN_VOICE_NOTE_EN);
+        : 'Hello, I am জোনা. Today is 25 December, your estimated overtime pay is ৳128.';
+
+    const controller = new AbortController();
+    previewAbortRef.current = controller;
+    setIsPreviewingVoice(true);
+
+    try {
+      await playXonaSpeechWithFallback({
+        text: sample,
+        lang: spokenLang,
+        profileId: draftVoice,
+        rate: spokenLang === 'bn' ? 0.95 : profile.rate,
+        preferredDeviceVoice: draftDeviceVoice || undefined,
+        workerUrl: draftApiBaseUrl || status.apiBaseUrl,
+        voices,
+        signal: controller.signal,
+        onMissingBnVoiceTextOnly: () => {
+          showError(isBn ? XONA_NO_BN_VOICE_NOTE_BN : XONA_NO_BN_VOICE_NOTE_EN);
+        },
+      });
+    } finally {
+      if (previewAbortRef.current === controller) {
+        previewAbortRef.current = null;
+        setIsPreviewingVoice(false);
       }
     }
-    utter.rate = spokenLang === 'bn' ? 0.95 : profile.rate;
-    utter.pitch = spokenLang === 'bn' ? 1.05 : profile.pitch;
-    utter.onstart = () => setIsPreviewingVoice(true);
-    utter.onend = () => setIsPreviewingVoice(false);
-    utter.onerror = () => setIsPreviewingVoice(false);
-    window.speechSynthesis.speak(utter);
   };
 
   const cardSurface =

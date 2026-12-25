@@ -11,9 +11,12 @@ import {
   XONA_FALLBACK_MODEL,
   XONA_PRIMARY_MODEL,
   XONA_RETRYING_BN,
+  XONA_WORKER_DETAILED_MAX_TOKENS,
   XONA_WORKER_DOWN_REPLY_BN,
+  XONA_WORKER_MAX_TOKENS,
   XONA_POLITE_UNKNOWN_BN,
   answerXonaFromInAppGuide,
+  buildXonaBanglaFallback,
   buildXonaCancelReply,
   buildXonaGreeting,
   buildXonaNaturalConversationReply,
@@ -23,6 +26,7 @@ import {
   buildXonaWorkerSystemPrompt,
   clampXonaVoiceRate,
   clearXonaQueue,
+  coerceShortXonaReply,
   detectXonaReplyLanguage,
   dismissXonaBnVoiceNote,
   enqueueXonaMessage,
@@ -32,7 +36,10 @@ import {
   getXonaHiddenStorageKey,
   hasBengaliScript,
   isBanglaVoiceAvailable,
+  isEnglishReplyToBanglaInput,
+  isFullEnglishSentence,
   isXonaBnVoiceNoteDismissed,
+  isXonaDetailedRequest,
   isXonaGuideQuestion,
   isXonaNavStubReply,
   isXonaSmallTalkOrGreeting,
@@ -56,14 +63,32 @@ import {
   type XonaConversationTurn,
 } from './xonaGuide.ts';
 import {
+  XONA_SOURCE_BADGE_BN,
+  XONA_SOURCE_MARKER,
+  appendXonaSourceMarker,
+  isRecordAddedByXona,
+  preserveXonaSourceMarkerOnEdit,
+  stripXonaSourceMarker,
+} from './xonaSourceTag.ts';
+import { cleanExpenseDescriptionForDisplay } from './expensesV2.ts';
+import { parseReminderWithRepeat } from './alarmReminderV2.ts';
+import {
+  XONA_TTS_PRIMARY_MODEL,
   buildXonaAdminStatus,
   buildXonaHealthResponse,
   buildXonaPublicConfig,
+  clearXonaServerTtsCache,
   createXonaRuntimeState,
   generateXonaReply,
+  synthesizeXonaSpeech,
   testXonaConnection,
   updateXonaAdminConfig,
 } from './xonaServer.ts';
+import {
+  clearXonaTtsCaches,
+  fetchXonaTtsAudio,
+  playXonaSpeechWithFallback,
+} from './xonaTts.ts';
 import { buildXonaUserDataSummary, parseXonaIntent } from './xonaActions.ts';
 
 test('Xona assistant name is জোনা and TTS normalizes pronunciation away from সোনা/Xona', () => {
@@ -451,12 +476,13 @@ test('Prompt 62: language mirror detects Bangla, Banglish, English, and dominant
   assert.equal(detectXonaReplyLanguage('bazar 500 taka', 'en'), 'bn');
   assert.equal(detectXonaReplyLanguage('amar salary koto hoy?', 'en'), 'bn');
 
-  // Pure or dominant English mirrors to 'en' even when fallback is 'bn'
+  // Pure full English sentence mirrors to 'en' even when fallback is 'bn';
+  // mixed Bangla+English and single-word greetings stay Bangla-first ('bn') per Prompt 75
   assert.equal(detectXonaReplyLanguage('How does salary work?', 'bn'), 'en');
   assert.equal(detectXonaReplyLanguage('Open attendance tab', 'bn'), 'en');
   assert.equal(detectXonaReplyLanguage('Today 2 hours overtime', 'bn'), 'en');
-  assert.equal(detectXonaReplyLanguage('How do I check my বেতন?', 'bn'), 'en');
-  assert.equal(detectXonaReplyLanguage('Hello', 'bn'), 'en');
+  assert.equal(detectXonaReplyLanguage('How do I check my বেতন?', 'bn'), 'bn');
+  assert.equal(detectXonaReplyLanguage('Hello', 'bn'), 'bn');
 
   // Neutral / numbers-only keeps fallback (default 'bn')
   assert.equal(detectXonaReplyLanguage('1500'), 'bn');
@@ -1230,6 +1256,583 @@ test('Prompt 71: typo-tolerant guide, broken Banglish greeting/language mirror, 
   });
   assert.ok(sys.includes('ঠিক বুঝতে পারিনি'));
 });
+
+test('Prompt 72: Bangla Worker/Gemini TTS works without device Bangla voice, caches phrases, preserves English, and enforces strict fallback order', async () => {
+  clearXonaTtsCaches();
+  clearXonaServerTtsCache();
+
+  // Valid minimal fake WAV header (> 64 bytes)
+  const fakeWavBytes = new Uint8Array(128);
+  fakeWavBytes.set([0x52, 0x49, 0x46, 0x46]); // 'RIFF'
+  const fakeWavB64 = Buffer.from(fakeWavBytes).toString('base64');
+
+  const enOnlyVoices = [
+    { name: 'Google US English', lang: 'en-US', voiceURI: 'en-us' },
+  ] as unknown as SpeechSynthesisVoice[];
+  const withBnVoices = [
+    { name: 'Google US English', lang: 'en-US', voiceURI: 'en-us' },
+    {
+      name: 'Microsoft Nabanita Online (Natural) - Bengali (Bangladesh)',
+      lang: 'bn-BD',
+      voiceURI: 'bn-bd-nabanita',
+    },
+  ] as unknown as SpeechSynthesisVoice[];
+
+  // 1. Device has NO Bangla voice -> Worker POST /xona/tts { text, lang } speaks normalized Bangla numbers/dates!
+  const workerPayloads: Array<{ url: string; body: Record<string, unknown> }> = [];
+  let playedAudioChunks = 0;
+  let synthCalledForBn = 0;
+  let missingNoteCount = 0;
+
+  const workerSuccessFetch: typeof fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body || '{}'));
+    workerPayloads.push({ url: String(url), body });
+    return new Response(fakeWavBytes, {
+      status: 200,
+      headers: { 'Content-Type': 'audio/wav' },
+    });
+  }) as typeof fetch;
+
+  const resBnWorker = await playXonaSpeechWithFallback({
+    text: 'আজ ২৫ ডিসেম্বর, শুক্রবার — ওটি আয় ৳১২৮ টাকা।',
+    lang: 'bn',
+    voices: enOnlyVoices, // NO Bangla voice installed on device!
+    bypassWorkerCooldown: true,
+    fetchImpl: workerSuccessFetch,
+    playAudioBytesImpl: async ({ bytes }) => {
+      assert.ok(bytes.byteLength >= 128);
+      playedAudioChunks += 1;
+      return true;
+    },
+    speakSynthesisImpl: async () => {
+      synthCalledForBn += 1;
+      return true;
+    },
+    onMissingBnVoiceTextOnly: () => {
+      missingNoteCount += 1;
+    },
+  });
+
+  assert.equal(resBnWorker.ok, true);
+  assert.equal(resBnWorker.used, 'worker');
+  assert.equal(playedAudioChunks, 1);
+  assert.equal(synthCalledForBn, 0);
+  assert.equal(missingNoteCount, 0);
+  assert.ok(workerPayloads[0].url.endsWith('/xona/tts'));
+  assert.equal(workerPayloads[0].body.lang, 'bn');
+  assert.ok(String(workerPayloads[0].body.text).includes('২৫ ডিসেম্বর'));
+  assert.ok(String(workerPayloads[0].body.text).includes('১২৮ টাকা'));
+  assert.ok(!String(workerPayloads[0].body.text).includes('৳'));
+
+  // 2. Repeated phrase hits client cache with ZERO extra fetch calls
+  const resCached = await playXonaSpeechWithFallback({
+    text: 'আজ ২৫ ডিসেম্বর, শুক্রবার — ওটি আয় ৳১২৮ টাকা।',
+    lang: 'bn',
+    voices: enOnlyVoices,
+    fetchImpl: async () => {
+      throw new Error('Should not fetch when phrase is cached');
+    },
+    playAudioBytesImpl: async () => {
+      playedAudioChunks += 1;
+      return true;
+    },
+  });
+  assert.equal(resCached.ok, true);
+  assert.equal(resCached.used, 'cache');
+  assert.equal(playedAudioChunks, 2);
+
+  // 3. Fallback step 2: Worker/Server down + Device HAS Bangla voice -> speaks via device bn female voice
+  clearXonaTtsCaches();
+  const downFetch: typeof fetch = (async () => new Response('down', { status: 503 })) as typeof fetch;
+  let pickedVoiceName = '';
+  const resDeviceBn = await playXonaSpeechWithFallback({
+    text: 'বলুন, শুনছি।',
+    lang: 'bn',
+    voices: withBnVoices,
+    bypassWorkerCooldown: true,
+    fetchImpl: downFetch,
+    playAudioBytesImpl: async () => false,
+    speakSynthesisImpl: async ({ voice }) => {
+      pickedVoiceName = voice?.name || '';
+      return true;
+    },
+    onMissingBnVoiceTextOnly: () => {
+      missingNoteCount += 1;
+    },
+  });
+  assert.equal(resDeviceBn.ok, true);
+  assert.equal(resDeviceBn.used, 'device_bn');
+  assert.ok(pickedVoiceName.includes('Nabanita'));
+  assert.equal(missingNoteCount, 0);
+
+  // 4. Fallback step 3: Worker/Server down + Device has NO Bangla voice -> NEVER falls back to English synth; shows one-time text note cleanly
+  clearXonaTtsCaches();
+  let spokenWrongEnglishVoice = false;
+  const resTextOnly = await playXonaSpeechWithFallback({
+    text: 'হাজিরা হিসাব দেখাচ্ছি।',
+    lang: 'bn',
+    voices: enOnlyVoices,
+    bypassWorkerCooldown: true,
+    fetchImpl: downFetch,
+    speakSynthesisImpl: async () => {
+      spokenWrongEnglishVoice = true;
+      return true;
+    },
+    onMissingBnVoiceTextOnly: () => {
+      missingNoteCount += 1;
+    },
+  });
+  assert.equal(resTextOnly.ok, false);
+  assert.equal(resTextOnly.used, 'text_only');
+  assert.equal(spokenWrongEnglishVoice, false);
+  assert.equal(missingNoteCount, 1);
+
+  // 5. English voice still works cleanly offline via device_en
+  let spokeEnglishName = '';
+  const resEn = await playXonaSpeechWithFallback({
+    text: 'Your overtime pay is ৳128.',
+    lang: 'en',
+    voices: enOnlyVoices,
+    fetchImpl: downFetch,
+    speakSynthesisImpl: async ({ voice, text }) => {
+      spokeEnglishName = `${voice?.name || ''}:${text}`;
+      return true;
+    },
+  });
+  assert.equal(resEn.ok, true);
+  assert.equal(resEn.used, 'device_en');
+  assert.ok(spokeEnglishName.includes('Google US English'));
+  assert.ok(spokeEnglishName.includes('128 taka'));
+
+  // 6. Interrupt / AbortController stops immediately WITHOUT triggering missing-voice error note
+  clearXonaTtsCaches();
+  const stopCtrl = new AbortController();
+  let abortMissingNote = 0;
+  const slowFetch: typeof fetch = (async (_url, init) => {
+    return await new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new Error('Aborted')), { once: true });
+    });
+  }) as typeof fetch;
+  setTimeout(() => stopCtrl.abort(), 10);
+  const abortedRes = await playXonaSpeechWithFallback({
+    text: 'এটি থামানো হবে।',
+    lang: 'bn',
+    voices: enOnlyVoices,
+    bypassWorkerCooldown: true,
+    signal: stopCtrl.signal,
+    fetchImpl: slowFetch,
+    onMissingBnVoiceTextOnly: () => {
+      abortMissingNote += 1;
+    },
+  });
+  assert.equal(abortedRes.aborted, true);
+  assert.equal(abortMissingNote, 0);
+
+  // 7. Server synthesizeXonaSpeech: falls back from 404 Worker -> Gemini Flash TTS (gemini-3.8-flash-lite-tts) & caches
+  const origFetch = globalThis.fetch;
+  try {
+    clearXonaServerTtsCache();
+    globalThis.fetch = (async () => new Response('Not Found', { status: 404 })) as typeof fetch;
+    const state = createXonaRuntimeState();
+    let geminiCalls = 0;
+    let requestedModel = '';
+    const synthRes = await synthesizeXonaSpeech(state, {
+      text: 'হয়ে গেছে! আজ ২৫ ডিসেম্বর।',
+      lang: 'bn',
+      bypassCooldown: true,
+      audioAi: {
+        interactions: {
+          create: async (params) => {
+            geminiCalls += 1;
+            requestedModel = String(params.model || '');
+            return { output_audio: { data: fakeWavB64, mime_type: 'audio/wav' } };
+          },
+        },
+      },
+    });
+    assert.equal(synthRes.ok, true);
+    if (synthRes.ok) {
+      assert.equal(synthRes.source, 'gemini_tts');
+      assert.equal(requestedModel, XONA_TTS_PRIMARY_MODEL);
+      assert.equal(synthRes.mimeType, 'audio/wav');
+      assert.ok(synthRes.audioBuffer.length >= 128);
+    }
+
+    // Second identical server request serves from server LRU cache without calling Gemini again
+    const cachedServerRes = await synthesizeXonaSpeech(state, {
+      text: 'হয়ে গেছে! আজ ২৫ ডিসেম্বর।',
+      lang: 'bn',
+      audioAi: {
+        interactions: {
+          create: async () => {
+            geminiCalls += 1;
+            return {};
+          },
+        },
+      },
+    });
+    assert.equal(cachedServerRes.ok, true);
+    if (cachedServerRes.ok) assert.equal(cachedServerRes.source, 'cache');
+    assert.equal(geminiCalls, 1);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // Verify direct fetchXonaTtsAudio supports base64 JSON Worker response format too
+  clearXonaTtsCaches();
+  const jsonWorkerFetch: typeof fetch = (async () =>
+    new Response(JSON.stringify({ audioBase64: fakeWavB64, mimeType: 'audio/wav' }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })) as typeof fetch;
+  const jsonTts = await fetchXonaTtsAudio({
+    text: 'বলুন, শুনছি',
+    lang: 'bn',
+    bypassWorkerCooldown: true,
+    fetchImpl: jsonWorkerFetch,
+  });
+  assert.equal(jsonTts.ok, true);
+  if (jsonTts.ok) {
+    assert.equal(jsonTts.source, 'worker');
+    assert.equal(jsonTts.mimeType, 'audio/wav');
+  }
+});
+
+test('Prompt 73: voice text strips /, *, #, -, URLs, markdown cleanly; replies stay short unless বিস্তারিত requested', async () => {
+  // 1. Voice text cleaning: NEVER leave /, *, #, -, URLs, markdown clutter, or emoji symbols
+  const ttsSample1 = normalizeTextForXonaTts('হাজিরা/ওভারটাইম হিসাব — **৳128/ঘণ্টা** · #গাইড · step-by-step 🚀', 'bn');
+  assert.ok(!/[/*#\-]/.test(ttsSample1), `Unexpected symbol in cleaned TTS: ${ttsSample1}`);
+  assert.ok(ttsSample1.includes('হাজিরা বা ওভারটাইম'));
+  assert.ok(ttsSample1.includes('১২৮ টাকা প্রতি ঘণ্টা'));
+  assert.ok(ttsSample1.includes('step by step'));
+
+  const ttsSample2 = normalizeTextForXonaTts(
+    'বিস্তারিত দেখুন [সহায়তা গাইড](https://example.com/help?a=1) অথবা www.example.com/docs এবং ১০০-২০০ টাকা।',
+    'bn'
+  );
+  assert.ok(!/[/*#\-]|https?:\/\/|www\./i.test(ttsSample2), `Unexpected URL/symbol: ${ttsSample2}`);
+  assert.ok(ttsSample2.includes('সহায়তা গাইড'));
+
+  const ttsSampleEn = normalizeTextForXonaTts('Use OT/Salary *rate* #1 - $50/hr', 'en');
+  assert.ok(!/[/*#\-]/.test(ttsSampleEn), `Unexpected symbol in EN TTS: ${ttsSampleEn}`);
+  assert.ok(ttsSampleEn.includes('OT or Salary'));
+  assert.ok(ttsSampleEn.includes('per hour'));
+
+  // 2. Short normal guide vs expanded when user asks "বিস্তারিত"
+  const shortGuide = answerXonaFromInAppGuide({
+    question: 'হাজিরা কীভাবে ব্যবহার করবো?',
+    activeTab: 'attendance',
+    lang: 'bn',
+  });
+  assert.equal(shortGuide.isUnknown, false);
+  const shortStepMatches = shortGuide.reply.match(/^[0-9০-৯]+\./gm) || [];
+  assert.ok(shortStepMatches.length <= 2, `Expected concise guide (<=2 steps), got ${shortStepMatches.length}`);
+
+  assert.equal(isXonaDetailedRequest('হাজিরা কীভাবে ব্যবহার করবো বিস্তারিত বলো'), true);
+  assert.equal(isXonaDetailedRequest('হাজিরা কীভাবে ব্যবহার করবো?'), false);
+
+  const detailedGuide = answerXonaFromInAppGuide({
+    question: 'হাজিরা কীভাবে ব্যবহার করবো বিস্তারিত বলো',
+    activeTab: 'attendance',
+    lang: 'bn',
+  });
+  const detailedStepMatches = detailedGuide.reply.match(/^[0-9০-৯]+\./gm) || [];
+  assert.ok(detailedStepMatches.length > 2, 'Expected full guide steps when বিস্তারিত is asked');
+
+  // 3. Greeting is crisp 1-2 lines and coerceShortXonaReply caps bloated multi-line replies
+  const hiRes = buildXonaNaturalConversationReply({
+    message: 'হাই',
+    history: [],
+    activeTab: 'dashboard',
+    replyLang: 'bn',
+  });
+  assert.equal(hiRes?.handled, true);
+  assert.ok((hiRes?.reply.split('\n').length || 0) <= 3);
+
+  const bloated = ['লাইন ১।', 'লাইন ২।', 'লাইন ৩।', 'লাইন ৪।', 'লাইন ৫।', 'লাইন ৬।'].join('\n');
+  assert.equal(coerceShortXonaReply(bloated, false).split('\n').length, 4);
+  assert.equal(coerceShortXonaReply(bloated, true).split('\n').length, 6);
+
+  // 4. Worker payload sends compact maxTokens (220 normal / 420 detailed) & short system prompt
+  const sysPromptShort = buildXonaWorkerSystemPrompt({ lang: 'bn', activeTab: 'dashboard' });
+  assert.ok(sysPromptShort.includes('SHORT'));
+  assert.ok(sysPromptShort.includes('বিস্তারিত'));
+
+  const originalFetch = globalThis.fetch;
+  try {
+    const sentPayloads: Array<{ maxTokens?: number; max_output_tokens?: number }> = [];
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      sentPayloads.push(JSON.parse(String(init?.body || '{}')));
+      return new Response(JSON.stringify({ reply: 'অবশ্যই, সাহায্য করছি!', model: XONA_PRIMARY_MODEL }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const state = createXonaRuntimeState();
+    updateXonaAdminConfig(state, 'admin_test', {
+      enabled: true,
+      apiBaseUrl: 'https://shromik-sathi.sadikulislam45974.workers.dev',
+    });
+
+    await generateXonaReply(state, {
+      question: 'আজকে আবহাওয়া কেমন মনে হচ্ছে?',
+      activeTab: 'dashboard',
+      lang: 'bn',
+      skipLocalGuide: true,
+      retryDelaysMs: [1, 1],
+    });
+    assert.equal(sentPayloads[0]?.maxTokens, XONA_WORKER_MAX_TOKENS);
+    assert.equal(sentPayloads[0]?.max_output_tokens, XONA_WORKER_MAX_TOKENS);
+
+    await generateXonaReply(state, {
+      question: 'গার্মেন্টস শ্রম আইনের ছুটি সম্পর্কে বিস্তারিত বলো',
+      activeTab: 'dashboard',
+      lang: 'bn',
+      skipLocalGuide: true,
+      retryDelaysMs: [1, 1],
+    });
+    assert.equal(sentPayloads[1]?.maxTokens, XONA_WORKER_DETAILED_MAX_TOKENS);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Prompt 74: compact glassy confirm card preserves slide-up animation, internal max-h scroll, compact buttons & all testids', () => {
+  const cardSource = fs.readFileSync(path.join(process.cwd(), 'src/components/XonaActionCard.tsx'), 'utf8');
+  const cssSource = fs.readFileSync(path.join(process.cwd(), 'src/index.css'), 'utf8');
+
+  assert.ok(cssSource.includes('@keyframes xonaCardSlideUp') && cssSource.includes('.xona-card-slide-up'));
+  assert.ok(cardSource.includes('xona-card-slide-up'));
+  assert.ok(cardSource.includes('rounded-[20px]'));
+  assert.ok(cardSource.includes('backdrop-blur-md'));
+  assert.ok(cardSource.includes('max-h-[54dvh]'));
+  assert.ok(cardSource.includes('min-h-[44px]'));
+  assert.ok(cardSource.includes('max-h-[115px] overflow-y-auto'));
+
+  for (const tid of [
+    'xona-confirm-card',
+    'xona-confirm-date-chip',
+    'xona-confirm-hero',
+    'xona-confirm-question',
+    'xona-bazar-items',
+    'xona-old-vs-new',
+    'xona-friday-work-chip',
+    'xona-friday-holiday-chip',
+    'xona-future-warning',
+    'xona-confirm-yes-btn',
+    'xona-confirm-edit-btn',
+    'xona-confirm-no-btn',
+  ]) {
+    assert.ok(cardSource.includes(tid), `Missing testid ${tid} in XonaActionCard.tsx`);
+  }
+});
+
+test('Prompt 75: Bangla-first default always, normal duty/small talk, and automatic English->Bangla regeneration', async () => {
+  // 1. Default Bangla ALWAYS — English ONLY for real full English sentences
+  assert.equal(detectXonaReplyLanguage('hi', 'en'), 'bn');
+  assert.equal(detectXonaReplyLanguage('Hello!', 'en'), 'bn');
+  assert.equal(detectXonaReplyLanguage('kemon acho?', 'en'), 'bn');
+  assert.equal(detectXonaReplyLanguage('ajke duty kemon?', 'en'), 'bn');
+  assert.equal(detectXonaReplyLanguage('How do I check my বেতন?', 'bn'), 'bn');
+  assert.equal(detectXonaReplyLanguage('হাই জোনা', 'en'), 'bn');
+
+  assert.equal(isFullEnglishSentence('How does salary calculation work?'), true);
+  assert.equal(detectXonaReplyLanguage('How does salary calculation work?', 'bn'), 'en');
+  assert.equal(detectXonaReplyLanguage('Please show my overtime report', 'bn'), 'en');
+
+  // 2. Normal friendly everyday human small talk (duty, fatigue, casual) in short Bangla
+  const dutyTalk = buildXonaNaturalConversationReply({
+    message: 'আজ ডিউটি থেকে ফিরলাম',
+    history: [],
+    activeTab: 'dashboard',
+    replyLang: 'bn',
+  });
+  assert.equal(dutyTalk?.handled, true);
+  assert.equal(dutyTalk?.category, 'smalltalk');
+  assert.ok(hasBengaliScript(dutyTalk?.reply || ''));
+
+  const howTalk = buildXonaNaturalConversationReply({
+    message: 'kemon acho?',
+    history: [],
+    activeTab: 'dashboard',
+    replyLang: detectXonaReplyLanguage('kemon acho?', 'en'),
+  });
+  assert.equal(howTalk?.handled, true);
+  assert.ok(hasBengaliScript(howTalk?.reply || ''));
+
+  // 3. Detects English reply to Bangla input & Worker regenerates in Bangla automatically
+  assert.equal(isEnglishReplyToBanglaInput('Sure, I can help you with your shift today.', 'bn'), true);
+  assert.equal(isEnglishReplyToBanglaInput('অবশ্যই, আমি আজ আপনার কাজে সাহায্য করছি।', 'bn'), false);
+  assert.equal(isEnglishReplyToBanglaInput('Sure, I can help.', 'en'), false);
+
+  const originalFetch = globalThis.fetch;
+  try {
+    let callCount = 0;
+    globalThis.fetch = (async () => {
+      callCount += 1;
+      if (callCount === 1) {
+        // Simulates misbehaving AI returning English to Bangla input
+        return new Response(
+          JSON.stringify({
+            reply: 'Yes, factory overtime is calculated based on your basic salary rate.',
+            model: XONA_PRIMARY_MODEL,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          reply: 'হ্যাঁ, মূল বেতন অনুযায়ী ওভারটাইম হিসাব হয়। আপনার কি আজকের ওটি যোগ করবো?',
+          model: XONA_PRIMARY_MODEL,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const state = createXonaRuntimeState();
+    updateXonaAdminConfig(state, 'admin_test', {
+      enabled: true,
+      apiBaseUrl: 'https://shromik-sathi.sadikulislam45974.workers.dev',
+    });
+
+    const regenRes = await generateXonaReply(state, {
+      question: 'আচ্ছা বলো তো কারখানায় সাধারণত ছুটির দিনে কাজ করলে কীভাবে হিসাব হয়?',
+      activeTab: 'overtime',
+      lang: 'bn',
+      skipLocalGuide: true,
+      retryDelaysMs: [1, 1],
+    });
+    assert.equal(callCount, 2, 'Should trigger 1 automatic Bangla regeneration call');
+    assert.equal(hasBengaliScript(regenRes.reply), true);
+    assert.equal(isEnglishReplyToBanglaInput(regenRes.reply, 'bn'), false);
+
+    // Even if regeneration also returns English, safety-net Bangla fallback prevents English leak
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ reply: 'Sorry, here is an English paragraph anyway.', model: XONA_PRIMARY_MODEL }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch;
+
+    const safeFallbackRes = await generateXonaReply(state, {
+      question: 'আরেকটা প্রশ্ন বলো তো?',
+      activeTab: 'expenses',
+      lang: 'bn',
+      skipLocalGuide: true,
+      retryDelaysMs: [1, 1],
+    });
+    assert.equal(hasBengaliScript(safeFallbackRes.reply), true);
+    assert.equal(
+      safeFallbackRes.reply.includes('খরচ') || safeFallbackRes.reply.includes('শুনছি'),
+      true
+    );
+    assert.ok(hasBengaliScript(buildXonaBanglaFallback('টেস্ট', 'dashboard')));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Prompt 76: zero unsolicited tab lecture/entry pushing on greeting & casual talk; guide only on explicit how-to ask', () => {
+  // 1. Widget greeting with mentionTab:false must be warm/natural with zero tab push
+  const greeting = buildXonaGreeting({
+    guideLabelBn: 'হাজিরা ও ওভারটাইম',
+    guideLabelEn: 'Attendance & Overtime',
+    lang: 'bn',
+    userName: 'রফিক',
+    seed: 1,
+    mentionTab: false,
+  });
+  assert.ok(greeting.includes('রফিক'));
+  assert.ok(!greeting.includes('হাজিরা ও ওভারটাইম'));
+  assert.ok(!/উপস্থিত|ওভারটাইম|খরচ যোগ/.test(greeting));
+
+  // 2. Casual human turns stay conversational without pushing entry categories
+  for (const msg of ['হাই', 'কেমন আছো?', 'আমি ভালো আছি', 'হুম']) {
+    const conv = buildXonaNaturalConversationReply({
+      message: msg,
+      history: [],
+      activeTab: 'attendance',
+      replyLang: 'bn',
+      seed: 2,
+    });
+    assert.equal(conv?.handled, true);
+    assert.ok(!/হাজিরা দিন|ওভারটাইম যোগ|খরচ যোগ/.test(conv?.reply || ''));
+  }
+
+  // 3. Guide question detection stays scoped to how-to / app capability questions
+  assert.equal(isXonaGuideQuestion('কীভাবে ওভারটাইম লিখবো?'), true);
+  assert.equal(isXonaGuideQuestion('অ্যাপে কী কী করা যায়?'), true);
+  assert.equal(isXonaGuideQuestion('আজ ২০০০ টাকা বাজার করছি'), false);
+  assert.equal(isXonaGuideQuestion('এই মাসের রিপোর্ট দেখাও'), false);
+
+  // 4. Worker system prompt explicitly forbids unsolicited tab lectures
+  const sysPrompt = buildXonaWorkerSystemPrompt({
+    lang: 'bn',
+    activeTab: 'attendance',
+  });
+  assert.ok(/NEVER lecture|unsolicited|casual/i.test(sysPrompt));
+
+  // 5. Widget opens with mentionTab:false and has no unsolicited guide hijack fallback
+  const widgetSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/components/XonaAssistantWidget.tsx'),
+    'utf8'
+  );
+  assert.ok(widgetSrc.includes('mentionTab: false'));
+  assert.ok(!widgetSrc.includes('// 3. Built-in guide fallback before calling Worker'));
+});
+
+test('Prompt 77: xonaSourceTag marker lifecycle, display/edit stripping, deterministic att preservation & ledger View+Badge wiring', () => {
+  // 1. Source tag append, strip, detect, and preserve-on-edit
+  const stamped = appendXonaSourceMarker('বাজার', 240);
+  assert.equal(stamped, `বাজার ${XONA_SOURCE_MARKER}`);
+  assert.equal(stripXonaSourceMarker(stamped), 'বাজার');
+  assert.equal(isRecordAddedByXona('expense_xona_abc', 'চাল'), true);
+  assert.equal(isRecordAddedByXona('att_20261225', 'উপস্থিত [জোনা]'), true);
+  assert.equal(isRecordAddedByXona('att_20261225', 'উপস্থিত'), false);
+
+  assert.equal(preserveXonaSourceMarkerOnEdit('নতুন নোট', true, 240), `নতুন নোট ${XONA_SOURCE_MARKER}`);
+  assert.equal(preserveXonaSourceMarkerOnEdit('সাধারণ নোট', false, 240), 'সাধারণ নোট');
+
+  // Truncation protection preserves marker under Firestore 240-char ceiling
+  const longText = 'ক'.repeat(260);
+  const clippedStamp = appendXonaSourceMarker(longText, 240);
+  assert.ok(clippedStamp.length <= 240);
+  assert.ok(clippedStamp.endsWith(XONA_SOURCE_MARKER));
+
+  // 2. Expense display cleaner & reminder parser hide internal [জোনা] marker cleanly
+  assert.equal(cleanExpenseDescriptionForDisplay('বাজার [জোনা]', 'food', 'bn'), 'বাজার');
+  const parsedRem = parseReminderWithRepeat({
+    category: 'bill_payment',
+    dueDate: '2026-12-28',
+    notes: 'বিদ্যুৎ বিল [জোনা]',
+  });
+  assert.equal(parsedRem.cleanNotes, 'বিদ্যুৎ বিল');
+
+  // 3. Saved card + Ledger views expose "হিসাবে দেখুন", "জোনা দিয়ে যোগ" badge, and highlightTarget hooks
+  const cardSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/XonaActionCard.tsx'), 'utf8');
+  const widgetSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/XonaAssistantWidget.tsx'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.ok(cardSrc.includes('data-testid="xona-saved-view-btn"'));
+  assert.ok(widgetSrc.includes("ctaLabelBn: 'হিসাবে দেখুন'"));
+  assert.ok(appSrc.includes('skipNextScrollTopRef'));
+
+  for (const viewFile of [
+    'src/components/ExpensesView.tsx',
+    'src/components/PersonalLoanView.tsx',
+    'src/components/AttendanceView.tsx',
+    'src/components/SalaryView.tsx',
+    'src/components/AlarmView.tsx',
+  ]) {
+    const src = fs.readFileSync(path.join(process.cwd(), viewFile), 'utf8');
+    assert.ok(src.includes('data-testid="xona-entry-badge"'), `${viewFile} missing xona-entry-badge`);
+    assert.ok(src.includes('XONA_SOURCE_BADGE_BN'), `${viewFile} missing XONA_SOURCE_BADGE_BN`);
+    assert.ok(src.includes('scrollIntoView'), `${viewFile} missing highlight scrollIntoView`);
+  }
+  assert.ok(XONA_SOURCE_BADGE_BN.includes('জোনা'));
+});
+
+
+
 
 
 

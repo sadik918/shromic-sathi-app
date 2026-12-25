@@ -9,6 +9,7 @@ import { resolveWorkerShiftForDate, shiftDateISO, toBengaliDigits } from './calc
 import { computeSalaryDayCountdown } from './homeDashboardV2';
 import { formatDateWithWeekday, getWeekdayName } from './i18n';
 import type { AccurateBstTimeInfo } from './networkTime';
+import { stripXonaSourceMarker } from './xonaSourceTag';
 
 export type AlarmReminderSubTab = 'alarm' | 'reminders';
 
@@ -485,7 +486,9 @@ export function parseReminderWithRepeat(
     ? (repeatMatch[1] as ReminderRepeatOption)
     : 'none';
   const isDocExpiry = /\[DOC_EXP\]/.test(raw);
-  const cleanNotes = raw.replace(REPEAT_TAG_RE, ' ').replace(DOC_EXPIRY_TAG_RE, ' ').replace(/\s{2,}/g, ' ').trim();
+  const cleanNotes = stripXonaSourceMarker(
+    raw.replace(REPEAT_TAG_RE, ' ').replace(DOC_EXPIRY_TAG_RE, ' ')
+  );
 
   return {
     ...parsed,

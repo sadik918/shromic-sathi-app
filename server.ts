@@ -19,6 +19,7 @@ import {
 } from './src/utils/payverifyServer.ts';
 import {
   buildPayVerifyReceiptHtml,
+  isSafeHttpsGatewayUrl,
   type PayVerifyMethodKey,
 } from './src/utils/payverify.ts';
 import {
@@ -29,11 +30,20 @@ import {
   generateXonaReply,
   getDefaultXonaState,
   recordXonaUsageEvent,
+  synthesizeXonaSpeech,
   testXonaConnection,
   updateXonaAdminConfig,
+  type XonaAudioAiClient,
 } from './src/utils/xonaServer.ts';
 import {
+  XONA_WORKER_DETAILED_MAX_TOKENS,
+  XONA_WORKER_MAX_TOKENS,
+  buildXonaBanglaFallback,
   buildXonaWorkerSystemPrompt,
+  coerceShortXonaReply,
+  hasBengaliScript,
+  isEnglishReplyToBanglaInput,
+  isXonaDetailedRequest,
   type XonaConversationTurn,
 } from './src/utils/xonaGuide.ts';
 import {
@@ -53,6 +63,23 @@ import {
 } from './src/utils/integrationsHub.ts';
 
 dotenv.config();
+
+// Dedicated v1beta audioAi client for Gemini Flash TTS (speech_and_audio.md)
+const VALID_GEMINI_AUDIO_KEY =
+  process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
+    ? process.env.GEMINI_API_KEY
+    : '';
+const audioAi: GoogleGenAI | null = VALID_GEMINI_AUDIO_KEY
+  ? new GoogleGenAI({
+      apiKey: VALID_GEMINI_AUDIO_KEY,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    })
+  : null;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -449,6 +476,13 @@ async function startServer() {
       : [];
     const userSummary =
       typeof body.userSummary === 'string' ? body.userSummary.trim().slice(0, 500) : '';
+    const detailed = isXonaDetailedRequest(question);
+    const maxOutputTokens =
+      typeof body.maxTokens === 'number' && Number.isFinite(body.maxTokens)
+        ? Math.max(80, Math.min(800, Math.round(body.maxTokens)))
+        : detailed
+        ? XONA_WORKER_DETAILED_MAX_TOKENS
+        : XONA_WORKER_MAX_TOKENS;
     const systemPrompt =
       typeof body.systemPrompt === 'string' && body.systemPrompt.trim()
         ? body.systemPrompt.trim().slice(0, 2800)
@@ -457,6 +491,7 @@ async function startServer() {
             activeTab,
             moreSubView,
             userSummary,
+            detailed,
           }).slice(0, 2800);
     const authUser = await verifyFirebaseBearerToken(req.headers.authorization).catch(() => null);
 
@@ -490,13 +525,41 @@ async function startServer() {
             model: 'gemini-helium',
             system_instruction: systemPrompt,
             input: promptInput,
+            generation_config: {
+              max_output_tokens: maxOutputTokens,
+            },
             store: false,
           });
-          const aiText =
+          let aiText =
             typeof (interaction as { output_text?: unknown }).output_text === 'string'
               ? String((interaction as { output_text?: string }).output_text || '').trim()
               : '';
+          if (aiText && isEnglishReplyToBanglaInput(aiText, lang)) {
+            try {
+              const regen = await ai.interactions.create({
+                model: 'gemini-helium',
+                system_instruction: `${systemPrompt}\nCRITICAL: Respond ONLY in warm, short everyday Bangladeshi Bangla (2-3 lines). NEVER reply in English.`,
+                input: `নিচের উত্তরটি সহজ ও ছোট বাংলায় রূপান্তর করুন (ইংরেজি লিখবেন না):\n"${aiText.slice(0, 320)}"\nমূল প্রশ্ন: ${question.slice(0, 260)}`,
+                generation_config: {
+                  max_output_tokens: maxOutputTokens,
+                },
+                store: false,
+              });
+              const regenText =
+                typeof (regen as { output_text?: unknown }).output_text === 'string'
+                  ? String((regen as { output_text?: string }).output_text || '').trim()
+                  : '';
+              if (regenText && (hasBengaliScript(regenText) || !isEnglishReplyToBanglaInput(regenText, 'bn'))) {
+                aiText = regenText;
+              } else {
+                aiText = buildXonaBanglaFallback(question, activeTab, moreSubView);
+              }
+            } catch {
+              aiText = buildXonaBanglaFallback(question, activeTab, moreSubView);
+            }
+          }
           if (aiText) {
+            aiText = coerceShortXonaReply(aiText, detailed);
             res.json({
               ok: true,
               reply: aiText,
@@ -516,6 +579,46 @@ async function startServer() {
     }
 
     res.json(result);
+  });
+
+  // Server & Worker TTS proxy route (Worker POST /xona/tts -> Gemini Flash TTS v1beta fallback)
+  app.post('/api/xona/tts', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!xonaState.config.enabled) {
+      res.status(403).json({ ok: false, error: 'XONA_DISABLED' });
+      return;
+    }
+    const body = req.body || {};
+    const text = typeof body.text === 'string' ? body.text.trim() : '';
+    if (!text) {
+      res.status(400).json({ ok: false, error: 'TEXT_REQUIRED' });
+      return;
+    }
+    if (text.length > 900) {
+      res.status(400).json({ ok: false, error: 'TEXT_TOO_LONG' });
+      return;
+    }
+    const lang: 'bn' | 'en' = body.lang === 'en' ? 'en' : 'bn';
+    const rawWorkerUrl = typeof body.workerUrl === 'string' ? body.workerUrl.trim() : '';
+    const workerUrl =
+      rawWorkerUrl && isSafeHttpsGatewayUrl(rawWorkerUrl) ? rawWorkerUrl : undefined;
+
+    const ttsRes = await synthesizeXonaSpeech(xonaState, {
+      text,
+      lang,
+      workerUrl,
+      audioAi: audioAi as unknown as XonaAudioAiClient | null,
+    });
+
+    if (!ttsRes.ok) {
+      res.status(ttsRes.status).json({ ok: false, error: ttsRes.error });
+      return;
+    }
+
+    res.setHeader('Content-Type', ttsRes.mimeType || 'audio/wav');
+    res.setHeader('Cache-Control', 'private, max-age=1800');
+    res.setHeader('X-Xona-Tts-Source', ttsRes.source);
+    res.send(ttsRes.audioBuffer);
   });
 
   // Privacy-safe usage event logger (aggregate metadata only — zero amounts/transcripts)

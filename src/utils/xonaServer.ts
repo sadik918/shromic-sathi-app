@@ -18,14 +18,23 @@ import {
   XONA_UNKNOWN_REPLY_BN,
   XONA_UNKNOWN_REPLY_EN,
   XONA_VOICE_OPTIONS,
+  XONA_WORKER_DETAILED_MAX_TOKENS,
   XONA_WORKER_DOWN_REPLY_BN,
   XONA_WORKER_DOWN_REPLY_EN,
+  XONA_WORKER_MAX_TOKENS,
   XONA_WORKER_MODELS,
   answerXonaFromInAppGuide,
+  buildXonaBanglaFallback,
   buildXonaNaturalConversationReply,
   buildXonaTabContext,
   buildXonaWorkerSystemPrompt,
+  coerceShortXonaReply,
   fetchWithXonaRetry,
+  hasBengaliScript,
+  isEnglishReplyToBanglaInput,
+  isRawXonaTechError,
+  isXonaDetailedRequest,
+  normalizeTextForXonaTts,
   sanitizeXonaErrorForUser,
   type XonaAdminStatus,
   type XonaConversationTurn,
@@ -567,6 +576,8 @@ export async function generateXonaReply(
           .slice(-12)
           .map((t) => ({ role: t.role, text: t.text.trim().slice(0, 500) }))
       : [];
+    const detailed = isXonaDetailedRequest(input.question);
+    const maxTokens = detailed ? XONA_WORKER_DETAILED_MAX_TOKENS : XONA_WORKER_MAX_TOKENS;
     const safeUserSummary =
       typeof input.userSummary === 'string' ? input.userSummary.trim().slice(0, 500) : '';
     const safeSystemPrompt =
@@ -577,6 +588,7 @@ export async function generateXonaReply(
             activeTab: input.activeTab,
             moreSubView: input.moreSubView,
             userSummary: safeUserSummary,
+            detailed,
           }).slice(0, 2800);
 
     const tabContext = buildXonaTabContext(input.activeTab, input.moreSubView);
@@ -594,6 +606,9 @@ export async function generateXonaReply(
         JSON.stringify({
           message: input.question.slice(0, 600),
           lang: input.lang,
+          strictBangla: input.lang === 'bn',
+          maxTokens,
+          max_output_tokens: maxTokens,
           model,
           fallbackModel: XONA_FALLBACK_MODEL,
           workerVersion: 3,
@@ -615,11 +630,57 @@ export async function generateXonaReply(
         model?: string;
       };
       if (typeof data.reply === 'string' && data.reply.trim()) {
-        const cleanReply = sanitizeXonaErrorForUser(data.reply.trim(), input.lang);
-        const lookedLikeError =
-          cleanReply === (input.lang === 'bn' ? XONA_WORKER_DOWN_REPLY_BN : XONA_WORKER_DOWN_REPLY_EN) &&
-          data.reply.trim() !== cleanReply;
+        const lookedLikeError = isRawXonaTechError(data.reply.trim());
         if (!lookedLikeError) {
+          let finalReply = data.reply.trim();
+
+          // Prompt 75: Never show an English reply when input/session expects Bangla; regenerate once in Bangla.
+          if (isEnglishReplyToBanglaInput(finalReply, input.lang)) {
+            let regenerated = '';
+            try {
+              const regenResp = await fetch(`${workerUrl}/xona/chat`, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Accept: 'application/json',
+                },
+                body: JSON.stringify({
+                  message: `নিচের উত্তরটি সহজ, আন্তরিক ও ছোট বাংলায় (২-৩ লাইনে) লিখে দিন — ইংরেজি লিখবেন না:\n"${finalReply.slice(0, 320)}"\nমূল প্রশ্ন: ${input.question.slice(0, 260)}`,
+                  lang: 'bn',
+                  strictBangla: true,
+                  maxTokens,
+                  max_output_tokens: maxTokens,
+                  model:
+                    typeof data.model === 'string' && data.model.trim()
+                      ? data.model.trim()
+                      : fetchRes.usedModel || XONA_PRIMARY_MODEL,
+                  fallbackModel: XONA_FALLBACK_MODEL,
+                  workerVersion: 3,
+                  activeTab: input.activeTab,
+                  systemPrompt: `${safeSystemPrompt}\nCRITICAL: Previous draft was in English. Respond ONLY in warm, conversational Bangladeshi Bangla (2-3 short lines). ZERO English sentences.`,
+                }),
+                signal: AbortSignal.timeout(input.timeoutMs ?? 9000),
+              });
+              if (regenResp.ok) {
+                const regenJson = (await regenResp.json().catch(() => ({}))) as { reply?: string };
+                if (typeof regenJson.reply === 'string' && regenJson.reply.trim()) {
+                  const cand = regenJson.reply.trim();
+                  const candIsErr = isRawXonaTechError(cand);
+                  if (!candIsErr && (hasBengaliScript(cand) || !isEnglishReplyToBanglaInput(cand, 'bn'))) {
+                    regenerated = cand;
+                  }
+                }
+              }
+            } catch {
+              // Fall back cleanly to guaranteed Bangla fallback below
+            }
+            finalReply =
+              regenerated ||
+              buildXonaBanglaFallback(input.question, input.activeTab, input.moreSubView);
+          }
+
+          finalReply = coerceShortXonaReply(finalReply, detailed);
+
           state.dailyWorkerCounts[userKey] = usedToday + 1;
           recordXonaUsageEvent(state, {
             id: input.eventId,
@@ -643,7 +704,7 @@ export async function generateXonaReply(
           });
           return {
             ok: true,
-            reply: data.reply.trim(),
+            reply: finalReply,
             matchedTabId: null,
             isUnknown: false,
             source: 'external_xona',
@@ -712,3 +773,265 @@ export async function generateXonaReply(
     source: 'honest_fallback',
   };
 }
+
+// =============================================================================
+// Prompt 72: Server / Worker TTS Route (POST /xona/tts -> Gemini Flash TTS)
+// =============================================================================
+
+export const XONA_TTS_PRIMARY_MODEL = 'gemini-3.8-flash-lite-tts';
+export const XONA_TTS_FALLBACK_MODEL = 'gemini-3.8-flash-tts';
+
+interface CachedServerTtsAudio {
+  buffer: Buffer;
+  mimeType: string;
+  source: 'worker' | 'gemini_tts';
+  createdAt: number;
+}
+
+const XONA_SERVER_TTS_CACHE = new Map<string, CachedServerTtsAudio>();
+const XONA_SERVER_TTS_CACHE_MAX = 120;
+const XONA_SERVER_TTS_CACHE_TTL_MS = 30 * 60 * 1000;
+let workerTtsNotImplementedUntil = 0;
+
+export function clearXonaServerTtsCache(): void {
+  XONA_SERVER_TTS_CACHE.clear();
+  workerTtsNotImplementedUntil = 0;
+}
+
+export interface XonaAudioAiClient {
+  interactions: {
+    create: (params: Record<string, unknown>) => Promise<unknown>;
+  };
+}
+
+export type XonaSynthesizeTtsResult =
+  | {
+      ok: true;
+      audioBuffer: Buffer;
+      mimeType: string;
+      source: 'worker' | 'gemini_tts' | 'cache';
+      spokenText: string;
+      model?: string;
+    }
+  | {
+      ok: false;
+      status: number;
+      error: string;
+    };
+
+function getServerTtsCached(key: string): CachedServerTtsAudio | null {
+  const hit = XONA_SERVER_TTS_CACHE.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.createdAt > XONA_SERVER_TTS_CACHE_TTL_MS) {
+    XONA_SERVER_TTS_CACHE.delete(key);
+    return null;
+  }
+  XONA_SERVER_TTS_CACHE.delete(key);
+  XONA_SERVER_TTS_CACHE.set(key, hit);
+  return hit;
+}
+
+function setServerTtsCached(key: string, entry: CachedServerTtsAudio): void {
+  if (XONA_SERVER_TTS_CACHE.size >= XONA_SERVER_TTS_CACHE_MAX) {
+    const oldest = XONA_SERVER_TTS_CACHE.keys().next().value;
+    if (oldest) XONA_SERVER_TTS_CACHE.delete(oldest);
+  }
+  XONA_SERVER_TTS_CACHE.set(key, entry);
+}
+
+async function decodeServerWorkerAudioResponse(
+  resp: Response
+): Promise<{ buffer: Buffer; mimeType: string } | null> {
+  const ct = (resp.headers.get('content-type') || '').toLowerCase();
+  if (ct.startsWith('audio/')) {
+    const ab = await resp.arrayBuffer();
+    const buf = Buffer.from(ab);
+    if (buf.length > 64) {
+      return { buffer: buf, mimeType: ct.split(';')[0].trim() || 'audio/wav' };
+    }
+    return null;
+  }
+  if (ct.includes('application/json') || ct.includes('text/')) {
+    const json = (await resp.json().catch(() => null)) as {
+      audioBase64?: unknown;
+      audio?: unknown;
+      data?: unknown;
+      mimeType?: unknown;
+      mime_type?: unknown;
+    } | null;
+    const b64Raw =
+      typeof json?.audioBase64 === 'string'
+        ? json.audioBase64
+        : typeof json?.audio === 'string'
+        ? json.audio
+        : typeof json?.data === 'string'
+        ? json.data
+        : '';
+    if (!b64Raw) return null;
+    const cleaned = b64Raw.replace(/^data:[^;]+;base64,/i, '').trim();
+    const buf = Buffer.from(cleaned, 'base64');
+    if (buf.length > 64) {
+      const mime =
+        typeof json?.mimeType === 'string'
+          ? json.mimeType
+          : typeof json?.mime_type === 'string'
+          ? json.mime_type
+          : 'audio/wav';
+      return { buffer: buf, mimeType: mime };
+    }
+  }
+  return null;
+}
+
+/**
+ * Generates soft polite female জোনা (Xona) speech audio:
+ * 1. Serves cached short/common phrases immediately
+ * 2. Calls Worker POST /xona/tts { text, lang } if configured and responsive
+ * 3. Falls back seamlessly to Gemini Flash TTS (gemini-3.8-flash-lite-tts -> gemini-3.8-flash-tts)
+ */
+export async function synthesizeXonaSpeech(
+  state: XonaRuntimeState,
+  input: {
+    text: string;
+    lang: 'bn' | 'en';
+    workerUrl?: string;
+    audioAi?: XonaAudioAiClient | null;
+    bypassCooldown?: boolean;
+  }
+): Promise<XonaSynthesizeTtsResult> {
+  const spokenText = normalizeTextForXonaTts(String(input.text || ''), input.lang).slice(0, 750);
+  if (!spokenText) {
+    return { ok: false, status: 400, error: 'TEXT_REQUIRED' };
+  }
+
+  const cacheKey = `${input.lang}:${spokenText}`;
+  const cached = getServerTtsCached(cacheKey);
+  if (cached) {
+    return {
+      ok: true,
+      audioBuffer: cached.buffer,
+      mimeType: cached.mimeType,
+      source: 'cache',
+      spokenText,
+    };
+  }
+
+  const rawWorker = (input.workerUrl || state.config.apiBaseUrl || XONA_DEFAULT_WORKER_URL).trim();
+  const cleanWorker =
+    rawWorker && isSafeHttpsGatewayUrl(rawWorker) ? rawWorker.replace(/\/+$/, '') : '';
+
+  // Step 1: Try Cloudflare Worker POST /xona/tts { text, lang }
+  if (cleanWorker && (input.bypassCooldown || Date.now() > workerTtsNotImplementedUntil)) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5500);
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Accept: 'audio/wav, audio/mpeg, application/json',
+      };
+      if (state.config.connectionKey) {
+        headers.Authorization = `Bearer ${state.config.connectionKey}`;
+      }
+      const resp = await fetch(`${cleanWorker}/xona/tts`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ text: spokenText, lang: input.lang }),
+        signal: controller.signal,
+      });
+      if (resp.ok) {
+        const decoded = await decodeServerWorkerAudioResponse(resp);
+        if (decoded) {
+          if (spokenText.length <= 260) {
+            setServerTtsCached(cacheKey, {
+              buffer: decoded.buffer,
+              mimeType: decoded.mimeType,
+              source: 'worker',
+              createdAt: Date.now(),
+            });
+          }
+          return {
+            ok: true,
+            audioBuffer: decoded.buffer,
+            mimeType: decoded.mimeType,
+            source: 'worker',
+            spokenText,
+          };
+        }
+      } else if (resp.status === 404 || resp.status === 405 || resp.status === 501) {
+        workerTtsNotImplementedUntil = Date.now() + 60_000;
+      }
+    } catch {
+      // Fall through cleanly to Gemini Flash TTS fallback
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // Step 2: Gemini Flash TTS (v1beta audioAi Interactions API per speech_and_audio.md)
+  if (input.audioAi) {
+    const style =
+      input.lang === 'bn'
+        ? 'Warm, soft, polite young Bangladeshi female voice named জোনা (Xona). Speak clear natural conversational Bengali with gentle sentence pauses and accurate Bangla pronunciation of numbers, taka amounts, and dates.'
+        : 'Warm, soft, polite female voice named Xona. Speak clear friendly conversational English at a steady natural pace.';
+
+    const modelsToTry = [XONA_TTS_PRIMARY_MODEL, XONA_TTS_FALLBACK_MODEL];
+    for (const model of modelsToTry) {
+      try {
+        const interaction = (await input.audioAi.interactions.create({
+          model,
+          input: [
+            {
+              type: 'text',
+              text: spokenText,
+              annotations: [
+                {
+                  type: 'speech_metadata',
+                  style,
+                },
+              ],
+            },
+          ],
+          response_format: { type: 'audio' },
+          generation_config: {
+            speech_config: [
+              {
+                language: input.lang === 'bn' ? 'bn-BD' : 'en-US',
+                voice: 'Kore',
+              },
+            ],
+          },
+          store: false,
+        })) as { output_audio?: { data?: string; mime_type?: string } };
+
+        const audioData = interaction?.output_audio?.data;
+        if (typeof audioData === 'string' && audioData.trim().length > 0) {
+          const buffer = Buffer.from(audioData, 'base64');
+          if (buffer.length > 64) {
+            const mimeType = interaction?.output_audio?.mime_type || 'audio/wav';
+            if (spokenText.length <= 260) {
+              setServerTtsCached(cacheKey, {
+                buffer,
+                mimeType,
+                source: 'gemini_tts',
+                createdAt: Date.now(),
+              });
+            }
+            return {
+              ok: true,
+              audioBuffer: buffer,
+              mimeType,
+              source: 'gemini_tts',
+              spokenText,
+              model,
+            };
+          }
+        }
+      } catch {
+        // Try next TTS model cleanly
+      }
+    }
+  }
+
+  return { ok: false, status: 503, error: 'TTS_UNAVAILABLE' };
+}
+

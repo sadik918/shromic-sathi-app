@@ -89,6 +89,14 @@ import {
   type YearlyLeaveAllowanceConfig,
 } from '../utils/attendanceV2';
 import { DateInputDMY } from './DateInputDMY';
+import {
+  isRecordAddedByXona,
+  preserveXonaSourceMarkerOnEdit,
+  stripXonaSourceMarker,
+  XONA_SOURCE_BADGE_BN,
+  XONA_SOURCE_BADGE_EN,
+  type XonaHighlightTarget,
+} from '../utils/xonaSourceTag';
 
 export interface AttendanceViewProps {
   initialSelectedDate?: string;
@@ -96,6 +104,7 @@ export interface AttendanceViewProps {
   onSubTabChange?: (tab: 'attendance' | 'overtime') => void;
   onOpenSettings?: () => void;
   onOpenReports?: () => void;
+  highlightTarget?: XonaHighlightTarget | null;
 }
 
 const WEEKDAY_HEADERS: Array<{ bn: string; en: string; isFriday?: boolean }> = [
@@ -289,6 +298,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   onSubTabChange,
   onOpenSettings,
   onOpenReports,
+  highlightTarget,
 }) => {
   const {
     user,
@@ -614,7 +624,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       setSheetHasBonus(
         bonusState.isEnabled ? existingAtt.hasAttendanceBonus !== false : false
       );
-      setSheetNotes(existingAtt.notes || '');
+      setSheetNotes(stripXonaSourceMarker(existingAtt.notes));
     } else {
       setIsSheetEditing(true);
       const defaultStatus: AttendanceStatus = holidayCheck.isWeeklyHoliday
@@ -631,6 +641,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   };
 
   useEffect(() => {
+    if (highlightTarget?.id?.startsWith('att_')) return;
     if (initialSelectedDate && /^\d{4}-\d{2}-\d{2}$/.test(initialSelectedDate)) {
       if (subTab === 'overtime') {
         setOtDate(initialSelectedDate);
@@ -639,6 +650,41 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       }
     }
   }, [initialSelectedDate]);
+
+  const [highlightedRecordId, setHighlightedRecordId] = useState<string | null>(null);
+  useEffect(() => {
+    const targetId = highlightTarget?.id;
+    if (!targetId) return;
+    const isOtTarget =
+      targetId.startsWith('overtime_') || overtime.some((r) => r.id === targetId);
+    const isAttTarget =
+      targetId.startsWith('att_') || attendance.some((r) => r.id === targetId);
+    if (!isOtTarget && !isAttTarget) return;
+
+    if (isOtTarget && subTab !== 'overtime') {
+      setSubTab('overtime');
+    } else if (isAttTarget && !isOtTarget && subTab !== 'attendance') {
+      setSubTab('attendance');
+    }
+    setHighlightedRecordId(targetId);
+    if (typeof window === 'undefined') return;
+    const selector = isOtTarget
+      ? `[data-testid="ot-entry-row-${targetId}"]`
+      : `[data-testid="att-log-row-${targetId}"]`;
+    const scrollTimer = window.setTimeout(() => {
+      const el = document.querySelector(selector);
+      if (el instanceof HTMLElement) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 150);
+    const clearTimer = window.setTimeout(() => {
+      setHighlightedRecordId((prev) => (prev === targetId ? null : prev));
+    }, 4500);
+    return () => {
+      window.clearTimeout(scrollTimer);
+      window.clearTimeout(clearTimer);
+    };
+  }, [highlightTarget?.token, highlightTarget?.id, attendance, overtime]);
 
   const sheetIsFuture = sheetDate ? isFutureDate(sheetDate, todayISO) : false;
   const sheetExistingAtt = sheetDate && !sheetIsFuture
@@ -736,7 +782,11 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           leaveCategory: sheetStatus === 'approved_leave' ? sheetLeaveCat : 'none',
           checkIn: isWorking ? shiftInfo.officeStartTime : '',
           checkOut: isWorking ? shiftInfo.defaultEndTime : '',
-          notes: sheetNotes.trim(),
+          notes: preserveXonaSourceMarkerOnEdit(
+            sheetNotes,
+            isRecordAddedByXona(sheetExistingAtt?.id, sheetExistingAtt?.notes),
+            240
+          ),
           hasAttendanceBonus: effectiveBonus,
         },
         sheetExistingAtt?.id
@@ -1195,7 +1245,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     setOtHours(rec.approvedHours || 1);
     setOtHolidayDouble(rec.notes?.includes('২×') || rec.notes?.includes('2x') || false);
     setOtNotes(
-      (rec.notes || '')
+      stripXonaSourceMarker(rec.notes)
         .replace(/^\[ছুটির দিন ২× হার\]\s*/, '')
         .replace(/^\[Holiday 2x Rate\]\s*/, '')
     );
@@ -1359,7 +1409,11 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           multiplierSnapshot: otEntryCalc.multiplier,
           hourlyRateSnapshot: otEntryCalc.hourlyRate,
           estimatedEarnings: otEntryCalc.estimatedEarnings,
-          notes: formattedNote,
+          notes: preserveXonaSourceMarkerOnEdit(
+            formattedNote,
+            isRecordAddedByXona(previousEditingRecord?.id, previousEditingRecord?.notes),
+            240
+          ),
         },
         otEditingId || undefined
       );
@@ -2185,12 +2239,20 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                   }
 
                   const badge = getStatusBadgeMeta(item.record.status, lang);
+                  const cleanAttNote = stripXonaSourceMarker(item.record.notes);
+                  const isAddedByXona = isRecordAddedByXona(item.record.id, item.record.notes);
+                  const isHighlighted = highlightedRecordId === item.record.id;
                   return (
                     <button
                       key={item.record.id}
                       type="button"
+                      data-testid={`att-log-row-${item.record.id}`}
                       onClick={() => openDaySheet(item.date)}
-                      className="w-full text-left rounded-2xl p-3.5 bg-[#FFFBF2] dark:bg-slate-800/60 border border-[#D1FAE5] dark:border-slate-700 flex items-center justify-between gap-3 hover:bg-[#D1FAE5]/30 transition-colors cursor-pointer"
+                      className={`w-full text-left rounded-2xl p-3.5 bg-[#FFFBF2] dark:bg-slate-800/60 border flex items-center justify-between gap-3 hover:bg-[#D1FAE5]/30 transition-all cursor-pointer ${
+                        isHighlighted
+                          ? 'border-[#059669] ring-2 ring-[#059669] bg-emerald-50/80 dark:bg-emerald-950/40'
+                          : 'border-[#D1FAE5] dark:border-slate-700'
+                      }`}
                     >
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
@@ -2207,11 +2269,19 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                               +{formatNumber(item.otHours, lang, 1)} {lang === 'bn' ? 'ঘঃ' : 'h'}
                             </span>
                           )}
+                          {isAddedByXona && (
+                            <span
+                              data-testid="xona-entry-badge"
+                              className="px-2 py-0.5 rounded-full text-[10.5px] font-extrabold bg-[#D1FAE5] text-[#064E3B] dark:bg-emerald-950 dark:text-emerald-300"
+                            >
+                              {lang === 'bn' ? XONA_SOURCE_BADGE_BN : XONA_SOURCE_BADGE_EN}
+                            </span>
+                          )}
                         </div>
-                        {item.record.notes && (
+                        {cleanAttNote && (
                           <p className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5 truncate">
                             <StickyNote className="w-3.5 h-3.5 text-[#059669] shrink-0" />
-                            <span className="truncate">{item.record.notes}</span>
+                            <span className="truncate">{cleanAttNote}</span>
                           </p>
                         )}
                       </div>
@@ -2840,11 +2910,18 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               <div className="space-y-2.5">
                 {monthOvertimeEntries.map((rec) => {
                   const isConfirming = confirmDeleteOtId === rec.id;
+                  const cleanOtNote = stripXonaSourceMarker(rec.notes);
+                  const isAddedByXona = isRecordAddedByXona(rec.id, rec.notes);
+                  const isHighlighted = highlightedRecordId === rec.id;
                   return (
                     <div
                       key={rec.id}
                       data-testid={`ot-entry-row-${rec.id}`}
-                      className="rounded-2xl p-3.5 bg-[#FFFBF2] dark:bg-slate-800/60 border border-[#D1FAE5] dark:border-slate-700 flex flex-wrap items-center justify-between gap-3"
+                      className={`rounded-2xl p-3.5 bg-[#FFFBF2] dark:bg-slate-800/60 border flex flex-wrap items-center justify-between gap-3 transition-all ${
+                        isHighlighted
+                          ? 'border-[#059669] ring-2 ring-[#059669] bg-emerald-50/80 dark:bg-emerald-950/40'
+                          : 'border-[#D1FAE5] dark:border-slate-700'
+                      }`}
                     >
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
@@ -2857,10 +2934,18 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                           <span className="text-sm font-extrabold text-[#059669] dark:text-emerald-400 tabular-nums">
                             {formatBDT(rec.estimatedEarnings, lang)}
                           </span>
+                          {isAddedByXona && (
+                            <span
+                              data-testid="xona-entry-badge"
+                              className="px-2 py-0.5 rounded-full text-[10.5px] font-extrabold bg-[#D1FAE5] text-[#064E3B] dark:bg-emerald-950 dark:text-emerald-300"
+                            >
+                              {lang === 'bn' ? XONA_SOURCE_BADGE_BN : XONA_SOURCE_BADGE_EN}
+                            </span>
+                          )}
                         </div>
-                        {rec.notes && (
+                        {cleanOtNote && (
                           <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
-                            {rec.notes}
+                            {cleanOtNote}
                           </p>
                         )}
                       </div>

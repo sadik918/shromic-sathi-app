@@ -44,6 +44,7 @@ import { AlarmRingingOverlay, loadSavedAlarms } from './components/AlarmView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { DeveloperCredit } from './components/DeveloperCredit';
 import { XonaAssistantWidget } from './components/XonaAssistantWidget';
+import type { XonaHighlightTarget } from './utils/xonaSourceTag';
 
 const SalaryView = lazy(() =>
   import('./components/SalaryView').then((m) => ({ default: m.SalaryView }))
@@ -437,6 +438,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [moreMenuTrigger, setMoreMenuTrigger] = useState(0);
   const [renewalModalTrigger, setRenewalModalTrigger] = useState(0);
   const [attendanceFocusDate, setAttendanceFocusDate] = useState<string | undefined>(undefined);
+  const [xonaHighlight, setXonaHighlight] = useState<XonaHighlightTarget | null>(null);
+  const skipNextScrollTopRef = React.useRef(false);
   const [voiceModalOpen, setVoiceModalOpen] = useState(false);
   const [isNoticePopoverOpen, setIsNoticePopoverOpen] = useState(false);
   const noticePopoverContainerRef = React.useRef<HTMLDivElement | null>(null);
@@ -831,25 +834,38 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     tab: NavTab,
     sub?: MoreSubView,
     targetDateISO?: string,
-    subTabHint?: 'calculators' | 'law' | 'alarm' | 'reminders' | 'contacts' | 'factory'
+    subTabHint?: 'calculators' | 'law' | 'alarm' | 'reminders' | 'contacts' | 'factory',
+    highlightRecordId?: string
   ) => {
     setIsNoticePopoverOpen(false);
     setIsAvatarMenuOpen(false);
     setIsDesktopSearchOpen(false);
     setDesktopSearchQuery('');
     setIsQuickEntrySheetOpen(false);
+    if (highlightRecordId) {
+      skipNextScrollTopRef.current = true;
+      setXonaHighlight({
+        id: highlightRecordId,
+        dateISO: targetDateISO,
+        token: Date.now(),
+      });
+    }
     if (targetDateISO && /^\d{4}-\d{2}-\d{2}$/.test(targetDateISO)) {
       const targetM = targetDateISO.slice(0, 7);
       if (targetM !== selectedMonth) {
         setSelectedMonth(targetM);
       }
-      setAttendanceFocusDate(targetDateISO);
+      setAttendanceFocusDate(
+        highlightRecordId?.startsWith('att_') ? undefined : targetDateISO
+      );
+    } else if (highlightRecordId?.startsWith('att_')) {
+      setAttendanceFocusDate(undefined);
     }
     // Admin panel is strictly accessible only via the browser admin gate (/admin, /admin-login).
     if (tab === 'admin' || sub === 'admin_panel') {
       setActiveTab('dashboard');
       setMoreSubView('menu');
-      if (typeof window !== 'undefined') {
+      if (typeof window !== 'undefined' && !highlightRecordId) {
         window.scrollTo(0, 0);
       }
       return;
@@ -857,7 +873,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     if (sub === 'personal_loans' || sub === 'finance') {
       setActiveTab('expenses');
       setExpensesSubTab(sub === 'personal_loans' ? 'loans' : 'expenses');
-      if (typeof window !== 'undefined') {
+      if (typeof window !== 'undefined' && !highlightRecordId) {
         window.scrollTo(0, 0);
       }
       return;
@@ -899,13 +915,18 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       setMoreSubView('menu');
       setMoreMenuTrigger((prev) => prev + 1);
     }
-    if (typeof window !== 'undefined') {
+    if (typeof window !== 'undefined' && !highlightRecordId) {
       window.scrollTo(0, 0);
     }
   };
 
   // Guarantee scroll always resets to top when switching tabs or More sub-views
+  // (skip when navigating from Xona "হিসাবে দেখুন" so the target entry scrollIntoView isn't overridden).
   useEffect(() => {
+    if (skipNextScrollTopRef.current) {
+      skipNextScrollTopRef.current = false;
+      return;
+    }
     if (typeof window !== 'undefined') {
       window.scrollTo(0, 0);
     }
@@ -1811,19 +1832,23 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             />
           )}
           <Suspense fallback={<TabLoadingFallback lang={lang} />}>
-            {activeTab === 'salary' && <SalaryView />}
+            {activeTab === 'salary' && <SalaryView highlightTarget={xonaHighlight} />}
             {activeTab === 'attendance' && (
               <AttendanceView
-                initialSelectedDate={attendanceFocusDate}
+                initialSelectedDate={
+                  xonaHighlight?.id?.startsWith('att_') ? undefined : attendanceFocusDate
+                }
                 initialSubTab={attendanceSubTab}
                 onSubTabChange={setAttendanceSubTab}
                 onOpenSettings={() => handleNavigate('more', 'profile')}
+                highlightTarget={xonaHighlight}
               />
             )}
             {activeTab === 'expenses' && (
               <ExpensesView
                 initialSubTab={expensesSubTab}
                 onSubTabChange={setExpensesSubTab}
+                highlightTarget={xonaHighlight}
               />
             )}
             {activeTab === 'more' && (
@@ -1839,6 +1864,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 onChangeAlarmSubTab={setAlarmReminderSubTab}
                 contactsFactorySubTab={contactsFactorySubTab}
                 onChangeContactsFactorySubTab={setContactsFactorySubTab}
+                highlightTarget={xonaHighlight}
               />
             )}
           </Suspense>

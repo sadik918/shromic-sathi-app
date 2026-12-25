@@ -65,6 +65,14 @@ import {
 } from '../utils/salaryV2';
 import { DateInputDMY } from './DateInputDMY';
 import { FamilyShareModal } from './FamilyShareModal';
+import {
+  isRecordAddedByXona,
+  preserveXonaSourceMarkerOnEdit,
+  stripXonaSourceMarker,
+  XONA_SOURCE_BADGE_BN,
+  XONA_SOURCE_BADGE_EN,
+  type XonaHighlightTarget,
+} from '../utils/xonaSourceTag';
 
 const PAYMENT_METHODS: Array<{ id: PaymentMethod; labelBn: string; labelEn: string }> = [
   { id: 'bkash', labelBn: 'বিকাশ', labelEn: 'bKash' },
@@ -160,7 +168,11 @@ const SalarySkeletonView: React.FC = () => (
   </div>
 );
 
-export const SalaryView: React.FC = () => {
+export interface SalaryViewProps {
+  highlightTarget?: XonaHighlightTarget | null;
+}
+
+export const SalaryView: React.FC<SalaryViewProps> = ({ highlightTarget }) => {
   const {
     cloudDataLoaded,
     isDemoMode,
@@ -471,12 +483,34 @@ export const SalaryView: React.FC = () => {
     setShowPaymentForm(true);
   };
 
+  const [highlightedPaymentId, setHighlightedPaymentId] = useState<string | null>(null);
+  useEffect(() => {
+    const targetId = highlightTarget?.id;
+    if (!targetId) return;
+    if (!payments.some((p) => p.id === targetId)) return;
+    setHighlightedPaymentId(targetId);
+    if (typeof window === 'undefined') return;
+    const scrollTimer = window.setTimeout(() => {
+      const el = document.querySelector(`[data-payment-id="${targetId}"]`);
+      if (el instanceof HTMLElement) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 150);
+    const clearTimer = window.setTimeout(() => {
+      setHighlightedPaymentId((prev) => (prev === targetId ? null : prev));
+    }, 4500);
+    return () => {
+      window.clearTimeout(scrollTimer);
+      window.clearTimeout(clearTimer);
+    };
+  }, [highlightTarget?.token, highlightTarget?.id, payments]);
+
   const openEditPaymentForm = (pay: SalaryPayment) => {
     setEditingPaymentId(pay.id);
     setPaymentDate(pay.paymentDate);
     setAmountReceived(pay.amountReceived);
     setPaymentMethod(pay.paymentMethod);
-    const rawNote = pay.referenceNote || '';
+    const rawNote = stripXonaSourceMarker(pay.referenceNote);
     const match = rawNote.match(/\[(?:কর্তন\/কম|কম পাওয়ার কারণ):\s*([^\]]+)\]/);
     if (match) {
       setShortfallReason(match[1]);
@@ -522,6 +556,9 @@ export const SalaryView: React.FC = () => {
     const finalNote = shortfallReason.trim()
       ? `[কর্তন/কম: ${shortfallReason.trim()}] ${referenceNote.trim()}`.trim()
       : referenceNote.trim();
+    const editingPay = editingPaymentId
+      ? payments.find((p) => p.id === editingPaymentId)
+      : undefined;
 
     await savePayment(
       {
@@ -530,7 +567,11 @@ export const SalaryView: React.FC = () => {
         amountReceived,
         paymentMethod,
         isPartial,
-        referenceNote: finalNote,
+        referenceNote: preserveXonaSourceMarkerOnEdit(
+          finalNote,
+          isRecordAddedByXona(editingPaymentId, editingPay?.referenceNote),
+          240
+        ),
       },
       editingPaymentId || undefined
     );
@@ -1735,11 +1776,20 @@ export const SalaryView: React.FC = () => {
               </div>
             ) : (
               <ul className="divide-y divide-slate-100 dark:divide-slate-800">
-                {monthSnapshot.monthPayments.map((pay) => (
+                {monthSnapshot.monthPayments.map((pay) => {
+                  const cleanRefNote = stripXonaSourceMarker(pay.referenceNote);
+                  const isAddedByXona = isRecordAddedByXona(pay.id, pay.referenceNote);
+                  const isHighlighted = highlightedPaymentId === pay.id;
+                  return (
                   <li
                     key={pay.id}
                     data-testid="salary-received-row"
-                    className="py-3 first:pt-1 last:pb-1 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                    data-payment-id={pay.id}
+                    className={`py-3 first:pt-1 last:pb-1 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 transition-all ${
+                      isHighlighted
+                        ? 'rounded-2xl px-2.5 bg-emerald-50/90 dark:bg-emerald-950/45 ring-2 ring-[#059669]'
+                        : ''
+                    }`}
                   >
                     <div className="min-w-0 space-y-0.5">
                       <div className="flex flex-wrap items-center gap-2">
@@ -1749,10 +1799,18 @@ export const SalaryView: React.FC = () => {
                         <span className="px-2.5 py-0.5 rounded-lg bg-[#D1FAE5]/60 dark:bg-emerald-950/70 text-[#064E3B] dark:text-emerald-300 text-xs font-bold">
                           {PAYMENT_METHOD_LABEL[pay.paymentMethod]?.[lang] || pay.paymentMethod}
                         </span>
+                        {isAddedByXona && (
+                          <span
+                            data-testid="xona-entry-badge"
+                            className="px-2 py-0.5 rounded-full text-[10.5px] font-extrabold bg-[#D1FAE5] text-[#064E3B] dark:bg-emerald-950 dark:text-emerald-300"
+                          >
+                            {lang === 'bn' ? XONA_SOURCE_BADGE_BN : XONA_SOURCE_BADGE_EN}
+                          </span>
+                        )}
                       </div>
-                      {pay.referenceNote && (
+                      {cleanRefNote && (
                         <p className="text-sm text-slate-700 dark:text-slate-300 break-words">
-                          {pay.referenceNote}
+                          {cleanRefNote}
                         </p>
                       )}
                     </div>
@@ -1811,7 +1869,8 @@ export const SalaryView: React.FC = () => {
                       </div>
                     </div>
                   </li>
-                ))}
+                  );
+                })}
               </ul>
             )}
           </>

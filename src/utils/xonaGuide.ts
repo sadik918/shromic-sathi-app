@@ -595,26 +595,49 @@ function emphasizeStepLead(step: string): string {
   if (dashIdx > 0 && dashIdx <= 34) {
     return `**${clean.slice(0, dashIdx).trim()}** — ${clean.slice(dashIdx + 1).trim()}`;
   }
-  return clean;
+  const words = clean.split(/\s+/);
+  if (words.length >= 3) {
+    return `**${words.slice(0, 2).join(' ')}** ${words.slice(2).join(' ')}`;
+  }
+  return `**${clean}**`;
 }
 
-/** Formats a clear, structured rich guide answer (Headings + Bold steps + Quote example). */
-export function formatXonaGuideReply(guide: XonaTabGuide, lang: 'bn' | 'en'): string {
+/** True when the user explicitly requests detailed steps ("বিস্তারিত", "detail", etc.). */
+export function isXonaDetailedRequest(question: string): boolean {
+  const q = String(question || '').trim().toLowerCase();
+  return /(বিস্তারিত|বিস্তর|পুরোটা|পুরো\s*বল|সব\s*ধাপ|সব\s*বলে\s*দাও|ডিটেইল|detail|details|full\s*guide|more\s*info)/i.test(
+    q
+  );
+}
+
+/** Formats a clear, short-by-default guide answer (full steps only when বিস্তারিত/detail is requested). */
+export function formatXonaGuideReply(
+  guide: XonaTabGuide,
+  lang: 'bn' | 'en',
+  detailed = false
+): string {
   if (lang === 'en') {
-    const steps = guide.stepsEn.map((s, i) => `${i + 1}. ${emphasizeStepLead(s)}`).join('\n');
-    return `### ${guide.labelEn} — What is it?\n${guide.whatIsEn}\n\n### Step-by-step guide\n${steps}\n\n> ${guide.exampleEn}`;
+    const selected = detailed ? guide.stepsEn : guide.stepsEn.slice(0, 2);
+    const steps = selected.map((s, i) => `${i + 1}. ${emphasizeStepLead(s)}`).join('\n');
+    if (detailed) {
+      return `### ${guide.labelEn} — What is it?\n${guide.whatIsEn}\n\n### Step-by-step guide\n${steps}\n\n> ${guide.exampleEn}`;
+    }
+    return `### ${guide.labelEn} — What is it?\n${guide.whatIsEn}\n\n### Quick steps\n${steps}\n\n> ${guide.exampleEn}`;
   }
   const bnNums = ['১', '২', '৩', '৪', '৫'];
-  const steps = guide.stepsBn
+  const selected = detailed ? guide.stepsBn : guide.stepsBn.slice(0, 2);
+  const steps = selected
     .map((s, i) => `${bnNums[i] || i + 1}. ${emphasizeStepLead(s)}`)
     .join('\n');
+  if (detailed) {
+    return `### ${guide.labelBn} — এটা কী?\n${guide.whatIsBn}\n\n### ধাপে ধাপে ব্যবহার\n${steps}\n\n> ${guide.exampleBn}`;
+  }
   return `### ${guide.labelBn} — এটা কী?\n${guide.whatIsBn}\n\n### ধাপে ধাপে ব্যবহার\n${steps}\n\n> ${guide.exampleBn}`;
 }
 
 /**
  * Deterministic grounded answer engine using ONLY the app's own help content.
- * Returns null if the question cannot be safely answered from the in-app guide
- * (so caller returns the honest fallback + helpline, never inventing numbers).
+ * Short by default; expands to all steps when user asks "বিস্তারিত".
  */
 export function answerXonaFromInAppGuide(params: {
   question: string;
@@ -624,11 +647,12 @@ export function answerXonaFromInAppGuide(params: {
 }): { reply: string; matchedTabId: string | null; isUnknown: boolean } {
   const { question, activeTab, moreSubView, lang } = params;
   const q = normalizeBanglishForIntent(String(question || '').trim()).toLowerCase();
+  const detailed = isXonaDetailedRequest(question);
   const activeGuide = resolveActiveXonaGuide(activeTab, moreSubView);
 
   if (!q) {
     return {
-      reply: formatXonaGuideReply(activeGuide, lang),
+      reply: formatXonaGuideReply(activeGuide, lang, detailed),
       matchedTabId: activeGuide.id,
       isUnknown: false,
     };
@@ -644,7 +668,7 @@ export function answerXonaFromInAppGuide(params: {
     q.includes('how to use this')
   ) {
     return {
-      reply: formatXonaGuideReply(activeGuide, lang),
+      reply: formatXonaGuideReply(activeGuide, lang, detailed),
       matchedTabId: activeGuide.id,
       isUnknown: false,
     };
@@ -780,7 +804,7 @@ export function answerXonaFromInAppGuide(params: {
 
   if (bestGuide && bestScore > 0) {
     return {
-      reply: formatXonaGuideReply(bestGuide, lang),
+      reply: formatXonaGuideReply(bestGuide, lang, detailed),
       matchedTabId: bestGuide.id,
       isUnknown: false,
     };
@@ -1513,50 +1537,68 @@ export function normalizeBanglishForIntent(text: string): string {
   return preNormalized.replace(/[A-Za-z]+/g, (word) => resolveFuzzyLatinToken(word).replacement);
 }
 
-/**
- * Detects reply language per user message based on dominant language:
- * - Bangla script or Roman Bangla (Banglish, including typos) -> 'bn'
- * - English dominant -> 'en'
- * - Neutral / numbers-only / empty -> fallbackLang (defaults to 'bn', never forced by app UI)
- */
-export function detectXonaReplyLanguage(
-  question: string,
-  fallbackLang: 'bn' | 'en' = 'bn'
-): 'bn' | 'en' {
-  const spaced = normalizeBanglaTypoAndSpacing(String(question || '').trim());
-  if (!spaced) return fallbackLang;
-  const tokens = spaced.match(/[\u0980-\u09FF]+|[A-Za-z]+/g) || [];
-  let banglaWords = 0;
-  let banglishWords = 0;
-  let englishWords = 0;
+const ENGLISH_STOP_OR_VERB_WORDS = new Set([
+  'how', 'what', 'when', 'where', 'why', 'who', 'which', 'does', 'do', 'did',
+  'is', 'are', 'was', 'were', 'am', 'can', 'could', 'will', 'would', 'should',
+  'please', 'tell', 'show', 'open', 'check', 'add', 'log', 'save', 'edit',
+  'delete', 'calculate', 'today', 'yesterday', 'tomorrow', 'hours', 'hour',
+  'my', 'your', 'the', 'this', 'that', 'help', 'work', 'works', 'working',
+  'need', 'want', 'going', 'feeling', 'tired', 'thank', 'thanks', 'good',
+  'morning', 'afternoon', 'evening', 'night', 'with', 'about', 'for', 'from',
+  'to', 'in', 'on', 'at', 'expense', 'salary', 'overtime', 'attendance',
+  'bazar', 'grocery', 'report', 'reminder', 'alarm', 'explain', 'detail',
+]);
 
-  for (const tok of tokens) {
-    if (/[\u0980-\u09FF]/.test(tok)) {
-      banglaWords += 1;
-      continue;
-    }
-    const low = tok.toLowerCase();
+/**
+ * True ONLY when the user genuinely wrote an English sentence (zero Bangla script,
+ * zero Banglish tokens, and >= 2 Latin words that look like real English rather than
+ * single-word greetings like "hi"/"hello"/"ok").
+ */
+export function isFullEnglishSentence(text: string): boolean {
+  const spaced = normalizeBanglaTypoAndSpacing(String(text || '').trim());
+  if (!spaced) return false;
+  if (/[\u0980-\u09FF]/.test(spaced)) return false;
+
+  const latinTokens = spaced.match(/[A-Za-z]+/g) || [];
+  if (latinTokens.length < 2) return false;
+
+  let englishCount = 0;
+  let strongEnglishCue = false;
+  for (const rawTok of latinTokens) {
+    const low = rawTok.toLowerCase();
     if (NEUTRAL_APP_WORDS.has(low)) continue;
     const fuzzy = resolveFuzzyLatinToken(low);
     if (BANGLISH_WORDS.has(low) || fuzzy.isBanglish) {
-      banglishWords += 1;
-    } else {
-      englishWords += 1;
+      return false;
+    }
+    englishCount += 1;
+    if (ENGLISH_STOP_OR_VERB_WORDS.has(low) || ENGLISH_SAFE_WORDS.has(low)) {
+      strongEnglishCue = true;
     }
   }
 
-  const bnScore = banglaWords + banglishWords;
-  const enScore = englishWords;
-  if (bnScore === 0 && enScore === 0) return fallbackLang;
-  if (enScore > bnScore) return 'en';
-  return 'bn';
+  return englishCount >= 2 && (strongEnglishCue || englishCount >= 3);
+}
+
+/**
+ * Bangla-first reply language resolver (Prompt 75):
+ * - Always defaults to Bangla ('bn') for greetings, short phrases, mixed text, and Banglish
+ * - Switches to English ('en') ONLY when the user writes a full English sentence.
+ */
+export function detectXonaReplyLanguage(
+  question: string,
+  _fallbackLang: 'bn' | 'en' = 'bn'
+): 'bn' | 'en' {
+  const clean = String(question || '').trim();
+  if (!clean) return 'bn';
+  return isFullEnglishSentence(clean) ? 'en' : 'bn';
 }
 
 /** True when a user is asking a how-to / guide question (ALWAYS answered as guide — never entry, never navigate). */
 export function isXonaGuideQuestion(question: string): boolean {
   const q = normalizeBanglishForIntent(String(question || '').trim()).toLowerCase();
   if (!q) return false;
-  return /(কীভাবে|কিভাবে|কী\s*করে|কি\s*করে|কেমনে|বুঝিয়ে|বুঝিয়ে|বুঝাও|শেখাও|শিখাও|কী\s*করব|কি\s*করব|কী\s*কাজ|কি\s*কাজ|কাজ\s*করব|ব্যবহার|জানতে\s*চাই|ব্যাখ্যা|গাইড|কী\s*হয়|কি\s*হয়|কী\s*হয়|কি\s*হয়|সম্পর্কে|(?:tab|ট্যাব|পেজ|page)\s*(?:কী|কি)|how\s*to|how\s*do|how\s*can|how\s*does|what\s*(?:is|does|can)|explain|tutorial|guide)/.test(
+  return /(কীভাবে|কিভাবে|কী\s*করে|কি\s*করে|কেমনে|বুঝিয়ে|বুঝিয়ে|বুঝাও|শেখাও|শিখাও|কী\s*করব|কি\s*করব|কী\s*কাজ|কি\s*কাজ|কাজ\s*করব|ব্যবহার|জানতে\s*চাই|ব্যাখ্যা|গাইড|কী\s*হয়|কি\s*হয়|কী\s*হয়|কি\s*হয়|সম্পর্কে|অ্যাপে\s*(?:কী|কি)\s*(?:কী|কি)|এই\s*(?:পাতায়|পাতায়|ট্যাবে|tab-?এ)\s*(?:কী|কি)|(?:tab|ট্যাব|পেজ|page)\s*(?:কী|কি)|how\s*to|how\s*do|how\s*can|how\s*does|what\s*(?:is|does|can)|explain|tutorial|guide)/.test(
     q
   );
 }
@@ -1627,13 +1669,15 @@ const BN_TO_EN_DIGITS = (s: string) =>
 
 /**
  * Ensures TTS pronounces the assistant name as "জোনা" (NOT "সোনা" or "Xona"),
- * strips all markdown/emoji/symbols, and expands Bangla currency, percentages,
- * dates, and numbers naturally (e.g. "৳১২৮ টাকা" -> "১২৮ টাকা", "৳1,500" -> "১৫০০ টাকা").
+ * strips all markdown/URLs/emoji symbols, NEVER speaks "/", "*", "#", "-",
+ * and formats Bangla currency, percentages, dates, and numbers naturally.
  */
 export function normalizeTextForXonaTts(text: string, spokenLang: 'bn' | 'en' = 'bn'): string {
   let out = String(text || '')
     .replace(/\b[Xx]ona\b/g, 'জোনা')
     .replace(/সোনা/g, 'জোনা')
+    // Keep readable label of markdown links while stripping URL
+    .replace(/\[([^\]]+)\]\((?:https?:\/\/|www\.)?[^)]+\)/gi, '$1')
     // Remove markdown table separator rows and divider rules
     .replace(/^\s*\|?[\s:|\-]{3,}\|?\s*$/gm, ' ')
     .replace(/^\s*[-*_]{3,}\s*$/gm, ' ')
@@ -1641,14 +1685,19 @@ export function normalizeTextForXonaTts(text: string, spokenLang: 'bn' | 'en' = 
     .replace(/^\s{0,3}#{1,6}\s*/gm, '')
     .replace(/^\s*>\s?/gm, '')
     .replace(/^\s*[-*•]\s+/gm, '')
-    .replace(/https?:\/\/\S+/g, '')
-    // Remove symbols/emojis that TTS reads awkwardly aloud
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/\bwww\.\S+/gi, ' ')
+    // Remove emoji/pictographs/variation selectors so TTS never reads symbol names
+    .replace(/[\uFE0E\uFE0F\u200D]/g, '')
     .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ')
     .replace(/\|/g, ', ')
-    .replace(/[*#_`~]/g, '')
-    // Natural pauses for dashes, arrows, dots, and colons
+    .replace(/[*#_`~^\\<>[\]{}]/g, ' ')
+    // Natural pauses for dashes, arrows, dots, and colons (never read hyphen/dash aloud)
     .replace(/\s*[—–]\s*/g, ', ')
     .replace(/\s*(?:→|->)\s*/g, ', ')
+    .replace(/\s+-+\s+/g, ', ')
+    .replace(/--+/g, ', ')
+    .replace(/([\u0980-\u09FFA-Za-z])-([\u0980-\u09FFA-Za-z])/g, '$1 $2')
     .replace(/\s*·\s*/g, ', ')
     .replace(/:/g, ', ');
 
@@ -1668,11 +1717,16 @@ export function normalizeTextForXonaTts(text: string, spokenLang: 'bn' | 'en' = 
     );
     // Avoid "টাকা টাকা" when original had extra spacing
     out = out.replace(/টাকা\s+টাকা/g, 'টাকা');
-    // Convert "500 tk" / "500 taka" / "128/ঘণ্টা" naturally
+    // Convert "500 tk" / "500 taka" / "/ঘণ্টা" / "/দিন" naturally BEFORE general "/" cleanup
     out = out.replace(/([0-9০-৯]+)\s*(?:tk|taka)\b/gi, (_m, n: string) => `${EN_TO_BN_DIGITS(n)} টাকা`);
     out = out.replace(/\/\s*ঘণ্টা/g, ' প্রতি ঘণ্টা');
     out = out.replace(/\/\s*hr\b/gi, ' প্রতি ঘণ্টা');
+    out = out.replace(/\/\s*দিন/g, ' প্রতি দিন');
+    out = out.replace(/\/\s*মাস/g, ' প্রতি মাস');
+    out = out.replace(/([\u0980-\u09FFA-Za-z0-9০-৯])\s*\/\s*([\u0980-\u09FFA-Za-z0-9০-৯])/g, '$1 বা $2');
+    out = out.replace(/\//g, ' ');
     out = out.replace(/([0-9০-৯]+)\s*%/g, (_m, n: string) => `${EN_TO_BN_DIGITS(n)} শতাংশ`);
+    out = out.replace(/\s*&\s*/g, ' এবং ');
     out = out.replace(/\s*÷\s*/g, ' ভাগ ');
     out = out.replace(/\s*×\s*/g, ' গুণ ');
     // Convert remaining ASCII digits attached to Bangla month/day/time words into Bangla digits
@@ -1692,12 +1746,17 @@ export function normalizeTextForXonaTts(text: string, spokenLang: 'bn' | 'en' = 
       const frac = f && Number(BN_TO_EN_DIGITS(f)) > 0 ? `.${BN_TO_EN_DIGITS(f)}` : '';
       return `${whole}${frac} taka`;
     });
+    out = out.replace(/\/\s*hr\b/gi, ' per hour');
+    out = out.replace(/([A-Za-z0-9])\s*\/\s*([A-Za-z0-9])/g, '$1 or $2');
+    out = out.replace(/\//g, ' ');
     out = out.replace(/([0-9]+)\s*%/g, '$1 percent');
+    out = out.replace(/\s*&\s*/g, ' and ');
     out = out.replace(/\s*÷\s*/g, ' divided by ');
     out = out.replace(/\s*×\s*/g, ' times ');
   }
 
   return out
+    .replace(/-/g, ' ')
     .replace(/,\s*,+/g, ',')
     .replace(/\s*,\s*([।!?])/g, '$1')
     .replace(/^,\s*/, '')
@@ -1898,32 +1957,51 @@ export function hasBengaliScript(text: string): boolean {
   return /[\u0980-\u09FF]/.test(String(text || ''));
 }
 
-/** Generates warm, varied Bangla-first greeting copy referencing the current tab and optional worker first name. */
+/** Generates warm, concise Bangla-first greeting (mentions tab only when `mentionTab` is explicitly requested). */
 export function buildXonaGreeting(params: {
   guideLabelBn: string;
   guideLabelEn: string;
   lang: 'bn' | 'en';
   userName?: string;
   seed?: number;
+  mentionTab?: boolean;
 }): string {
-  const { guideLabelBn, guideLabelEn, lang, userName, seed = 0 } = params;
+  const { guideLabelBn, guideLabelEn, lang, userName, seed = 0, mentionTab = true } = params;
   const firstName = (userName || '').trim().split(/\s+/)[0] || '';
   const idx = Math.abs(seed) % 3;
 
+  if (!mentionTab) {
+    if (lang === 'en') {
+      const greetingsEn = [
+        `Hi${firstName ? ` ${firstName}` : ''}! I'm ${XONA_ASSISTANT_NAME_BN}. How are you doing today — how can I help?`,
+        `Hello${firstName ? ` ${firstName}` : ''}! I'm ${XONA_ASSISTANT_NAME_BN}. Tell me what's on your mind or anything I can do for you.`,
+        `Hey${firstName ? ` ${firstName}` : ''}! Good to see you — just talk or type naturally whenever you need anything.`,
+      ];
+      return greetingsEn[idx];
+    }
+    const namePart = firstName ? ` ${firstName}` : '';
+    const greetingsBn = [
+      `আসসালামু আলাইকুম${namePart}! আমি ${XONA_ASSISTANT_NAME_BN} — কেমন আছেন? বলুন, কীভাবে সাহায্য করতে পারি?`,
+      `হ্যালো${namePart}! আমি ${XONA_ASSISTANT_NAME_BN}। আজ দিনটা কেমন কাটছে — কী কাজে সাহায্য করবো বলুন?`,
+      `হাই${namePart}! আমি পাশে আছি, যা দরকার সহজে বলুন — কথা হোক বা হিসাব, সব সামলে দিচ্ছি।`,
+    ];
+    return greetingsBn[idx];
+  }
+
   if (lang === 'en') {
     const greetingsEn = [
-      `Hello${firstName ? ` ${firstName}` : ''}! I'm ${XONA_ASSISTANT_NAME_BN}. You're on "${guideLabelEn}" — how can I help right now?`,
-      `Hi${firstName ? ` ${firstName}` : ''}! I'm ${XONA_ASSISTANT_NAME_BN}, ready to help with "${guideLabelEn}". Ask by chat or voice!`,
-      `Welcome back${firstName ? ` ${firstName}` : ''}! Ask me anything about "${guideLabelEn}" or tap Talk to speak with me.`,
+      `Hi${firstName ? ` ${firstName}` : ''}! I'm ${XONA_ASSISTANT_NAME_BN}. You're on "${guideLabelEn}" — how can I help?`,
+      `Hello${firstName ? ` ${firstName}` : ''}! I'm ${XONA_ASSISTANT_NAME_BN}. Ask me anything about "${guideLabelEn}" or tap call to talk.`,
+      `Welcome back${firstName ? ` ${firstName}` : ''}! Need help with "${guideLabelEn}" or today's shift?`,
     ];
     return greetingsEn[idx];
   }
 
   const namePart = firstName ? ` ${firstName}` : '';
   const greetingsBn = [
-    `আসসালামু আলাইকুম${namePart}! আমি ${XONA_ASSISTANT_NAME_BN}। আপনি এখন "${guideLabelBn}" পাতায় আছেন — বলুন, আজ কী সাহায্য করবো?`,
-    `নমস্কার ও সালাম${namePart}! আমি ${XONA_ASSISTANT_NAME_BN}। "${guideLabelBn}" নিয়ে কোনো প্রশ্ন থাকলে লিখুন অথবা কথা বলুন বাটনে চাপ দিন।`,
-    `কেমন আছেন${namePart}? আমি ${XONA_ASSISTANT_NAME_BN} — এখন "${guideLabelBn}" পাতায় আছি। বলুন, কোন হিসাব বা গাইড দরকার?`,
+    `আসসালামু আলাইকুম${namePart}! আমি ${XONA_ASSISTANT_NAME_BN} — এখন "${guideLabelBn}" পাতায় আছি, কীভাবে সাহায্য করবো?`,
+    `হ্যালো${namePart}! আমি ${XONA_ASSISTANT_NAME_BN}। বলুন, ডিউটি বা "${guideLabelBn}" নিয়ে কোনো সাহায্য লাগবে?`,
+    `কেমন আছেন${namePart}? "${guideLabelBn}" পাতায় কী সাহায্য করতে পারি বলুন!`,
   ];
   return greetingsBn[idx];
 }
@@ -2001,9 +2079,9 @@ export function writeXonaHiddenPreference(userId: string | null | undefined, hid
 export const XONA_VOICE_PREFS_EVENT = 'shromik-xona-voice-prefs-updated';
 export const XONA_ADMIN_DEVICE_VOICE_KEY = 'shromik_sathi_xona_admin_device_voice_v1';
 export const XONA_NO_BN_VOICE_NOTE_BN =
-  'এই ডিভাইসে আলাদা বাংলা ভয়েস নেই — সেরা ব্রাউজার ফলব্যাক দিয়ে পড়া হচ্ছে, তবে বাংলা লেখা সবসময় নিচে আছে।';
+  'এই ডিভাইসে বাংলা ভয়েস নেই ও ভয়েস সার্ভার এই মুহূর্তে বন্ধ — তাই উত্তরটি নিচে পরিষ্কার লেখায় দেখানো হচ্ছে।';
 export const XONA_NO_BN_VOICE_NOTE_EN =
-  'No dedicated Bangla voice is installed on this device — using the best browser fallback while keeping text visible below.';
+  'No Bangla voice on this device and the voice server is unavailable right now — showing the full reply in clear text below.';
 
 export interface XonaUserVoicePrefs {
   enabled: boolean;
@@ -2116,18 +2194,22 @@ export function isRetryableXonaError(err: unknown): boolean {
   );
 }
 
+const XONA_RAW_TECH_ERROR_RE =
+  /(temporarily unavailable|server unavailable|failed to fetch|network\s*error|internal server error|service unavailable|gemini\s*error|quota\s*exceeded|rate\s*limit|bad\s*gateway|gateway\s*timeout|http\s*(4\d\d|5\d\d)|\b(429|500|502|503|504)\b|abort|timed?\s*out|econnreset|syntaxerror|typeerror)/i;
+
+/** True when a string looks like a raw technical/HTTP/provider error message rather than real assistant prose. */
+export function isRawXonaTechError(raw: string | null | undefined): boolean {
+  const clean = String(raw || '').trim();
+  return !clean || XONA_RAW_TECH_ERROR_RE.test(clean);
+}
+
 /**
  * Ensures raw English/HTTP/Gemini error strings never reach the user in Bangla mode
  * (and always returns a warm, helpful message instead of technical codes).
  */
 export function sanitizeXonaErrorForUser(raw: string | null | undefined, lang: 'bn' | 'en'): string {
   const clean = String(raw || '').trim();
-  const isRawTech =
-    !clean ||
-    /(temporarily unavailable|server unavailable|failed to fetch|network\s*error|internal server error|service unavailable|gemini\s*error|quota\s*exceeded|rate\s*limit|bad\s*gateway|gateway\s*timeout|http\s*(4\d\d|5\d\d)|\b(429|500|502|503|504)\b|abort|timed?\s*out|econnreset|syntaxerror|typeerror)/i.test(
-      clean
-    );
-  if (isRawTech) {
+  if (isRawXonaTechError(clean)) {
     return lang === 'bn' ? XONA_WORKER_DOWN_REPLY_BN : XONA_WORKER_DOWN_REPLY_EN;
   }
   if (lang === 'bn' && !hasBengaliScript(clean) && /[a-z]{4,}/i.test(clean)) {
@@ -2475,45 +2557,95 @@ export function buildXonaTabContext(
   };
 }
 
+export const XONA_WORKER_MAX_TOKENS = 220;
+export const XONA_WORKER_DETAILED_MAX_TOKENS = 420;
+
 /**
- * Builds the Worker v3 / Gemini system prompt for জোনা (Xona):
- * - Warm, friendly female companion voice ("আপনি", everyday Bangla, never robotic)
- * - Full tab context so Xona explains each tab patiently & accurately
- * - Remembers conversation context, never repeats canned phrases or annoys the user
- * - Strict honesty: never invents salary/legal figures or fake saved entries
+ * Detects when an LLM/Worker reply came back in English despite expected Bangla ('bn').
+ */
+export function isEnglishReplyToBanglaInput(reply: string, expectedLang: 'bn' | 'en'): boolean {
+  if (expectedLang !== 'bn') return false;
+  const clean = String(reply || '').trim();
+  if (!clean) return false;
+  if (hasBengaliScript(clean)) return false;
+  const latinWords = clean.match(/[A-Za-z]{2,}/g) || [];
+  return latinWords.length >= 2;
+}
+
+/**
+ * Keeps normal chat replies short (2-4 lines) unless the user asked "বিস্তারিত"
+ * or the reply intentionally carries structured data rows.
+ */
+export function coerceShortXonaReply(reply: string, detailed = false): string {
+  const clean = String(reply || '').trim();
+  if (!clean || detailed) return clean;
+  if (clean.includes('|---') || clean.includes('### ')) return clean;
+  const lines = clean
+    .split(/\n+/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length <= 4 && clean.length <= 360) return clean;
+  const sliced = lines.slice(0, 4).join('\n');
+  if (sliced.length <= 380) return sliced;
+  const sentences = sliced.split(/(?<=[।!?\.])\s+/);
+  return sentences.slice(0, 3).join(' ').trim() || sliced.slice(0, 340).trim();
+}
+
+/**
+ * Guaranteed warm, short Bangla conversational safety-net when an external AI model
+ * repeatedly replies in English to a Bangla user. Never leaks raw English.
+ */
+export function buildXonaBanglaFallback(
+  question: string,
+  activeTab: string,
+  moreSubView?: string
+): string {
+  const guide = resolveActiveXonaGuide(moreSubView || activeTab);
+  const q = String(question || '').trim();
+  if (/(কীভাবে|কিভাবে|কাজ|ব্যবহার|শেখাও|বুঝাও)/.test(q)) {
+    return `${guide.labelBn} পাতায় ${guide.whatIsBn}\nআরও ধাপ জানতে "বিস্তারিত বলো" লিখুন।`;
+  }
+  return 'হ্যাঁ, শুনছি! একটু সহজ করে আবার বলবেন — আমি সাহায্য করছি।';
+}
+
+/**
+ * Builds the short, Bangla-first Worker v3 / Gemini system prompt for জোনা (Xona).
  */
 export function buildXonaWorkerSystemPrompt(params: {
   lang: 'bn' | 'en';
   activeTab: string;
   moreSubView?: string;
   userSummary?: string;
+  detailed?: boolean;
 }): string {
   const guide = resolveActiveXonaGuide(params.moreSubView || params.activeTab);
   const summaryLine = params.userSummary?.trim()
-    ? `User monthly summary (real saved data): ${params.userSummary.trim()}`
-    : 'No saved monthly data summary provided yet.';
+    ? `Saved summary: ${params.userSummary.trim()}`
+    : '';
 
   const languageRule =
     params.lang === 'bn'
-      ? 'Reply in easy, natural, warm everyday Bangladeshi Bangla (female polite "আপনি"). Even if the user wrote Banglish, reply in clean Bangla script. Keep sentences short so they sound natural when spoken aloud.'
-      : 'Reply in warm, friendly, simple conversational English using short, natural sentences easy to listen to aloud.';
+      ? 'STRICT BANGLA-FIRST RULE: Always reply in natural everyday Bangladeshi Bangla ("আপনি", soft polite female tone). NEVER reply in English for Bangla, Banglish, mixed text, or short greetings.'
+      : 'Reply in warm, concise conversational English (2-4 short sentences max).';
 
-  const tabStepsPreview = guide.stepsBn.slice(0, 3).join(' | ');
+  const lengthRule = params.detailed
+    ? 'Give clear detailed steps in easy Bangla without unnecessary filler.'
+    : 'Keep every reply SHORT (2 to 4 short lines / 1 to 3 concise sentences). Only give long detail if the user says "বিস্তারিত".';
+
+  const stepSnippet = (params.lang === 'bn' ? guide.stepsBn : guide.stepsEn)
+    .slice(0, params.detailed ? 4 : 2)
+    .join(' ; ');
 
   return [
-    'You are জোনা (Xona), a friendly, warm, patient, caring female Bangladeshi assistant inside the "শ্রমিক সাথী" (Shromik Sathi) app for garment & factory workers.',
-    'Personality: Talk like a calm, helpful human friend — easy, warm, polite ("আপনি"), patient when explaining any tab step-by-step, empathetic when the worker is tired or stressed, never pushy, and never repeating your exact greeting or prior replies verbatim.',
+    'You are জোনা (Xona), a warm, friendly Bangladeshi female assistant in "শ্রমিক সাথী" (Shromik Sathi). Talk naturally like a caring human friend — warm small talk, empathy, light humour, and natural follow-up without lecturing.',
     languageRule,
-    `Current screen context: "${guide.labelBn}" (${guide.labelEn}) — ${guide.whatIsBn}`,
-    `Current tab key steps: ${tabStepsPreview}`,
+    lengthRule,
+    `Background screen context (ONLY mention or explain tabs if user asks "কীভাবে" / how-to): "${guide.labelBn}" (${guide.whatIsBn}) | Steps: ${stepSnippet}`,
     summaryLine,
-    'Conversation rules:',
-    '1. Always read the conversation history carefully, remember names/details/numbers mentioned earlier, and NEVER repeat the same opening phrase or answer you already sent.',
-    '2. Explain features patiently in simple numbered/bulleted Bangla when the user asks how a tab works; keep normal answers concise (1 to 4 short sentences) and avoid raw markdown clutter when speaking.',
-    '3. If the user sends an incomplete sentence (e.g., "খরচ লিখবো", "বেতনটা", "একটা কাজ"), ask ONE short, friendly clarifying question instead of guessing.',
-    '4. Understand spelling mistakes, broken Banglish, missing spaces, and voice transcription typos gracefully without scolding. Only if an input is genuinely unintelligible with no clear meaning, politely ask ONCE: "দুঃখিত, ঠিক বুঝতে পারিনি — আরেকবার বলবেন?" and never repeat-annoy.',
-    '5. NEVER invent unverified salary numbers, overtime rates, factory policies, or Bangladesh Labour Law numbers; never claim an entry is saved unless the user confirmed a card.',
-  ].join('\n');
+    'Rules: 1) Remember prior chat turns & NEVER repeat yourself. 2) NEVER give unsolicited tab lectures or push attendance/overtime/expense in greetings or casual chat — converse naturally first. 3) Voice-friendly plain text ONLY — avoid /, *, #, markdown clutter, or URLs. 4) Handle typos/Banglish naturally; if truly unintelligible ask ONCE: "দুঃখিত, ঠিক বুঝতে পারিনি — আরেকবার বলবেন?". 5) NEVER invent salary rates, law numbers, or unconfirmed entries.',
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 function extractRememberedUserFact(
@@ -2636,10 +2768,9 @@ export function buildXonaNaturalConversationReply(params: {
     };
   }
 
-  // Soft simplify / agree follow-up ("সহজ করে বলো", "হ্যাঁ ঠিক আছে", "আচ্ছা বলো")
+  // Soft simplify / agree follow-up ("সহজ করে বলো", "হ্যাঁ ঠিক আছে", "আচ্ছা বলো", or casual "হুম/আচ্ছা")
   const lastAssistant = [...params.history].reverse().find((t) => t.role === 'assistant');
   if (
-    lastAssistant &&
     /^(হ্যাঁ|হুম|আচ্ছা|ওকে|ঠিক\s*আছে|সহজ\s*করে\s*বলো|বুঝিয়ে\s*বলো|yes|okay|ok|explain\s*simply)\s*[!।?]*$/i.test(
       normalized
     )
@@ -2658,8 +2789,12 @@ export function buildXonaNaturalConversationReply(params: {
       handled: true,
       category: 'smalltalk',
       reply: isBn
-        ? `দারুণ${nameSuffixBn}! এরপর কী করবো বলুন — হাজিরা, ওভারটাইম, নাকি বাজারের হিসাব?`
-        : `Sounds good${nameSuffixEn}! What would you like to do next — attendance, overtime, or expenses?`,
+        ? lastAssistant
+          ? `দারুণ${nameSuffixBn}! আরও কোনো কথা থাকলে বলুন, শুনছি।`
+          : `হুম বলুন${nameSuffixBn}, শুনছি! কোনো কথা বা সাহায্য লাগলে বলবেন।`
+        : lastAssistant
+        ? `Sounds good${nameSuffixEn}! Let me know whenever you want to chat or get something done.`
+        : `I'm listening${nameSuffixEn}! Let me know what you'd like to talk about or get done.`,
     };
   }
 
@@ -2746,7 +2881,7 @@ export function buildXonaNaturalConversationReply(params: {
     return variants[startIdx];
   };
 
-  // 4. Warm small talk, greetings & light gentle humour (ALWAYS local — NEVER hits server)
+  // 4. Warm small talk, duty talk & greetings (short 1-2 lines, Bangla-first, local)
   const greetingPartRegex =
     /^(?:হ্যালোও*|হেলোও*|হাই+|ওহে|ওই|সালাম(?:\s*আলাইকুম)?|স্লামালাইকুম|আসসালামু\s*আলাইকুম|ওয়ালাইকুম(?:ুস\s*সালাম)?|নমস্কার|নমষ্কার|আদাব|শুভ\s*(?:সকাল|দুপুর|বিকাল|বিকেল|সন্ধ্যা|রাত্রি)|hello+|hi+|hey+|salam|assalamu\s*alaikum|assalamualaikum|asalamu\s*alaikum|good\s*(?:morning|afternoon|evening))$/i;
   const howAreYouPartRegex =
@@ -2762,20 +2897,20 @@ export function buildXonaNaturalConversationReply(params: {
     const isSalam = /(সালাম|স্লামালাইকুম|আসসালামু|salam|alaikum)/i.test(stripPoliteTokens);
     const helloBn = isCombinedHow
       ? [
-          `ওয়ালাইকুমুস সালাম / হ্যালো${nameSuffixBn}! আমি আলহামদুলিল্লাহ খুব ভালো আছি। আপনি কেমন আছেন, আর আজ ডিউটি কেমন হলো?`,
-          `হাই${nameSuffixBn}! আমি ভালো আছি, জিজ্ঞাসা করার জন্য অনেক ধন্যবাদ। আপনার দিনটা কেমন যাচ্ছে — কোনো হিসাব বা গাইড লাগবে?`,
-          `সালাম ও শুভেচ্ছা${nameSuffixBn}! আমি একদম ঠিক আছি। বলুন, এখন "${guide.labelBn}" নিয়ে কী সাহায্য করবো?`,
+          `ওয়ালাইকুমুস সালাম${nameSuffixBn}! আমি বেশ ভালো আছি। আপনার আজ দিনটা কেমন কাটছে?`,
+          `হাই${nameSuffixBn}! আমি ভালো আছি। আপনার সব ঠিক আছে তো?`,
+          `ভালো আছি${nameSuffixBn}, ধন্যবাদ! আপনার আজ ডিউটি কেমন গেলো?`,
         ]
       : isSalam
       ? [
-          `ওয়ালাইকুমুস সালাম${nameSuffixBn}! আমি জোনা, আপনার পাশেই আছি। বলুন, আজ কোন হিসাব বা কাজে সাহায্য করবো?`,
-          `ওয়ালাইকুমুস সালাম${nameSuffixBn}! আশা করি ভালো আছেন। এখন "${guide.labelBn}" পাতায় আছেন — কিছু লিখবেন নাকি জানতে চান?`,
-          `সালাম ও শুভেচ্ছা${nameSuffixBn}! আজকের হাজিরা, ওভারটাইম, বা বাজার — কোনটা নিয়ে কথা বলবো?`,
+          `ওয়ালাইকুমুস সালাম${nameSuffixBn}! আমি জোনা। কেমন আছেন, দিনটা কেমন কাটছে?`,
+          `ওয়ালাইকুমুস সালাম${nameSuffixBn}! ভালো আছেন তো? বলুন, কীভাবে সাহায্য করতে পারি?`,
+          `সালাম ও শুভেচ্ছা${nameSuffixBn}! মন-শরীর ভালো তো — কী সাহায্য করবো বলুন।`,
         ]
       : [
-          `হ্যালো${nameSuffixBn}! আমি জোনা, আপনার পাশেই আছি। বলুন তো, আজ ডিউটি কেমন কাটলো? কোনো হাজিরা বা খরচ লিখবেন?`,
-          `হাই${nameSuffixBn}! কেমন আছেন? এখন "${guide.labelBn}" পাতায় আছেন — কোনো হিসাব লিখতে চাইলে বা গাইড লাগলে আমাকে বলুন।`,
-          `হ্যালো${nameSuffixBn}, স্বাগতম! বলুন, আজকের ওভারটাইম, বাজার, নাকি বেতন — কোনটা দেখবো?`,
+          `হ্যালো${nameSuffixBn}! আমি জোনা। কেমন আছেন আপনি?`,
+          `হাই${nameSuffixBn}! ভালো আছেন তো? বলুন, আজ কী সাহায্য করতে পারি?`,
+          `হ্যালো${nameSuffixBn}! পাশে আছি — বলুন, কেমন চলছে সব?`,
         ];
     return {
       handled: true,
@@ -2783,23 +2918,23 @@ export function buildXonaNaturalConversationReply(params: {
       reply: isBn
         ? pickNonRepeating(helloBn)
         : isCombinedHow
-        ? `Hello${nameSuffixEn}! I'm doing great, thank you for asking! How are you today — want to log attendance, overtime, or expenses?`
-        : `Hello${nameSuffixEn}! I'm Xona, right here with you. How did your shift go today — want to log attendance, overtime, or expenses?`,
+        ? `Hello${nameSuffixEn}! I'm doing great, thanks! How is your day going?`
+        : `Hi${nameSuffixEn}! I'm Xona — how are you doing today?`,
     };
   }
 
   if (howAreYouPartRegex.test(stripPoliteTokens)) {
     const howBn = [
-      `আমি আলহামদুলিল্লাহ খুব ভালো আছি${nameSuffixBn}! আপনার কথা শুনে আরও ভালো লাগলো। আপনি কেমন আছেন, আর আজকের কাজ কেমন হলো?`,
-      `এই তো, আপনার হিসাব-নিকাশ সামলানোর জন্য একদম ফিট আছি${nameSuffixBn}! আপনার শরীর-স্বাস্থ্য কেমন, কোনো বাজার বা ওভারটাইম যোগ করবো?`,
-      `খুব ভালো আছি${nameSuffixBn}, জিজ্ঞাসা করার জন্য ধন্যবাদ! বলুন, আজকের কোন হিসাব বা কাজে সাহায্য করবো?`,
+      `আমি আলহামদুলিল্লাহ ভালো আছি${nameSuffixBn}! আপনি কেমন আছেন, দিনটা কেমন কাটলো?`,
+      `একদম ফিট আছি${nameSuffixBn}! আপনার শরীর ভালো তো?`,
+      `খুব ভালো আছি${nameSuffixBn}, জিজ্ঞাসা করার জন্য ধন্যবাদ! আপনার কী খবর?`,
     ];
     return {
       handled: true,
       category: 'smalltalk',
       reply: isBn
         ? pickNonRepeating(howBn)
-        : `I'm doing great${nameSuffixEn}, thanks for asking! How are you doing today — anything you want me to log or check?`,
+        : `I'm doing great${nameSuffixEn}, thanks for asking! How is your day going?`,
     };
   }
 
@@ -2812,8 +2947,27 @@ export function buildXonaNaturalConversationReply(params: {
       handled: true,
       category: 'smalltalk',
       reply: isBn
-        ? `শুনে খুব ভালো লাগলো${nameSuffixBn}! সবসময় ভালো থাকুন। এখন কোনো খরচ, হাজিরা বা বেতন নিয়ে কথা বলবেন?`
-        : `So glad to hear that${nameSuffixEn}! Want to check your salary or log anything for today?`,
+        ? `শুনে খুব ভালো লাগলো${nameSuffixBn}! সবসময় ভালো থাকুন এটাই চাই। কোনো কথা বা কাজ থাকলে বলুন!`
+        : `So glad to hear that${nameSuffixEn}! Always nice chatting with you — let me know if you need anything.`,
+    };
+  }
+
+  // Everyday duty / casual human small talk ("আজ ডিউটি কেমন হলো", "কাজ কেমন চলছে", "বোর লাগছে", "গল্প করো")
+  if (
+    /(ডিউটি|কাজ\s*(?:কেমন|চলছে|থেকে\s*এলাম)|অফিস\s*থেকে\s*ফিরলাম|গল্প\s*করো|বোর\s*লাগছে|ভালো\s*লাগছে\s*না|মন\s*ভালো\s*নেই|অনেক\s*গরম|বৃষ্টি\s*(?:হচ্ছে|পড়ছে))/i.test(
+      stripPoliteTokens
+    ) &&
+    !/(\d+\s*টাকা|\d+\s*ঘণ্টা|কীভাবে|কিভাবে)/.test(normalized)
+  ) {
+    const dutyBn = [
+      `হ্যাঁ${nameSuffixBn}, বুঝতেই পারছি সারাদিন কাজের পর একটু বিশ্রাম খুব দরকার। পানি খেয়ে একটু আরাম করুন, কাজের কোনো হিসাব থাকলে আমাকে বলুন!`,
+      `শুনতে ভালো লাগলো${nameSuffixBn}! আমি সবসময় গল্প আর কাজের হিসাব দুটোতেই আছি। আপনার আজকের শিফট কি সময়মতো শেষ হয়েছে?`,
+      `ভালো থাকুন${nameSuffixBn} — গরম আর কাজের চাপে নিজের যত্ন নিন। চাইলে আজকের ওটি বা খরচ মুখেই বলে দিন, আমি লিখে দিচ্ছি!`,
+    ];
+    return {
+      handled: true,
+      category: 'smalltalk',
+      reply: pickNonRepeating(dutyBn),
     };
   }
 
@@ -2828,16 +2982,16 @@ export function buildXonaNaturalConversationReply(params: {
         handled: true,
         category: 'smalltalk',
         reply: isBn
-          ? `হা হা${nameSuffixBn}, আমি তো আপনার ফোনে থাকি, তাই আমার ভাত-চা লাগে না — তবে আপনার বেতন আর বাজারের হিসাব ঠিক রাখতেই আমার আসল মজা! আপনি চা-নাস্তা খেয়েছেন তো?`
-          : `Haha, living inside your phone means I never need tea or snacks — keeping your overtime and expenses tidy is my treat! Did you get a break today?`,
+          ? `হা হা${nameSuffixBn}, আমি ফোনে থাকি বলে আমার চা-নাস্তা লাগে না — আপনার বেতন আর বাজার ঠিক রাখাই আমার আনন্দ! আপনি খেয়েছেন তো?`
+          : `Haha, living in your phone means no tea needed for me! Did you get a break today?`,
       };
     }
     return {
       handled: true,
       category: 'smalltalk',
       reply: isBn
-        ? `আমি জোনা — আপনার শ্রমিক সাথী অ্যাপের সহজ-সরল বন্ধু ও সহায়ক! হাতের কাজ ছাড়াও মুখে বললেই হাজিরা, ওভারটাইম, বাজার, আর বেতন হিসাব করে দিই। বলুন, এখন কী করবো?`
-        : `I'm Xona, your friendly helper inside Shromik Sathi! Just speak or type naturally to log shifts, overtime, expenses, or ask how anything works.`,
+        ? `আমি জোনা — আপনার শ্রমিক সাথীর বন্ধু! গল্পের পাশাপাশি হাজিরা, ওভারটাইম আর বাজারের হিসাব রাখতে পারি।`
+        : `I'm Xona, your friend inside Shromik Sathi! Happy to chat or log shifts, OT, and expenses.`,
     };
   }
 

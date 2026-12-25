@@ -298,15 +298,15 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
       : 'Yes, Delete'
     : draft.isFutureRestricted && draft.plannedFutureConfirmed
     ? isBn
-      ? 'হ্যাঁ, পরিকল্পিত যোগ করুন'
-      : 'Yes, Add Planned'
+      ? 'হ্যাঁ, পরিকল্পিত'
+      : 'Yes, Planned'
     : isUpdate
     ? isBn
       ? 'হ্যাঁ, বদলান'
       : 'Yes, Update'
     : isBn
-    ? 'হ্যাঁ, যোগ করুন'
-    : 'Yes, Add';
+    ? 'হ্যাঁ'
+    : 'Yes';
 
   const heroValue =
     draft.kind === 'overtime'
@@ -329,26 +329,22 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
   const heroSubLabel =
     draft.kind === 'overtime'
       ? isBn
-        ? `আনুমানিক ওটি আয়: ${formatBDT(draft.estimatedEarnings || 0, lang)} (${formatBDT(
+        ? `ওটি আয় ${formatBDT(draft.estimatedEarnings || 0, lang)} (${formatBDT(
             draft.hourlyRate || 0,
             lang
-          )}/ঘণ্টা)`
-        : `Est. OT pay: ${formatBDT(draft.estimatedEarnings || 0, lang)} (${formatBDT(
+          )} প্রতি ঘণ্টা)`
+        : `Est. OT ${formatBDT(draft.estimatedEarnings || 0, lang)} (${formatBDT(
             draft.hourlyRate || 0,
             lang
           )}/hr)`
       : draft.kind === 'expense'
       ? hasBazarItems
         ? isBn
-          ? `মোট ${toBengaliDigits(draft.items!.length)}টি পণ্যের খরচ`
-          : `Total for ${draft.items!.length} items`
-        : isBn
-        ? `খাত: ${getExpenseCategoryLabel(draft.expenseCategory || 'other', lang)}`
-        : `Category: ${getExpenseCategoryLabel(draft.expenseCategory || 'other', lang)}`
+          ? `${toBengaliDigits(draft.items!.length)}টি পণ্যের মোট`
+          : `${draft.items!.length} items total`
+        : getExpenseCategoryLabel(draft.expenseCategory || 'other', lang)
       : draft.kind === 'income'
-      ? isBn
-        ? `মাধ্যম: ${getPaymentMethodLabel(draft.paymentMethod || 'cash', lang)}`
-        : `Method: ${getPaymentMethodLabel(draft.paymentMethod || 'cash', lang)}`
+      ? getPaymentMethodLabel(draft.paymentMethod || 'cash', lang)
       : draft.kind === 'loan'
       ? `${draft.personName || (isBn ? 'অজানা ব্যক্তি' : 'Unknown')}`
       : draft.kind === 'alarm'
@@ -356,7 +352,7 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
       : draft.kind === 'attendance'
       ? isBn
         ? 'উপস্থিতির অবস্থা'
-        : 'Attendance status'
+        : 'Attendance'
       : '';
 
   const smallNoteText = (() => {
@@ -364,66 +360,66 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
       return draft.title || draft.notes || confirmText;
     }
     if (hasBazarItems) {
-      return isBn ? 'নিশ্চিত না করা পর্যন্ত কিছুই সেভ হবে না।' : 'Nothing saves until you confirm.';
+      return isBn ? 'হ্যাঁ চাপলে সেভ হবে' : 'Tap Yes to save';
     }
     const raw = (draft.notes || draft.title || '').trim();
-    if (raw && raw !== kindTitle && raw.length <= 96) {
+    if (raw && raw !== kindTitle && raw.length <= 72) {
       return isBn ? `নোট: ${raw}` : `Note: ${raw}`;
     }
-    return isBn ? 'নিশ্চিত না করা পর্যন্ত কিছুই সেভ হবে না।' : 'Nothing saves until you confirm.';
+    return isBn ? 'হ্যাঁ চাপলে সেভ হবে' : 'Tap Yes to save';
   })();
 
   return (
     <div
       data-testid="xona-confirm-card"
-      className={`rounded-[20px] overflow-hidden border transition-colors ${
+      className={`xona-card-slide-up rounded-[20px] overflow-hidden border backdrop-blur-md max-h-[54dvh] sm:max-h-[380px] flex flex-col transition-colors ${
         isDelete
-          ? 'bg-white dark:bg-slate-800 border-rose-200 dark:border-rose-900/80 shadow-[0_14px_34px_-14px_rgba(190,18,60,0.28)] dark:shadow-[0_14px_34px_-14px_rgba(0,0,0,0.55)]'
-          : 'bg-white dark:bg-slate-800 border-emerald-200/90 dark:border-emerald-800/70 shadow-[0_14px_34px_-14px_rgba(6,78,59,0.3)] dark:shadow-[0_14px_34px_-14px_rgba(0,0,0,0.55)]'
+          ? 'bg-gradient-to-b from-rose-50/92 via-white/96 to-rose-50/75 dark:from-slate-800/95 dark:via-slate-800/95 dark:to-rose-950/45 border-rose-200/95 dark:border-rose-800/80 shadow-[0_12px_28px_-12px_rgba(190,18,60,0.28)] dark:shadow-[0_14px_30px_-14px_rgba(0,0,0,0.55)]'
+          : 'bg-gradient-to-b from-emerald-50/90 via-white/96 to-emerald-50/75 dark:from-slate-800/95 dark:via-slate-800/95 dark:to-emerald-950/45 border-emerald-200/90 dark:border-emerald-800/75 shadow-[0_12px_28px_-12px_rgba(6,78,59,0.26)] dark:shadow-[0_14px_30px_-14px_rgba(0,0,0,0.55)]'
       }`}
     >
-      {/* Gradient Emerald Header (Icon + Title + Date/Weekday Chip) */}
+      {/* Compact Gradient Header (Icon + Title + Date Chip) */}
       <div
-        className={`px-4 py-3.5 text-white ${
+        className={`shrink-0 px-3.5 py-2 text-white ${
           isDelete
-            ? 'bg-gradient-to-br from-rose-800 via-rose-700 to-rose-600'
-            : 'bg-gradient-to-br from-[#064E3B] via-[#047857] to-[#059669]'
+            ? 'bg-gradient-to-r from-rose-800 via-rose-700 to-rose-600'
+            : 'bg-gradient-to-r from-[#064E3B] via-[#047857] to-[#059669]'
         }`}
       >
-        <div className="flex items-center justify-between gap-2.5 flex-wrap">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-10 h-10 rounded-[12px] bg-white/18 backdrop-blur-sm border border-white/20 flex items-center justify-center shrink-0">
-              <KindIcon className="w-5 h-5 text-white" />
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-7 h-7 rounded-[9px] bg-white/18 backdrop-blur-sm border border-white/20 flex items-center justify-center shrink-0">
+              <KindIcon className="w-3.5 h-3.5 text-white" />
             </div>
-            <div className="min-w-0">
-              <h4 className="text-[16px] font-extrabold leading-tight tracking-tight truncate">
+            <div className="min-w-0 flex items-baseline gap-1.5">
+              <h4 className="text-[13.5px] font-extrabold leading-tight tracking-tight truncate">
                 {kindTitle}
               </h4>
-              <p className="text-[11.5px] font-medium text-emerald-50/90 leading-snug truncate mt-0.5">
-                {kindSubtitle}
-              </p>
+              <span className="hidden sm:inline text-[11px] font-medium text-emerald-50/85 truncate">
+                · {kindSubtitle}
+              </span>
             </div>
           </div>
 
           <span
             data-testid="xona-confirm-date-chip"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/16 border border-white/22 text-[11.5px] font-bold text-white leading-none whitespace-nowrap max-w-full"
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/16 border border-white/22 text-[11px] font-bold text-white leading-none whitespace-nowrap shrink-0"
           >
-            <Calendar className="w-3.5 h-3.5 shrink-0 text-emerald-100" />
-            <span className="truncate">{dateWithWeekday}</span>
+            <Calendar className="w-3 h-3 shrink-0 text-emerald-100" />
+            <span>{dateWithWeekday}</span>
           </span>
         </div>
       </div>
 
-      {/* Balanced Card Body */}
-      <div className="p-4 space-y-3.5">
-        {/* Centered Big Amount / Hours / Status */}
-        <div className="text-center py-2 px-2">
+      {/* Scrollable Middle Content (never overtakes whole chat) */}
+      <div className="flex-1 min-h-0 overflow-y-auto px-3 py-2 space-y-2">
+        {/* Compact Big Value Line */}
+        <div className="text-center py-0.5 px-1">
           {heroValue ? (
             <>
               <div
                 data-testid="xona-confirm-hero"
-                className={`text-[30px] sm:text-[34px] font-black leading-[1.12] tracking-tight tabular-nums break-words ${
+                className={`text-[24px] sm:text-[26px] font-black leading-[1.1] tracking-tight tabular-nums break-words ${
                   isDelete
                     ? 'text-rose-700 dark:text-rose-300'
                     : 'text-[#064E3B] dark:text-emerald-300'
@@ -432,7 +428,7 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
                 {heroValue}
               </div>
               {heroSubLabel && (
-                <p className="mt-1.5 text-[12.5px] font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+                <p className="mt-0.5 text-[11.5px] font-semibold text-slate-600 dark:text-slate-300 tabular-nums truncate">
                   {heroSubLabel}
                 </p>
               )}
@@ -440,35 +436,34 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
           ) : (
             <p
               data-testid="xona-confirm-question"
-              className="text-[15.5px] font-extrabold text-slate-900 dark:text-white leading-[1.45] break-words"
+              className="text-[14px] font-extrabold text-slate-900 dark:text-white leading-snug break-words"
             >
               {confirmText}
             </p>
           )}
-          {/* Accessible full question text for screen readers & assertions when hero is shown */}
           {heroValue && (
             <p
               data-testid="xona-confirm-question"
-              className="mt-1 text-[12px] text-slate-500 dark:text-slate-400 leading-snug break-words"
+              className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 leading-tight break-words"
             >
               {confirmText}
             </p>
           )}
         </div>
 
-        {/* Itemized Bazar List Rows + Total */}
+        {/* Compact Itemized Bazar Rows + Bold Total */}
         {hasBazarItems && draft.items && (
           <div
             data-testid="xona-bazar-items"
-            className="rounded-[14px] bg-[#FFFBF2] dark:bg-slate-900/60 border border-emerald-100 dark:border-slate-700/80 overflow-hidden"
+            className="rounded-[12px] bg-[#FFFBF2]/95 dark:bg-slate-900/65 border border-emerald-200/75 dark:border-slate-700/80 overflow-hidden"
           >
-            <div className="divide-y divide-emerald-100/80 dark:divide-slate-700/70">
+            <div className="max-h-[115px] overflow-y-auto divide-y divide-emerald-100/80 dark:divide-slate-700/70">
               {draft.items.map((item, idx) => (
                 <div
                   key={`${item.label}-${idx}`}
-                  className="px-3 py-2 flex items-center justify-between gap-2 text-[13.5px]"
+                  className="px-2.5 py-1 flex items-center justify-between gap-2 text-[12px]"
                 >
-                  <span className="font-semibold text-slate-800 dark:text-slate-100 min-w-0 break-words">
+                  <span className="font-semibold text-slate-800 dark:text-slate-100 min-w-0 truncate">
                     {isBn ? `${toBengaliDigits(idx + 1)}. ` : `${idx + 1}. `}
                     {item.label}
                   </span>
@@ -478,101 +473,83 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
                 </div>
               ))}
             </div>
-            <div className="px-3 py-2.5 bg-emerald-50/90 dark:bg-emerald-950/50 border-t border-emerald-200/70 dark:border-emerald-800/60 flex items-center justify-between gap-2">
-              <span className="text-[13px] font-extrabold text-[#064E3B] dark:text-emerald-200">
+            <div className="px-2.5 py-1.5 bg-emerald-100/65 dark:bg-emerald-950/55 border-t border-emerald-200/80 dark:border-emerald-800/60 flex items-center justify-between gap-2">
+              <span className="text-[12px] font-extrabold text-[#064E3B] dark:text-emerald-200">
                 {isBn ? 'মোট' : 'Total'}
               </span>
-              <span className="text-[15px] font-black text-[#064E3B] dark:text-emerald-200 tabular-nums whitespace-nowrap">
+              <span className="text-[13.5px] font-black text-[#064E3B] dark:text-emerald-200 tabular-nums whitespace-nowrap">
                 {formatBDT(draft.amount || 0, lang)}
               </span>
             </div>
           </div>
         )}
 
-        {/* Old vs New Two Mini Boxes with Center Arrow */}
+        {/* Compact Old -> New Inline Row */}
         {oldSummary && !isDelete && heroValue && (
           <div
             data-testid="xona-old-vs-new"
-            className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-stretch gap-2"
+            className="rounded-[11px] bg-emerald-50/80 dark:bg-slate-900/55 border border-emerald-200/75 dark:border-emerald-800/60 px-2.5 py-1.5 flex items-center justify-between gap-1.5 text-[12px]"
           >
-            <div className="rounded-[12px] bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-800/60 px-2.5 py-2 min-w-0 flex flex-col justify-center">
-              <span className="text-[11px] font-bold text-amber-800 dark:text-amber-300 leading-none">
-                {isBn ? 'আগের মান' : 'Old'}
+            <div className="min-w-0 flex items-center gap-1 text-slate-600 dark:text-slate-300 truncate">
+              <span className="text-[10.5px] font-bold text-amber-800 dark:text-amber-300 shrink-0">
+                {isBn ? 'আগের:' : 'Old:'}
               </span>
-              <span className="mt-1 text-[13px] font-bold text-slate-700 dark:text-slate-300 line-through break-words leading-snug tabular-nums">
-                {oldSummary}
-              </span>
+              <span className="font-semibold line-through tabular-nums truncate">{oldSummary}</span>
             </div>
-
-            <div className="flex items-center justify-center shrink-0">
-              <span
-                aria-hidden="true"
-                className="w-7 h-7 rounded-full bg-emerald-50 dark:bg-slate-700 border border-emerald-200 dark:border-slate-600 text-[#059669] dark:text-emerald-300 flex items-center justify-center"
-              >
-                <ArrowRight className="w-3.5 h-3.5" />
-              </span>
-            </div>
-
-            <div className="rounded-[12px] bg-emerald-50/90 dark:bg-emerald-950/55 border border-emerald-200 dark:border-emerald-800/70 px-2.5 py-2 min-w-0 flex flex-col justify-center">
-              <span className="text-[11px] font-bold text-[#047857] dark:text-emerald-300 leading-none">
-                {isBn ? 'নতুন মান' : 'New'}
-              </span>
-              <span className="mt-1 text-[13.5px] font-extrabold text-[#064E3B] dark:text-emerald-200 break-words leading-snug tabular-nums">
-                {heroValue}
-              </span>
-            </div>
+            <ArrowRight className="w-3.5 h-3.5 shrink-0 text-[#059669] dark:text-emerald-400" />
+            <span className="font-extrabold text-[#064E3B] dark:text-emerald-200 tabular-nums whitespace-nowrap shrink-0">
+              {heroValue}
+            </span>
           </div>
         )}
 
-        {/* Delete Previous Value or Duplicate Warning */}
+        {/* Compact Delete / Duplicate Warning */}
         {(duplicateWarn || (oldSummary && isDelete)) && (
           <div
             data-testid="xona-duplicate-warning"
-            className="rounded-[12px] px-3 py-2.5 bg-amber-50 dark:bg-amber-950/45 border border-amber-200 dark:border-amber-800/80 text-[12.5px] text-amber-900 dark:text-amber-200 space-y-1.5"
+            className="rounded-[11px] px-2.5 py-1.5 bg-amber-50/90 dark:bg-amber-950/45 border border-amber-200 dark:border-amber-800/80 text-[11.5px] text-amber-900 dark:text-amber-200 space-y-1"
           >
             {oldSummary && isDelete && (
-              <div className="flex items-start gap-2 font-bold leading-snug">
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+              <div className="flex items-start gap-1.5 font-bold leading-snug">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
                 <span className="min-w-0 break-words">
-                  {isBn ? 'মুছে ফেলা হবে: ' : 'Will delete: '}
+                  {isBn ? 'মুছবে: ' : 'Delete: '}
                   {oldSummary}
                 </span>
               </div>
             )}
             {duplicateWarn && (
-              <div className="flex items-start gap-2 leading-snug">
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+              <div className="flex items-start gap-1.5 leading-snug">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
                 <span className="min-w-0 break-words">{duplicateWarn}</span>
               </div>
             )}
           </div>
         )}
 
-        {/* Friday Weekly Holiday Choice Chips (Designed Selected State, NEVER blocked!) */}
+        {/* Small Friday Holiday Choice Chips */}
         {draft.fridayChoiceNeeded && !isDelete && (
           <div
             data-testid="xona-friday-choice"
-            className="rounded-[14px] p-3 bg-sky-50/80 dark:bg-sky-950/40 border border-sky-200/90 dark:border-sky-800/80 space-y-2.5"
+            className="rounded-[12px] p-2 bg-sky-50/80 dark:bg-sky-950/40 border border-sky-200/90 dark:border-sky-800/80 space-y-1.5"
           >
-            <p className="text-[12.5px] font-bold text-sky-950 dark:text-sky-200 leading-snug">
-              {isBn
-                ? 'শুক্রবার সাধারণত সাপ্তাহিক ছুটি — কীভাবে সেভ করবেন বেছে নিন:'
-                : 'Friday is usually a weekly holiday — choose how to save:'}
+            <p className="text-[11.5px] font-bold text-sky-950 dark:text-sky-200 leading-tight">
+              {isBn ? 'শুক্রবার কীভাবে সেভ করবেন?' : 'Save Friday as:'}
             </p>
-            <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label={isBn ? 'শুক্রবারের ধরন' : 'Friday mode'}>
+            <div className="grid grid-cols-2 gap-1.5" role="radiogroup" aria-label={isBn ? 'শুক্রবারের ধরন' : 'Friday mode'}>
               <button
                 type="button"
                 role="radio"
                 aria-checked={fridayChoice === 'work'}
                 data-testid="xona-friday-work-chip"
                 onClick={() => setFridayChoice('work')}
-                className={`min-h-[48px] px-2.5 rounded-[12px] text-[13px] font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-all leading-tight ${
+                className={`min-h-[36px] px-2 rounded-[10px] text-[12px] font-extrabold flex items-center justify-center gap-1 cursor-pointer transition-all leading-tight ${
                   fridayChoice === 'work'
-                    ? 'bg-[#064E3B] text-white border border-[#064E3B] shadow-[0_6px_14px_-6px_rgba(6,78,59,0.55)] ring-2 ring-[#059669]/35'
+                    ? 'bg-[#064E3B] text-white border border-[#064E3B] shadow-sm'
                     : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-600 hover:border-emerald-400'
                 }`}
               >
-                {fridayChoice === 'work' && <Check className="w-3.5 h-3.5 shrink-0" />}
+                {fridayChoice === 'work' && <Check className="w-3 h-3 shrink-0" />}
                 <span>{isBn ? 'উপস্থিত + ওটি' : 'Present + OT'}</span>
               </button>
               <button
@@ -581,35 +558,35 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
                 aria-checked={fridayChoice === 'holiday'}
                 data-testid="xona-friday-holiday-chip"
                 onClick={() => setFridayChoice('holiday')}
-                className={`min-h-[48px] px-2.5 rounded-[12px] text-[13px] font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-all leading-tight ${
+                className={`min-h-[36px] px-2 rounded-[10px] text-[12px] font-extrabold flex items-center justify-center gap-1 cursor-pointer transition-all leading-tight ${
                   fridayChoice === 'holiday'
-                    ? 'bg-[#064E3B] text-white border border-[#064E3B] shadow-[0_6px_14px_-6px_rgba(6,78,59,0.55)] ring-2 ring-[#059669]/35'
+                    ? 'bg-[#064E3B] text-white border border-[#064E3B] shadow-sm'
                     : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-600 hover:border-emerald-400'
                 }`}
               >
-                {fridayChoice === 'holiday' && <Check className="w-3.5 h-3.5 shrink-0" />}
-                <span>{isBn ? 'সাপ্তাহিক ছুটি' : 'Weekly Holiday'}</span>
+                {fridayChoice === 'holiday' && <Check className="w-3 h-3 shrink-0" />}
+                <span>{isBn ? 'সাপ্তাহিক ছুটি' : 'Holiday'}</span>
               </button>
             </div>
           </div>
         )}
 
-        {/* Future Overtime/Attendance Warning + Explicit Block or Planned Choice */}
+        {/* Future Overtime/Attendance Warning */}
         {draft.isFutureRestricted && !isDelete && (
           <div
             data-testid="xona-future-warning"
-            className="rounded-[14px] p-3 bg-rose-50 dark:bg-rose-950/45 border border-rose-200 dark:border-rose-800/80 space-y-2.5"
+            className="rounded-[12px] p-2 bg-rose-50 dark:bg-rose-950/45 border border-rose-200 dark:border-rose-800/80 space-y-1.5"
           >
-            <div className="flex items-start gap-2 text-[12.5px] font-bold text-rose-900 dark:text-rose-200 leading-snug">
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+            <div className="flex items-start gap-1.5 text-[11.5px] font-bold text-rose-900 dark:text-rose-200 leading-snug">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
               <span className="min-w-0 break-words">
                 {futureWarn ||
                   (isBn
-                    ? 'ভবিষ্যতের তারিখে সাধারণ হাজিরা/ওভারটাইম যোগ করা যায় না।'
-                    : 'Cannot normally save attendance/overtime for a future date.')}
+                    ? 'ভবিষ্যতের তারিখে সাধারণ হাজিরা/ওটি যোগ করা যায় না।'
+                    : 'Cannot normally save attendance/OT for a future date.')}
               </span>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
                 data-testid="xona-future-use-today-btn"
@@ -619,9 +596,9 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
                   );
                   setFridayChoice('work');
                 }}
-                className="min-h-[44px] px-3 rounded-[12px] bg-white dark:bg-slate-800 border border-rose-300 dark:border-rose-700 text-rose-900 dark:text-rose-100 text-[12.5px] font-extrabold cursor-pointer hover:bg-rose-100/60 dark:hover:bg-rose-900/40 transition-colors"
+                className="min-h-[36px] px-2 rounded-[10px] bg-white dark:bg-slate-800 border border-rose-300 dark:border-rose-700 text-rose-900 dark:text-rose-100 text-[11.5px] font-extrabold cursor-pointer hover:bg-rose-100/60 dark:hover:bg-rose-900/40 transition-colors"
               >
-                {isBn ? 'আজকের তারিখ দিন' : 'Use Today’s Date'}
+                {isBn ? 'আজকের তারিখ' : 'Use Today'}
               </button>
               <button
                 type="button"
@@ -633,33 +610,33 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
                     plannedFutureConfirmed: !prev.plannedFutureConfirmed,
                   }))
                 }
-                className={`min-h-[44px] px-3 rounded-[12px] text-[12.5px] font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+                className={`min-h-[36px] px-2 rounded-[10px] text-[11.5px] font-extrabold flex items-center justify-center gap-1 cursor-pointer transition-all ${
                   draft.plannedFutureConfirmed
-                    ? 'bg-[#064E3B] text-white border border-[#064E3B] ring-2 ring-[#059669]/35'
+                    ? 'bg-[#064E3B] text-white border border-[#064E3B]'
                     : 'bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-800 dark:text-slate-100 hover:border-emerald-400'
                 }`}
               >
-                {draft.plannedFutureConfirmed && <Check className="w-3.5 h-3.5 shrink-0" />}
-                <span>{isBn ? 'পরিকল্পিত হিসেবে যোগ করবো' : 'Add as Planned'}</span>
+                {draft.plannedFutureConfirmed && <Check className="w-3 h-3 shrink-0" />}
+                <span>{isBn ? 'পরিকল্পিত' : 'Planned'}</span>
               </button>
             </div>
           </div>
         )}
 
-        {/* Small Note Line */}
-        <p className="text-[11.5px] text-slate-500 dark:text-slate-400 text-center leading-snug break-words px-1">
+        {/* Tiny Note */}
+        <p className="text-[10.5px] text-slate-500 dark:text-slate-400 text-center leading-tight break-words px-1">
           {smallNoteText}
         </p>
 
-        {/* Inline Quick Editor when [বদলান] is tapped */}
+        {/* Inline Quick Editor inside scrollable middle */}
         {isEditing && !isDelete && (
           <div
             data-testid="xona-edit-fields"
-            className="pt-3 border-t border-slate-100 dark:border-slate-700/80 space-y-2.5 text-[14px]"
+            className="pt-2 border-t border-emerald-100 dark:border-slate-700/80 space-y-2 text-[13px]"
           >
             {draft.kind !== 'alarm' && (
-              <label className="block space-y-1">
-                <span className="text-[12.5px] font-bold text-slate-700 dark:text-slate-300">
+              <label className="block space-y-0.5">
+                <span className="text-[11.5px] font-bold text-slate-700 dark:text-slate-300">
                   {isBn ? 'তারিখ' : 'Date'}
                 </span>
                 <input
@@ -674,14 +651,14 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
                     );
                     setFridayChoice('work');
                   }}
-                  className="w-full min-h-[48px] px-3 rounded-[12px] border border-slate-300 dark:border-slate-600 bg-[#FFFBF2] dark:bg-slate-900 text-slate-900 dark:text-white"
+                  className="w-full min-h-[40px] px-2.5 rounded-[10px] border border-slate-300 dark:border-slate-600 bg-[#FFFBF2] dark:bg-slate-900 text-slate-900 dark:text-white"
                 />
               </label>
             )}
 
             {draft.kind === 'overtime' && (
-              <label className="block space-y-1">
-                <span className="text-[12.5px] font-bold text-slate-700 dark:text-slate-300">
+              <label className="block space-y-0.5">
+                <span className="text-[11.5px] font-bold text-slate-700 dark:text-slate-300">
                   {isBn ? 'ওভারটাইম ঘণ্টা' : 'Overtime Hours'}
                 </span>
                 <input
@@ -691,9 +668,9 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
                   max="16"
                   value={draft.hours ?? ''}
                   onChange={(e) => updateOvertimeHours(e.target.value)}
-                  className="w-full min-h-[48px] px-3 rounded-[12px] border border-slate-300 dark:border-slate-600 bg-[#FFFBF2] dark:bg-slate-900 text-slate-900 dark:text-white tabular-nums"
+                  className="w-full min-h-[40px] px-2.5 rounded-[10px] border border-slate-300 dark:border-slate-600 bg-[#FFFBF2] dark:bg-slate-900 text-slate-900 dark:text-white tabular-nums"
                 />
-                <span className="text-[12px] text-slate-500 dark:text-slate-400 tabular-nums">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                   {formatExactHours(draft.hours || 0, lang)} ·{' '}
                   {formatBDT(draft.estimatedEarnings || 0, lang)}
                 </span>
@@ -701,8 +678,8 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
             )}
 
             {draft.kind === 'attendance' && (
-              <label className="block space-y-1">
-                <span className="text-[12.5px] font-bold text-slate-700 dark:text-slate-300">
+              <label className="block space-y-0.5">
+                <span className="text-[11.5px] font-bold text-slate-700 dark:text-slate-300">
                   {isBn ? 'হাজিরার ধরন' : 'Attendance Status'}
                 </span>
                 <select
@@ -718,7 +695,7 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
                     );
                     setFridayChoice(nextStatus === 'weekly_holiday' ? 'holiday' : 'work');
                   }}
-                  className="w-full min-h-[48px] px-3 rounded-[12px] border border-slate-300 dark:border-slate-600 bg-[#FFFBF2] dark:bg-slate-900 text-slate-900 dark:text-white"
+                  className="w-full min-h-[40px] px-2.5 rounded-[10px] border border-slate-300 dark:border-slate-600 bg-[#FFFBF2] dark:bg-slate-900 text-slate-900 dark:text-white"
                 >
                   {ATTENDANCE_STATUSES.map((st) => (
                     <option key={st} value={st}>
@@ -730,9 +707,9 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
             )}
 
             {(draft.kind === 'expense' || draft.kind === 'income' || draft.kind === 'loan') && (
-              <label className="block space-y-1">
-                <span className="text-[12.5px] font-bold text-slate-700 dark:text-slate-300">
-                  {isBn ? 'টাকার পরিমাণ (পয়সাসহ)' : 'Amount (exact paisa)'}
+              <label className="block space-y-0.5">
+                <span className="text-[11.5px] font-bold text-slate-700 dark:text-slate-300">
+                  {isBn ? 'টাকার পরিমাণ' : 'Amount'}
                 </span>
                 <input
                   type="number"
@@ -749,15 +726,15 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
                       )
                     );
                   }}
-                  className="w-full min-h-[48px] px-3 rounded-[12px] border border-slate-300 dark:border-slate-600 bg-[#FFFBF2] dark:bg-slate-900 text-slate-900 dark:text-white tabular-nums"
+                  className="w-full min-h-[40px] px-2.5 rounded-[10px] border border-slate-300 dark:border-slate-600 bg-[#FFFBF2] dark:bg-slate-900 text-slate-900 dark:text-white tabular-nums"
                 />
               </label>
             )}
 
             {draft.kind === 'expense' && (
-              <label className="block space-y-1">
-                <span className="text-[12.5px] font-bold text-slate-700 dark:text-slate-300">
-                  {isBn ? 'খরচের খাত' : 'Category'}
+              <label className="block space-y-0.5">
+                <span className="text-[11.5px] font-bold text-slate-700 dark:text-slate-300">
+                  {isBn ? 'খাত' : 'Category'}
                 </span>
                 <select
                   value={draft.expenseCategory || 'other'}
@@ -771,7 +748,7 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
                       )
                     );
                   }}
-                  className="w-full min-h-[48px] px-3 rounded-[12px] border border-slate-300 dark:border-slate-600 bg-[#FFFBF2] dark:bg-slate-900 text-slate-900 dark:text-white"
+                  className="w-full min-h-[40px] px-2.5 rounded-[10px] border border-slate-300 dark:border-slate-600 bg-[#FFFBF2] dark:bg-slate-900 text-slate-900 dark:text-white"
                 >
                   {EXPENSE_CATEGORIES.map((cat) => (
                     <option key={cat} value={cat}>
@@ -783,9 +760,9 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
             )}
 
             {draft.kind === 'income' && (
-              <label className="block space-y-1">
-                <span className="text-[12.5px] font-bold text-slate-700 dark:text-slate-300">
-                  {isBn ? 'পেমেন্ট মাধ্যম' : 'Payment Method'}
+              <label className="block space-y-0.5">
+                <span className="text-[11.5px] font-bold text-slate-700 dark:text-slate-300">
+                  {isBn ? 'মাধ্যম' : 'Method'}
                 </span>
                 <select
                   value={draft.paymentMethod || 'cash'}
@@ -795,7 +772,7 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
                       paymentMethod: e.target.value as PaymentMethod,
                     }))
                   }
-                  className="w-full min-h-[48px] px-3 rounded-[12px] border border-slate-300 dark:border-slate-600 bg-[#FFFBF2] dark:bg-slate-900 text-slate-900 dark:text-white"
+                  className="w-full min-h-[40px] px-2.5 rounded-[10px] border border-slate-300 dark:border-slate-600 bg-[#FFFBF2] dark:bg-slate-900 text-slate-900 dark:text-white"
                 >
                   {PAYMENT_METHODS.map((m) => (
                     <option key={m} value={m}>
@@ -808,9 +785,9 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
 
             {draft.kind === 'loan' && (
               <>
-                <label className="block space-y-1">
-                  <span className="text-[12.5px] font-bold text-slate-700 dark:text-slate-300">
-                    {isBn ? 'ব্যক্তির নাম' : 'Person Name'}
+                <label className="block space-y-0.5">
+                  <span className="text-[11.5px] font-bold text-slate-700 dark:text-slate-300">
+                    {isBn ? 'ব্যক্তির নাম' : 'Person'}
                   </span>
                   <input
                     type="text"
@@ -818,11 +795,11 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
                     onChange={(e) =>
                       setDraft((prev) => ({ ...prev, personName: e.target.value }))
                     }
-                    className="w-full min-h-[48px] px-3 rounded-[12px] border border-slate-300 dark:border-slate-600 bg-[#FFFBF2] dark:bg-slate-900 text-slate-900 dark:text-white"
+                    className="w-full min-h-[40px] px-2.5 rounded-[10px] border border-slate-300 dark:border-slate-600 bg-[#FFFBF2] dark:bg-slate-900 text-slate-900 dark:text-white"
                   />
                 </label>
-                <label className="block space-y-1">
-                  <span className="text-[12.5px] font-bold text-slate-700 dark:text-slate-300">
+                <label className="block space-y-0.5">
+                  <span className="text-[11.5px] font-bold text-slate-700 dark:text-slate-300">
                     {isBn ? 'ধরন' : 'Direction'}
                   </span>
                   <select
@@ -833,7 +810,7 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
                         loanDirection: e.target.value as PersonalLoanDirection,
                       }))
                     }
-                    className="w-full min-h-[48px] px-3 rounded-[12px] border border-slate-300 dark:border-slate-600 bg-[#FFFBF2] dark:bg-slate-900 text-slate-900 dark:text-white"
+                    className="w-full min-h-[40px] px-2.5 rounded-[10px] border border-slate-300 dark:border-slate-600 bg-[#FFFBF2] dark:bg-slate-900 text-slate-900 dark:text-white"
                   >
                     <option value="borrowed">
                       {isBn ? 'ধার নিলাম (আমি দেব)' : 'Borrowed (I owe)'}
@@ -847,15 +824,15 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
             )}
 
             {draft.kind === 'alarm' && (
-              <label className="block space-y-1">
-                <span className="text-[12.5px] font-bold text-slate-700 dark:text-slate-300">
+              <label className="block space-y-0.5">
+                <span className="text-[11.5px] font-bold text-slate-700 dark:text-slate-300">
                   {isBn ? 'সময়' : 'Time'}
                 </span>
                 <input
                   type="time"
                   value={draft.alarmTime || '07:00'}
                   onChange={(e) => setDraft((prev) => ({ ...prev, alarmTime: e.target.value }))}
-                  className="w-full min-h-[48px] px-3 rounded-[12px] border border-slate-300 dark:border-slate-600 bg-[#FFFBF2] dark:bg-slate-900 text-slate-900 dark:text-white"
+                  className="w-full min-h-[40px] px-2.5 rounded-[10px] border border-slate-300 dark:border-slate-600 bg-[#FFFBF2] dark:bg-slate-900 text-slate-900 dark:text-white"
                 />
               </label>
             )}
@@ -864,9 +841,9 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
               draft.kind === 'note' ||
               draft.kind === 'alarm' ||
               draft.kind === 'expense') && (
-              <label className="block space-y-1">
-                <span className="text-[12.5px] font-bold text-slate-700 dark:text-slate-300">
-                  {isBn ? 'বিবরণ / শিরোনাম' : 'Title / Note'}
+              <label className="block space-y-0.5">
+                <span className="text-[11.5px] font-bold text-slate-700 dark:text-slate-300">
+                  {isBn ? 'বিবরণ' : 'Note'}
                 </span>
                 <input
                   type="text"
@@ -878,61 +855,63 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
                       notes: draft.kind === 'expense' ? e.target.value : prev.notes,
                     }))
                   }
-                  className="w-full min-h-[48px] px-3 rounded-[12px] border border-slate-300 dark:border-slate-600 bg-[#FFFBF2] dark:bg-slate-900 text-slate-900 dark:text-white"
+                  className="w-full min-h-[40px] px-2.5 rounded-[10px] border border-slate-300 dark:border-slate-600 bg-[#FFFBF2] dark:bg-slate-900 text-slate-900 dark:text-white"
                 />
               </label>
             )}
           </div>
         )}
+      </div>
 
-        {/* Action Buttons Row: Full Primary Emerald + Secondary Outline Edit & No (48px targets) */}
-        <div className="space-y-2.5 pt-0.5">
+      {/* Pinned Compact Action Buttons Row: হ্যাঁ / বদলান / না (44px compact targets) */}
+      <div className="shrink-0 px-3 pb-2.5 pt-1.5 border-t border-emerald-100/85 dark:border-slate-700/70 bg-white/75 dark:bg-slate-900/55">
+        <div className={isDelete ? 'grid grid-cols-2 gap-1.5' : 'flex items-center gap-1.5'}>
           <button
             type="button"
             data-testid="xona-confirm-yes-btn"
             disabled={isBusy || isFutureBlocked}
             onClick={handleConfirmClick}
-            className={`w-full min-h-[48px] px-4 rounded-[14px] text-white font-extrabold text-[15px] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-all active:scale-[0.98] whitespace-nowrap ${
+            className={`${
+              isDelete ? '' : 'flex-1'
+            } min-h-[44px] px-3 rounded-[12px] text-white font-extrabold text-[13px] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-all active:scale-[0.98] whitespace-nowrap ${
               isDelete
-                ? 'bg-gradient-to-r from-rose-700 to-rose-600 hover:from-rose-800 hover:to-rose-700 shadow-[0_8px_18px_-8px_rgba(190,18,60,0.5)]'
-                : 'bg-gradient-to-r from-[#064E3B] via-[#047857] to-[#059669] hover:from-[#064E3B] hover:to-[#047857] shadow-[0_8px_18px_-8px_rgba(6,78,59,0.55)]'
+                ? 'bg-gradient-to-r from-rose-700 to-rose-600 hover:from-rose-800 hover:to-rose-700 shadow-[0_6px_14px_-6px_rgba(190,18,60,0.48)]'
+                : 'bg-gradient-to-r from-[#064E3B] via-[#047857] to-[#059669] hover:from-[#064E3B] hover:to-[#047857] shadow-[0_6px_14px_-6px_rgba(6,78,59,0.5)]'
             }`}
           >
             {isDelete ? (
-              <Trash2 className="w-4 h-4 shrink-0" />
+              <Trash2 className="w-3.5 h-3.5 shrink-0" />
             ) : (
-              <Check className="w-4 h-4 shrink-0" />
+              <Check className="w-3.5 h-3.5 shrink-0" />
             )}
             <span>{primaryLabel}</span>
           </button>
 
-          <div className={`grid gap-2.5 ${isDelete ? 'grid-cols-1' : 'grid-cols-2'}`}>
-            {!isDelete && (
-              <button
-                type="button"
-                data-testid="xona-confirm-edit-btn"
-                disabled={isBusy}
-                onClick={() => setIsEditing((v) => !v)}
-                className="min-h-[48px] px-3 rounded-[14px] bg-white dark:bg-slate-800 border border-emerald-300 dark:border-emerald-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 text-[#064E3B] dark:text-emerald-200 font-bold text-[14px] flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
-              >
-                <Edit3 className="w-4 h-4 shrink-0" />
-                <span>
-                  {isEditing ? (isBn ? 'সম্পাদনা শেষ' : 'Done') : isBn ? 'বদলান' : 'Edit'}
-                </span>
-              </button>
-            )}
-
+          {!isDelete && (
             <button
               type="button"
-              data-testid="xona-confirm-no-btn"
+              data-testid="xona-confirm-edit-btn"
               disabled={isBusy}
-              onClick={onCancel}
-              className="min-h-[48px] px-3 rounded-[14px] bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 hover:bg-slate-50 dark:hover:bg-slate-700/70 text-slate-800 dark:text-slate-100 font-bold text-[14px] flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+              onClick={() => setIsEditing((v) => !v)}
+              className="min-h-[44px] px-3 rounded-[12px] bg-white/95 dark:bg-slate-800 border border-emerald-300 dark:border-emerald-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 text-[#064E3B] dark:text-emerald-200 font-bold text-[12.5px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors shrink-0"
             >
-              <X className="w-4 h-4 shrink-0" />
-              <span>{isBn ? 'না' : 'No'}</span>
+              <Edit3 className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {isEditing ? (isBn ? 'ঠিক' : 'Done') : isBn ? 'বদলান' : 'Edit'}
+              </span>
             </button>
-          </div>
+          )}
+
+          <button
+            type="button"
+            data-testid="xona-confirm-no-btn"
+            disabled={isBusy}
+            onClick={onCancel}
+            className="min-h-[44px] px-3 rounded-[12px] bg-white/95 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 hover:bg-slate-50 dark:hover:bg-slate-700/70 text-slate-800 dark:text-slate-100 font-bold text-[12.5px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors shrink-0"
+          >
+            <X className="w-3.5 h-3.5 shrink-0" />
+            <span>{isBn ? 'না' : 'No'}</span>
+          </button>
         </div>
       </div>
     </div>
@@ -947,6 +926,8 @@ interface XonaSavedCardProps {
   isUndone?: boolean;
   secondsLeft?: number;
   onUndo?: () => void;
+  viewLabel?: string;
+  onViewEntry?: () => void;
 }
 
 /** Inline green success confirmation card shown right in the chat after confirming an action. */
@@ -958,8 +939,11 @@ export const XonaSavedCard: React.FC<XonaSavedCardProps> = ({
   isUndone = false,
   secondsLeft,
   onUndo,
+  viewLabel,
+  onViewEntry,
 }) => {
   const isBn = lang === 'bn';
+  const showActionsRow = !isUndone && ((canUndo && Boolean(onUndo)) || Boolean(onViewEntry));
   return (
     <div
       data-testid="xona-saved-card"
@@ -997,24 +981,39 @@ export const XonaSavedCard: React.FC<XonaSavedCardProps> = ({
           <p className="mt-1 text-[14.5px] font-extrabold text-slate-900 dark:text-white leading-snug break-words tabular-nums">
             {summary}
           </p>
-          {canUndo && onUndo && !isUndone && (
+          {showActionsRow && (
             <div className="mt-2.5 flex items-center justify-between gap-2 flex-wrap">
-              {typeof secondsLeft === 'number' && secondsLeft > 0 && (
+              <div className="flex items-center gap-2 flex-wrap">
+                {onViewEntry && (
+                  <button
+                    type="button"
+                    data-testid="xona-saved-view-btn"
+                    onClick={onViewEntry}
+                    className="min-h-[44px] px-3.5 rounded-[12px] bg-[#059669] hover:bg-[#047857] text-white font-extrabold text-[13px] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors shadow-xs"
+                  >
+                    <span>{viewLabel || (isBn ? 'হিসাবে দেখুন' : 'View in Ledger')}</span>
+                    <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                  </button>
+                )}
+                {canUndo && onUndo && (
+                  <button
+                    type="button"
+                    data-testid="xona-saved-card-undo-btn"
+                    onClick={onUndo}
+                    className="min-h-[44px] px-4 rounded-[12px] bg-white dark:bg-slate-800 border border-emerald-400 dark:border-emerald-700 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/50 text-[#064E3B] dark:text-emerald-200 font-extrabold text-[13px] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                    <span>{isBn ? 'ফেরান' : 'Undo'}</span>
+                  </button>
+                )}
+              </div>
+              {canUndo && typeof secondsLeft === 'number' && secondsLeft > 0 && (
                 <span className="text-[11.5px] font-semibold text-[#047857] dark:text-emerald-300 tabular-nums">
                   {isBn
                     ? `${toBengaliDigits(secondsLeft)} সেকেন্ড বাকি`
                     : `${secondsLeft}s left`}
                 </span>
               )}
-              <button
-                type="button"
-                data-testid="xona-saved-card-undo-btn"
-                onClick={onUndo}
-                className="min-h-[44px] px-4 rounded-[12px] bg-white dark:bg-slate-800 border border-emerald-400 dark:border-emerald-700 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/50 text-[#064E3B] dark:text-emerald-200 font-extrabold text-[13px] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
-              >
-                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                <span>{isBn ? 'ফেরান' : 'Undo'}</span>
-              </button>
             </div>
           )}
         </div>

@@ -64,6 +64,9 @@ export interface XonaNavigateTarget {
   subTabHint?: XonaNavHint;
   labelBn: string;
   labelEn: string;
+  ctaLabelBn?: string;
+  ctaLabelEn?: string;
+  highlightRecordId?: string;
 }
 
 export interface XonaDataSnapshot {
@@ -904,14 +907,45 @@ function detectProtectedSettingsIntent(normalized: string): XonaIntentResult | n
   return null;
 }
 
+function getPrevMonthISO(monthISO: string): string {
+  const m = String(monthISO || '').match(/^(\d{4})-(\d{2})$/);
+  if (!m) return monthISO;
+  let y = Number(m[1]);
+  let mon = Number(m[2]) - 1;
+  if (mon <= 0) {
+    mon = 12;
+    y -= 1;
+  }
+  return `${String(y).padStart(4, '0')}-${String(mon).padStart(2, '0')}`;
+}
+
+function formatMonthDeltaMoneyBn(curr: number, prev: number): string {
+  const diff = roundCurrency(curr - prev);
+  if (Math.abs(diff) < 0.01) return 'সমান';
+  return `${diff > 0 ? '+' : '-'}${formatBDT(Math.abs(diff), 'bn')}`;
+}
+
+function formatMonthDeltaHoursBn(curr: number, prev: number): string {
+  const diff = Math.round((curr - prev) * 10) / 10;
+  if (Math.abs(diff) < 0.05) return 'সমান';
+  return `${diff > 0 ? '+' : '-'}${formatExactHours(Math.abs(diff), 'bn')}`;
+}
+
+function formatMonthDeltaDaysBn(curr: number, prev: number): string {
+  const diff = Math.round(curr - prev);
+  if (diff === 0) return 'সমান';
+  return `${diff > 0 ? '+' : '-'}${toBengaliDigits(Math.abs(diff))} দিন`;
+}
+
 function buildQueryResponse(
   normalized: string,
   snapshot: XonaDataSnapshot
 ): XonaIntentResult | null {
-  // 0. Report query ("আমার রিপোর্ট", "রিপোর্ট কত", "মাসিক রিপোর্ট", "my report")
-  const isReportQuery = /(আমার\s*রিপোর্ট|রিপোর্ট\s*কত|মাসিক\s*রিপোর্ট|রিপোর্ট\s*দেখাও|এই\s*মাসের\s*রিপোর্ট|my\s*report|monthly\s*report)/.test(
-    normalized
-  );
+  // 0. Report query ("আমার রিপোর্ট", "রিপোর্ট দেখাও", "মাসিক রিপোর্ট", "এই মাসের হিসাব", "my report")
+  const isReportQuery =
+    /(আমার\s*রিপোর্ট|রিপোর্ট\s*(?:কত|দেখাও|দাও|বলো|চাই)?|মাসিক\s*রিপোর্ট|এই\s*মাসের\s*রিপোর্ট|এই\s*মাসের\s*হিসাব|মাসের\s*হিসাব|সারাংশ|my\s*report|monthly\s*report|show\s*(?:my\s*)?report|\breport\b)/.test(
+      normalized
+    );
   const isQuery =
     isReportQuery ||
     /(কত|কয়দিন|কয়দিন|কতগুলো|কতটা|হিসাব\s*বল|কত\s*টাকা|কত\s*ঘণ্টা|কত\s*ঘন্টা|how\s*much|how\s*many|total\s*|balance)/.test(
@@ -921,20 +955,28 @@ function buildQueryResponse(
 
   const isTodayScope = /(আজকে|আজকের|আজ\b|today)/.test(normalized);
   const targetMonth = snapshot.selectedMonth || snapshot.currentMonthISO || snapshot.todayISO.slice(0, 7);
+  const prevMonth = getPrevMonthISO(targetMonth);
   const monthLabelBn = `${BN_MONTH_SHORT[targetMonth.slice(5, 7)] || targetMonth.slice(5, 7)} ${toBengaliDigits(
     targetMonth.slice(0, 4)
   )}`;
+  const prevMonthLabelBn =
+    BN_MONTH_SHORT[prevMonth.slice(5, 7)] || prevMonth.slice(5, 7);
   const monthLabelEn = `${EN_MONTH_SHORT[targetMonth.slice(5, 7)] || targetMonth.slice(5, 7)} ${targetMonth.slice(
     0,
     4
   )}`;
 
   if (isReportQuery) {
-    const monthAtt = snapshot.attendance.filter((a) => a.month === targetMonth);
-    const monthOt = snapshot.overtime.filter((r) => r.month === targetMonth);
-    const monthExp = snapshot.expenses.filter((e) => e.month === targetMonth);
+    const monthAtt = snapshot.attendance.filter((a) => (a.month || a.date?.slice(0, 7)) === targetMonth);
+    const monthOt = snapshot.overtime.filter((r) => (r.month || r.date?.slice(0, 7)) === targetMonth);
+    const monthExp = snapshot.expenses.filter((e) => (e.month || e.date?.slice(0, 7)) === targetMonth);
     const monthSal = snapshot.salaryRecords.find((s) => s.month === targetMonth) || null;
     const monthPay = snapshot.payments.filter((p) => p.month === targetMonth);
+
+    const prevMonthAtt = snapshot.attendance.filter((a) => (a.month || a.date?.slice(0, 7)) === prevMonth);
+    const prevMonthOt = snapshot.overtime.filter((r) => (r.month || r.date?.slice(0, 7)) === prevMonth);
+    const prevMonthExp = snapshot.expenses.filter((e) => (e.month || e.date?.slice(0, 7)) === prevMonth);
+
     const hasSalaryBase =
       Number(snapshot.profile.basicSalary) > 0 ||
       Number(snapshot.profile.grossSalary) > 0 ||
@@ -947,13 +989,14 @@ function buildQueryResponse(
         hasData: false,
         replyBn: `${monthLabelBn} মাসের রিপোর্টের জন্য এখনো কোনো তথ্য নেই।`,
         replyEn: `No report data found for ${monthLabelEn} yet.`,
-        navigate: { tab: 'more', sub: 'reports', labelBn: 'রিপোর্ট', labelEn: 'Reports' },
+        navigate: { tab: 'more', sub: 'reports', labelBn: 'রিপোর্ট পেজ', labelEn: 'Reports Page' },
       };
     }
 
     const att = summarizeAttendanceForMonth(monthAtt);
     const otSum = summarizeOvertimeRecords(snapshot.overtime, targetMonth, snapshot.todayISO);
     const totalExp = roundCurrency(monthExp.reduce((acc, e) => acc + (Number(e.amount) || 0), 0));
+    const totalReceived = roundCurrency(monthPay.reduce((acc, p) => acc + (Number(p.amountReceived) || 0), 0));
     const salSummary = hasSalaryBase
       ? computeMonthlySalarySummary({
           profile: snapshot.profile,
@@ -963,30 +1006,96 @@ function buildQueryResponse(
         })
       : null;
 
-    const salPartBn = salSummary
-      ? `, আনুমানিক প্রাপ্য **${formatBDT(salSummary.totals.estimatedNetPayable, 'bn')}**`
-      : '';
-    const salPartEn = salSummary
-      ? `, Est. net **${formatBDT(salSummary.totals.estimatedNetPayable, 'en')}**`
-      : '';
+    const prevAtt = summarizeAttendanceForMonth(prevMonthAtt);
+    const prevOtSum = summarizeOvertimeRecords(snapshot.overtime, prevMonth, snapshot.todayISO);
+    const prevTotalExp = roundCurrency(prevMonthExp.reduce((acc, e) => acc + (Number(e.amount) || 0), 0));
+    const hasPrevData = prevMonthAtt.length > 0 || prevMonthOt.length > 0 || prevMonthExp.length > 0;
+
+    const overviewRows: string[][] = [
+      ['উপস্থিত', `${toBengaliDigits(att.presentDays)} দিন`],
+      ['অনুপস্থিত ও দেরি', `${toBengaliDigits(att.absentDays)} অনু · ${toBengaliDigits(att.lateDays)} দেরি`],
+      [
+        'ওভারটাইম',
+        `${formatExactHours(otSum.monthlyHours, 'bn')} (${formatBDT(otSum.monthlyEarnings, 'bn')})`,
+      ],
+    ];
+    if (salSummary) {
+      overviewRows.push(['আনুমানিক বেতন', formatBDT(salSummary.totals.estimatedNetPayable, 'bn')]);
+    }
+    if (totalReceived > 0) {
+      overviewRows.push(['বেতন প্রাপ্তি', formatBDT(totalReceived, 'bn')]);
+    }
+    overviewRows.push(['মোট খরচ', formatBDT(totalExp, 'bn')]);
 
     const reportBlocks: XonaRichBlock[] = [
       {
         type: 'table',
         title: `${monthLabelBn} — সারসংক্ষেপ`,
         headers: ['বিবরণ', 'হিসাব'],
-        rows: [
-          ['উপস্থিত', `${toBengaliDigits(att.presentDays)} দিন`],
-          ['অনুপস্থিত', `${toBengaliDigits(att.absentDays)} দিন`],
-          ['ওভারটাইম', formatExactHours(otSum.monthlyHours, 'bn')],
-          ...(salSummary
-            ? [['আনুমানিক বেতন', formatBDT(salSummary.totals.estimatedNetPayable, 'bn')]]
-            : []),
-          ['মোট খরচ', formatBDT(totalExp, 'bn')],
-        ],
+        rows: overviewRows,
         highlightLastRow: true,
       },
+      {
+        type: 'table',
+        title: `আগের মাসের তুলনা (${prevMonthLabelBn} → ${monthLabelBn.split(' ')[0]})`,
+        headers: ['বিষয়', prevMonthLabelBn, 'পার্থক্য'],
+        rows: hasPrevData
+          ? [
+              [
+                'উপস্থিত',
+                `${toBengaliDigits(prevAtt.presentDays)} দিন`,
+                formatMonthDeltaDaysBn(att.presentDays, prevAtt.presentDays),
+              ],
+              [
+                'ওভারটাইম',
+                formatExactHours(prevOtSum.monthlyHours, 'bn'),
+                formatMonthDeltaHoursBn(otSum.monthlyHours, prevOtSum.monthlyHours),
+              ],
+              [
+                'খরচ',
+                formatBDT(prevTotalExp, 'bn'),
+                formatMonthDeltaMoneyBn(totalExp, prevTotalExp),
+              ],
+            ]
+          : [['তুলনা তথ্য', 'তথ্য নেই', 'প্রথম মাস']],
+      },
     ];
+
+    const budgetTarget = Number(snapshot.profile.monthlyBudgetTarget) || 0;
+    if (budgetTarget > 0 && totalExp > 0) {
+      const pct = Math.min(100, Math.round((totalExp / budgetTarget) * 100));
+      reportBlocks.push({
+        type: 'progress',
+        label: 'মাসিক বাজেট ব্যবহার',
+        valueLabel: `${formatBDT(totalExp, 'bn')} · ${toBengaliDigits(pct)}%`,
+        percent: pct,
+        tone: pct >= 95 ? 'rose' : pct >= 75 ? 'amber' : 'emerald',
+        subtext: `লক্ষ্যমাত্রা ${formatBDT(budgetTarget, 'bn')}`,
+      });
+    } else if (salSummary && salSummary.totals.estimatedNetPayable > 0 && totalReceived > 0) {
+      const pct = Math.min(
+        100,
+        Math.round((totalReceived / salSummary.totals.estimatedNetPayable) * 100)
+      );
+      reportBlocks.push({
+        type: 'progress',
+        label: 'বেতন প্রাপ্তি',
+        valueLabel: `${toBengaliDigits(pct)}%`,
+        percent: pct,
+        tone: pct >= 100 ? 'emerald' : 'amber',
+        subtext: `${formatBDT(totalReceived, 'bn')} পাওয়া গেছে`,
+      });
+    } else if (monthAtt.length > 0) {
+      const attPct = Math.round((att.presentDays / Math.max(1, monthAtt.length)) * 100);
+      reportBlocks.push({
+        type: 'progress',
+        label: 'উপস্থিতির হার',
+        valueLabel: `${toBengaliDigits(attPct)}%`,
+        percent: attPct,
+        tone: attPct >= 85 ? 'emerald' : attPct >= 65 ? 'amber' : 'rose',
+        subtext: `${toBengaliDigits(att.presentDays)} দিন উপস্থিত (${toBengaliDigits(monthAtt.length)} দিনের মধ্যে)`,
+      });
+    }
 
     if (monthExp.length > 0 && totalExp > 0) {
       const catMap = new Map<ExpenseCategory, number>();
@@ -1017,21 +1126,38 @@ function buildQueryResponse(
       });
     }
 
+    const salVoiceBn = salSummary
+      ? `, এবং আনুমানিক বেতন ${formatBDT(salSummary.totals.estimatedNetPayable, 'bn')}`
+      : '';
+    const compareVoiceBn =
+      hasPrevData && prevTotalExp > 0
+        ? ` আগের মাসের চেয়ে খরচ ${
+            totalExp > prevTotalExp
+              ? `${formatBDT(totalExp - prevTotalExp, 'bn')} বেড়েছে`
+              : totalExp < prevTotalExp
+              ? `${formatBDT(prevTotalExp - totalExp, 'bn')} কমেছে`
+              : 'সমান আছে'
+          }।`
+        : '';
+    const salPartEn = salSummary
+      ? `, estimated net salary ${formatBDT(salSummary.totals.estimatedNetPayable, 'en')}`
+      : '';
+
     return {
       type: 'query',
       hasData: true,
-      replyBn: `### ${monthLabelBn} মাসের রিপোর্ট\nউপস্থিত **${toBengaliDigits(
+      replyBn: `### ${monthLabelBn} মাসের রিপোর্ট\nএই মাসে উপস্থিতি ${toBengaliDigits(
         att.presentDays
-      )} দিন**, ওভারটাইম **${formatExactHours(otSum.monthlyHours, 'bn')}**${salPartBn}, মোট খরচ **${formatBDT(
+      )} দিন, ওভারটাইম ${formatExactHours(otSum.monthlyHours, 'bn')}${salVoiceBn}। মোট খরচ ${formatBDT(
         totalExp,
         'bn'
-      )}**।`,
-      replyEn: `### ${monthLabelEn} Report\nPresent **${att.presentDays}d**, Overtime **${formatExactHours(
+      )}।${compareVoiceBn}`,
+      replyEn: `### ${monthLabelEn} Report\nPresent ${att.presentDays} days, overtime ${formatExactHours(
         otSum.monthlyHours,
         'en'
-      )}**${salPartEn}, Expenses **${formatBDT(totalExp, 'en')}**.`,
+      )}${salPartEn}. Total expenses ${formatBDT(totalExp, 'en')}.`,
       richBlocks: reportBlocks,
-      navigate: { tab: 'more', sub: 'reports', labelBn: 'রিপোর্ট', labelEn: 'Reports' },
+      navigate: { tab: 'more', sub: 'reports', labelBn: 'রিপোর্ট পেজ', labelEn: 'Reports Page' },
     };
   }
 
@@ -2273,8 +2399,18 @@ export function parseXonaIntent(
 
     const itemizedSummary =
       bazarItems.length >= 2
-        ? bazarItems.map((it) => `${it.label} ${it.amount}`).join(', ')
+        ? bazarItems.map((it) => `${it.label} ${toBengaliDigits(it.amount)}`).join(', ')
         : undefined;
+
+    const cleanSingleTitle = (() => {
+      if (itemizedSummary) return itemizedSummary;
+      const stripped = dateInfo.cleaned
+        .replace(/[0-9০-৯]+(?:[.,][0-9০-৯]+)?\s*(?:টাকা|পয়সা|পয়সা|taka|tk)?/gi, ' ')
+        .replace(/(?:করছি|করেছি|করলাম|হয়েছে|হয়েছে|হইছে|লিখো|লেখো|যোগ\s*করো|দাও|দিন|খরচ\s*করছি|খরচ\s*হয়েছে|expense|spent)/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      return stripped || getExpenseCategoryLabel(category, 'bn');
+    })();
 
     return {
       type: 'action',
@@ -2286,8 +2422,8 @@ export function parseXonaIntent(
         amount: roundCurrency(amount),
         expenseCategory: category,
         ...(bazarItems.length >= 2 ? { items: bazarItems } : {}),
-        title: (itemizedSummary || text).slice(0, 120),
-        notes: text,
+        title: cleanSingleTitle.slice(0, 120),
+        notes: cleanSingleTitle.slice(0, 200),
         rawTranscript: text,
         duplicateWarningBn: dup
           ? `একই তারিখে ${getExpenseCategoryLabel(category, 'bn')} ${formatBDT(

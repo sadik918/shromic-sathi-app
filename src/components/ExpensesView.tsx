@@ -56,6 +56,13 @@ import {
 } from '../utils/expensesV2';
 import { DateInputDMY } from './DateInputDMY';
 import { PersonalLoanView } from './PersonalLoanView';
+import {
+  isRecordAddedByXona,
+  preserveXonaSourceMarkerOnEdit,
+  XONA_SOURCE_BADGE_BN,
+  XONA_SOURCE_BADGE_EN,
+  type XonaHighlightTarget,
+} from '../utils/xonaSourceTag';
 
 export type RentPaymentStatus = 'running' | 'due' | 'advance';
 
@@ -107,6 +114,7 @@ export function parseRentDescriptionMeta(
 export interface ExpensesViewProps {
   initialSubTab?: 'expenses' | 'loans';
   onSubTabChange?: (sub: 'expenses' | 'loans') => void;
+  highlightTarget?: XonaHighlightTarget | null;
 }
 
 function useReducedMotionPreference(): boolean {
@@ -168,6 +176,7 @@ const CONFETTI_COLORS = ['#059669', '#F59E0B', '#10B981', '#FBBF24', '#34D399'];
 export const ExpensesView: React.FC<ExpensesViewProps> = ({
   initialSubTab = 'expenses',
   onSubTabChange,
+  highlightTarget,
 }) => {
   const {
     user,
@@ -279,6 +288,30 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
   );
   const [isBreakdownExpanded, setIsBreakdownExpanded] = useState(true);
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<ExpenseCategory | null>(null);
+  const [highlightedExpenseId, setHighlightedExpenseId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const targetId = highlightTarget?.id;
+    if (!targetId) return;
+    if (!expenses.some((e) => e.id === targetId)) return;
+    setSubTab('expenses');
+    setSelectedCategoryFilter(null);
+    setHighlightedExpenseId(targetId);
+    if (typeof window === 'undefined') return;
+    const scrollTimer = window.setTimeout(() => {
+      const el = document.querySelector(`[data-testid="expense-row-${targetId}"]`);
+      if (el instanceof HTMLElement) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 120);
+    const clearTimer = window.setTimeout(() => {
+      setHighlightedExpenseId((prev) => (prev === targetId ? null : prev));
+    }, 4500);
+    return () => {
+      window.clearTimeout(scrollTimer);
+      window.clearTimeout(clearTimer);
+    };
+  }, [highlightTarget?.token, highlightTarget?.id, expenses]);
 
   useEffect(() => {
     if (
@@ -397,7 +430,11 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
       month: expDate.slice(0, 7),
       category: expCategory,
       amount: parsedAmount,
-      description: expNote.trim().slice(0, 250),
+      description: preserveXonaSourceMarkerOnEdit(
+        expNote,
+        isRecordAddedByXona(editingExpense?.id, editingExpense?.description),
+        250
+      ),
     };
 
     const wasEditing = Boolean(editingExpense);
@@ -986,7 +1023,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
 
       {subTab === 'loans' ? (
         <div data-testid="expenses-loans-subtab-panel" className="wow-fade-rise">
-          <PersonalLoanView />
+          <PersonalLoanView highlightTarget={highlightTarget} />
         </div>
       ) : (
         <div className="ss-split-main">
@@ -1450,11 +1487,18 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                       lang
                     );
 
+                    const isAddedByXona = isRecordAddedByXona(exp.id, exp.description);
+                    const isHighlighted = highlightedExpenseId === exp.id;
+
                     return (
                       <div
                         key={exp.id}
                         data-testid={`expense-row-${exp.id}`}
-                        className="py-3 first:pt-1 last:pb-1 space-y-2"
+                        className={`py-3 first:pt-1 last:pb-1 space-y-2 transition-all ${
+                          isHighlighted
+                            ? 'rounded-2xl px-2.5 bg-emerald-50/90 dark:bg-emerald-950/45 ring-2 ring-[#059669]'
+                            : ''
+                        }`}
                       >
                         <div className="flex items-start justify-between gap-2.5">
                           <div className="flex items-start gap-2.5 min-w-0 flex-1">
@@ -1467,6 +1511,14 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                                 <span className="text-xs font-extrabold text-[#064E3B] dark:text-emerald-300">
                                   {getExpenseCategoryLabelLocal(exp.category, lang)}
                                 </span>
+                                {isAddedByXona && (
+                                  <span
+                                    data-testid="xona-entry-badge"
+                                    className="px-2 py-0.5 rounded-full text-[10.5px] font-extrabold bg-[#D1FAE5] text-[#064E3B] dark:bg-emerald-950 dark:text-emerald-300"
+                                  >
+                                    {lang === 'bn' ? XONA_SOURCE_BADGE_BN : XONA_SOURCE_BADGE_EN}
+                                  </span>
+                                )}
                                 <Lock
                                   className="w-3 h-3 text-slate-400 shrink-0"
                                   aria-label={lang === 'bn' ? 'সংরক্ষিত' : 'Saved'}

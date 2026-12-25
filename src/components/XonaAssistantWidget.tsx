@@ -54,9 +54,12 @@ import {
   XONA_VISIBILITY_EVENT,
   XONA_VOICE_OPTIONS,
   XONA_VOICE_PREFS_EVENT,
+  XONA_WORKER_DETAILED_MAX_TOKENS,
   XONA_WORKER_DOWN_REPLY_BN,
   XONA_WORKER_DOWN_REPLY_EN,
+  XONA_WORKER_MAX_TOKENS,
   answerXonaFromInAppGuide,
+  buildXonaBanglaFallback,
   buildXonaCancelReply,
   buildXonaGreeting,
   buildXonaNaturalConversationReply,
@@ -64,8 +67,8 @@ import {
   buildXonaSavedReply,
   buildXonaTabContext,
   buildXonaWorkerSystemPrompt,
-  clampXonaVoiceRate,
   clearXonaQueue,
+  coerceShortXonaReply,
   detectXonaReplyLanguage,
   dismissXonaBnVoiceNote,
   enqueueXonaMessage,
@@ -74,13 +77,13 @@ import {
   formatXonaGuideReply,
   getXonaVoicePrefsStorageKey,
   hasBengaliScript,
-  isBanglaVoiceAvailable,
+  isEnglishReplyToBanglaInput,
+  isRawXonaTechError,
   isXonaBnVoiceNoteDismissed,
+  isXonaDetailedRequest,
   isXonaGuideQuestion,
   isXonaNavStubReply,
   isXonaUnintelligibleInput,
-  normalizeTextForXonaTts,
-  pickXonaFemaleVoice,
   readXonaAdminDeviceVoice,
   readXonaHiddenPreference,
   readXonaQueue,
@@ -98,6 +101,7 @@ import {
   type XonaPublicConfig,
   type XonaRichBlock,
 } from '../utils/xonaGuide';
+import { playXonaSpeechWithFallback, prefetchXonaTtsAudio } from '../utils/xonaTts';
 import { isSafeHttpsGatewayUrl } from '../utils/payverify';
 import {
   buildXonaUserDataSummary,
@@ -119,6 +123,7 @@ import { fetchXonaPublicClient } from '../utils/integrationsFirestoreClient';
 import { classifyXonaActionCategory, getDhakaDateAndMonth } from '../utils/xonaAnalytics';
 import { logXonaUsageEventClient } from '../utils/xonaAnalyticsClient';
 import { auth } from '../firebase';
+import { appendXonaSourceMarker, stripXonaSourceMarker } from '../utils/xonaSourceTag';
 
 const XONA_GUIDE_CACHE_KEY = 'shromik_sathi_xona_guide_cache_v4';
 const XONA_MAX_CACHE_ENTRIES = 60;
@@ -302,7 +307,8 @@ interface XonaAssistantWidgetProps {
     tab: NavTab,
     sub?: MoreSubView,
     targetDateISO?: string,
-    subTabHint?: XonaNavHint
+    subTabHint?: XonaNavHint,
+    highlightRecordId?: string
   ) => void;
   /** Hides widget on admin screens or full-screen payment pages. */
   suppressed?: boolean;
@@ -317,13 +323,12 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   userId,
   activeTab,
   moreSubView,
-  lang,
+  lang: _lang,
   onNavigateSupport,
   onNavigate,
   suppressed = false,
 }) => {
   const data = useData();
-  const isBn = lang === 'bn';
   const historyStorageKey = `shromik_sathi_xona_history_${userId || 'guest'}`;
   const hiddenStorageKey = `shromik_sathi_xona_hidden_${userId || 'guest'}`;
   const posStorageKey = `shromik_sathi_xona_pos_${userId || 'guest'}`;
@@ -417,6 +422,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   const isBusyRef = useRef(false);
   const activeTourRef = useRef(activeTour);
   const [visualViewportHeight, setVisualViewportHeight] = useState<number | null>(null);
+  const ttsAbortRef = useRef<AbortController | null>(null);
+  const ttsSessionRef = useRef(0);
   const ttsQueueRef = useRef<{
     msgId: string;
     lang: 'bn' | 'en';
@@ -425,6 +432,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     streamDone: boolean;
     fromCall: boolean;
     cancelled: boolean;
+    controller: AbortController;
   } | null>(null);
 
   useEffect(() => {
@@ -706,13 +714,42 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     }
   }, []);
 
+  const triggerBnVoiceNoteOnce = useCallback(() => {
+    const alreadySeenNote =
+      bnVoiceNoteShownRef.current ||
+      (typeof sessionStorage !== 'undefined' &&
+        sessionStorage.getItem('shromik_sathi_xona_bn_voice_note_seen') === '1');
+    if (alreadySeenNote || isXonaBnVoiceNoteDismissed()) return;
+    bnVoiceNoteShownRef.current = true;
+    try {
+      sessionStorage.setItem('shromik_sathi_xona_bn_voice_note_seen', '1');
+    } catch {
+      // ignore
+    }
+    setShowBnVoiceNote(true);
+  }, []);
+
   const stopSpeaking = useCallback(() => {
+    ttsSessionRef.current += 1;
     if (ttsWatchdogTimerRef.current !== null) {
       window.clearTimeout(ttsWatchdogTimerRef.current);
       ttsWatchdogTimerRef.current = null;
     }
+    if (ttsAbortRef.current) {
+      try {
+        ttsAbortRef.current.abort();
+      } catch {
+        // ignore
+      }
+      ttsAbortRef.current = null;
+    }
     if (ttsQueueRef.current) {
       ttsQueueRef.current.cancelled = true;
+      try {
+        ttsQueueRef.current.controller.abort();
+      } catch {
+        // ignore
+      }
       ttsQueueRef.current = null;
     }
     try {
@@ -773,8 +810,18 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       } catch {
         // ignore
       }
+      try {
+        ttsAbortRef.current?.abort();
+      } catch {
+        // ignore
+      }
       if (ttsQueueRef.current) {
         ttsQueueRef.current.cancelled = true;
+        try {
+          ttsQueueRef.current.controller.abort();
+        } catch {
+          // ignore
+        }
         ttsQueueRef.current = null;
       }
       try {
@@ -794,87 +841,59 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     (msgId: string, text: string, spokenLang?: 'bn' | 'en', onFinished?: () => void) => {
       const targetLang: 'bn' | 'en' =
         spokenLang || detectXonaReplyLanguage(text, sessionReplyLang);
-      if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-        setVoiceError(
-          targetLang === 'bn'
-            ? 'এই ব্রাউজারে ভয়েস পড়া সমর্থিত নয়, তবে লেখাটি নিচে দেখা যাচ্ছে।'
-            : 'Voice playback is not supported in this browser; text is always shown.'
-        );
-        onFinished?.();
-        return;
-      }
-      try {
-        window.speechSynthesis.cancel();
-        const availableVoices =
-          voicesRef.current.length > 0 ? voicesRef.current : window.speechSynthesis.getVoices() || [];
-        const profile =
-          XONA_VOICE_OPTIONS.find((v) => v.id === publicConfig.voiceProfile) ||
-          XONA_VOICE_OPTIONS[0];
-        const spoken = normalizeTextForXonaTts(text, targetLang);
-        const utter = new SpeechSynthesisUtterance(spoken);
-        const preferredName = readXonaAdminDeviceVoice() || undefined;
-        const voice = pickXonaFemaleVoice(
-          availableVoices,
-          publicConfig.voiceProfile,
-          targetLang,
-          preferredName
-        );
-        if (voice) {
-          utter.voice = voice;
-          utter.lang = voice.lang;
-        } else {
-          utter.lang = targetLang === 'bn' ? 'bn-BD' : 'en-US';
-          const alreadySeenNote =
-            bnVoiceNoteShownRef.current ||
-            (typeof sessionStorage !== 'undefined' &&
-              sessionStorage.getItem('shromik_sathi_xona_bn_voice_note_seen') === '1');
-          if (
-            targetLang === 'bn' &&
-            availableVoices.length > 0 &&
-            !isBanglaVoiceAvailable(availableVoices) &&
-            !alreadySeenNote &&
-            !isXonaBnVoiceNoteDismissed()
-          ) {
-            bnVoiceNoteShownRef.current = true;
-            try {
-              sessionStorage.setItem('shromik_sathi_xona_bn_voice_note_seen', '1');
-            } catch {
-              // ignore
-            }
-            setShowBnVoiceNote(true);
-          }
-        }
-        utter.rate = clampXonaVoiceRate(userVoiceRate || profile.rate);
-        utter.pitch = targetLang === 'bn' ? 1.05 : profile.pitch;
+      stopSpeaking();
 
-        let settled = false;
-        const finishOnce = () => {
-          if (settled) return;
-          settled = true;
-          if (ttsWatchdogTimerRef.current !== null) {
-            window.clearTimeout(ttsWatchdogTimerRef.current);
-            ttsWatchdogTimerRef.current = null;
+      const controller = new AbortController();
+      ttsAbortRef.current = controller;
+      const sessionToken = ttsSessionRef.current;
+
+      const availableVoices =
+        voicesRef.current.length > 0
+          ? voicesRef.current
+          : typeof window !== 'undefined' && 'speechSynthesis' in window
+          ? window.speechSynthesis.getVoices() || []
+          : [];
+      const profile =
+        XONA_VOICE_OPTIONS.find((v) => v.id === publicConfig.voiceProfile) ||
+        XONA_VOICE_OPTIONS[0];
+      const preferredName = readXonaAdminDeviceVoice() || undefined;
+
+      setSpeakingMsgId(msgId);
+      void playXonaSpeechWithFallback({
+        text,
+        lang: targetLang,
+        profileId: publicConfig.voiceProfile,
+        rate: userVoiceRate || profile.rate,
+        preferredDeviceVoice: preferredName,
+        workerUrl: publicConfig.workerUrl,
+        voices: availableVoices,
+        signal: controller.signal,
+        onAudioStart: () => {
+          if (ttsSessionRef.current === sessionToken) {
+            setSpeakingMsgId(msgId);
           }
+        },
+        onMissingBnVoiceTextOnly: triggerBnVoiceNoteOnce,
+      }).finally(() => {
+        if (ttsAbortRef.current === controller) {
+          ttsAbortRef.current = null;
+        }
+        if (ttsSessionRef.current === sessionToken) {
           setSpeakingMsgId((prev) => (prev === msgId ? null : prev));
-          onFinished?.();
-        };
-
-        utter.onstart = () => setSpeakingMsgId(msgId);
-        utter.onend = finishOnce;
-        utter.onerror = finishOnce;
-        if (ttsWatchdogTimerRef.current !== null) {
-          window.clearTimeout(ttsWatchdogTimerRef.current);
         }
-        const watchdogMs = Math.min(26000, Math.max(4500, spoken.length * 145));
-        ttsWatchdogTimerRef.current = window.setTimeout(finishOnce, watchdogMs);
-        window.speechSynthesis.resume?.();
-        window.speechSynthesis.speak(utter);
-      } catch {
-        setSpeakingMsgId(null);
-        onFinished?.();
-      }
+        if (!controller.signal.aborted) {
+          onFinished?.();
+        }
+      });
     },
-    [publicConfig.voiceProfile, sessionReplyLang, userVoiceRate]
+    [
+      publicConfig.voiceProfile,
+      publicConfig.workerUrl,
+      sessionReplyLang,
+      stopSpeaking,
+      triggerBnVoiceNoteOnce,
+      userVoiceRate,
+    ]
   );
 
   // Ref holder so speech recognition callback always calls the freshest askXona
@@ -1117,123 +1136,93 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     [autoSpeak, maybeResumeCallListen, speakText]
   );
 
-  // Pumps sentence-by-sentence TTS queue smoothly while text is still streaming
+  // Pumps sentence-by-sentence TTS queue smoothly while text streams, prefetching next chunk
   const pumpTtsQueue = useCallback(() => {
-    const q = ttsQueueRef.current;
-    if (!q || q.cancelled || q.speaking) return;
+    const runNext = () => {
+      const q = ttsQueueRef.current;
+      if (!q || q.cancelled || q.controller.signal.aborted || q.speaking) return;
 
-    const nextSentence = q.items.shift();
-    if (!nextSentence) {
-      if (q.streamDone) {
-        const finishedFromCall = q.fromCall;
-        const finishedMsgId = q.msgId;
-        ttsQueueRef.current = null;
-        setSpeakingMsgId((prev) => (prev === finishedMsgId ? null : prev));
-        if (finishedFromCall) maybeResumeCallListen();
+      const nextSentence = q.items.shift();
+      if (!nextSentence) {
+        if (q.streamDone) {
+          const finishedFromCall = q.fromCall;
+          const finishedMsgId = q.msgId;
+          ttsQueueRef.current = null;
+          setSpeakingMsgId((prev) => (prev === finishedMsgId ? null : prev));
+          if (finishedFromCall) maybeResumeCallListen();
+        }
+        return;
       }
-      return;
-    }
 
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      q.items = [];
-      if (q.streamDone) {
-        const finishedFromCall = q.fromCall;
-        ttsQueueRef.current = null;
-        if (finishedFromCall) maybeResumeCallListen();
-      }
-      return;
-    }
-
-    try {
       const availableVoices =
-        voicesRef.current.length > 0 ? voicesRef.current : window.speechSynthesis.getVoices() || [];
+        voicesRef.current.length > 0
+          ? voicesRef.current
+          : typeof window !== 'undefined' && 'speechSynthesis' in window
+          ? window.speechSynthesis.getVoices() || []
+          : [];
       const profile =
         XONA_VOICE_OPTIONS.find((v) => v.id === publicConfig.voiceProfile) ||
         XONA_VOICE_OPTIONS[0];
-      const utter = new SpeechSynthesisUtterance(nextSentence);
       const preferredName = readXonaAdminDeviceVoice() || undefined;
-      const voice = pickXonaFemaleVoice(
-        availableVoices,
-        publicConfig.voiceProfile,
-        q.lang,
-        preferredName
-      );
-      if (voice) {
-        utter.voice = voice;
-        utter.lang = voice.lang;
-      } else {
-        utter.lang = q.lang === 'bn' ? 'bn-BD' : 'en-US';
-        const alreadySeenNote =
-          bnVoiceNoteShownRef.current ||
-          (typeof sessionStorage !== 'undefined' &&
-            sessionStorage.getItem('shromik_sathi_xona_bn_voice_note_seen') === '1');
-        if (
-          q.lang === 'bn' &&
-          availableVoices.length > 0 &&
-          !isBanglaVoiceAvailable(availableVoices) &&
-          !alreadySeenNote &&
-          !isXonaBnVoiceNoteDismissed()
-        ) {
-          bnVoiceNoteShownRef.current = true;
-          try {
-            sessionStorage.setItem('shromik_sathi_xona_bn_voice_note_seen', '1');
-          } catch {
-            // ignore
-          }
-          setShowBnVoiceNote(true);
-        }
-      }
-      utter.rate = clampXonaVoiceRate(userVoiceRate || profile.rate);
-      utter.pitch = q.lang === 'bn' ? 1.05 : profile.pitch;
 
       q.speaking = true;
       setSpeakingMsgId(q.msgId);
       if (q.fromCall && callModeRef.current) setCallPhase('speaking');
 
-      let settled = false;
-      const onDone = () => {
-        if (settled) return;
-        settled = true;
-        if (ttsWatchdogTimerRef.current !== null) {
-          window.clearTimeout(ttsWatchdogTimerRef.current);
-          ttsWatchdogTimerRef.current = null;
-        }
-        if (q.cancelled) return;
-        q.speaking = false;
-        pumpTtsQueue();
-      };
-      utter.onend = onDone;
-      utter.onerror = onDone;
-      if (ttsWatchdogTimerRef.current !== null) {
-        window.clearTimeout(ttsWatchdogTimerRef.current);
+      if (q.lang === 'bn' && q.items.length > 0) {
+        void prefetchXonaTtsAudio({
+          text: q.items[0],
+          lang: q.lang,
+          workerUrl: publicConfig.workerUrl,
+          signal: q.controller.signal,
+        });
       }
-      ttsWatchdogTimerRef.current = window.setTimeout(
-        onDone,
-        Math.min(20000, Math.max(4000, nextSentence.length * 145))
-      );
-      window.speechSynthesis.resume?.();
-      window.speechSynthesis.speak(utter);
-    } catch {
-      q.speaking = false;
-      pumpTtsQueue();
-    }
-  }, [maybeResumeCallListen, publicConfig.voiceProfile, userVoiceRate]);
 
-  const initStreamingTts = useCallback((msgId: string, spokenLang: 'bn' | 'en', fromCall: boolean) => {
-    stopSpeaking();
-    if (!autoSpeakRef.current) return null;
-    const queue = {
-      msgId,
-      lang: spokenLang,
-      items: [] as string[],
-      speaking: false,
-      streamDone: false,
-      fromCall,
-      cancelled: false,
+      void playXonaSpeechWithFallback({
+        text: nextSentence,
+        lang: q.lang,
+        profileId: publicConfig.voiceProfile,
+        rate: userVoiceRate || profile.rate,
+        preferredDeviceVoice: preferredName,
+        workerUrl: publicConfig.workerUrl,
+        voices: availableVoices,
+        signal: q.controller.signal,
+        onMissingBnVoiceTextOnly: triggerBnVoiceNoteOnce,
+      }).finally(() => {
+        if (q.cancelled || q.controller.signal.aborted || ttsQueueRef.current !== q) return;
+        q.speaking = false;
+        runNext();
+      });
     };
-    ttsQueueRef.current = queue;
-    return queue;
-  }, [stopSpeaking]);
+
+    runNext();
+  }, [
+    maybeResumeCallListen,
+    publicConfig.voiceProfile,
+    publicConfig.workerUrl,
+    triggerBnVoiceNoteOnce,
+    userVoiceRate,
+  ]);
+
+  const initStreamingTts = useCallback(
+    (msgId: string, spokenLang: 'bn' | 'en', fromCall: boolean) => {
+      stopSpeaking();
+      if (!autoSpeakRef.current) return null;
+      const queue = {
+        msgId,
+        lang: spokenLang,
+        items: [] as string[],
+        speaking: false,
+        streamDone: false,
+        fromCall,
+        cancelled: false,
+        controller: new AbortController(),
+      };
+      ttsQueueRef.current = queue;
+      return queue;
+    },
+    [stopSpeaking]
+  );
 
   // Smooth word-by-word streamer with sentence-by-sentence TTS and clean Stop support
   const streamAssistantReply = useCallback(
@@ -1388,17 +1377,14 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     setViewMode(initialMode);
     setIsOpen(true);
     setMessages((prev) => {
-      const alreadyGreetedHere =
-        prev.length > 0 &&
-        prev[prev.length - 1].role === 'assistant' &&
-        prev[prev.length - 1].tabId === currentGuide.id;
-      if (alreadyGreetedHere) return prev;
+      if (prev.length > 0) return prev;
       const introText = buildXonaGreeting({
         guideLabelBn: currentGuide.labelBn,
         guideLabelEn: currentGuide.labelEn,
         lang: sessionReplyLang,
         userName: data.profile.fullName,
         seed: prev.length,
+        mentionTab: false,
       });
       return [
         ...prev,
@@ -1534,9 +1520,12 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                 multiplierSnapshot: data.profile.otMultiplier || 2,
                 hourlyRateSnapshot: rate,
                 estimatedEarnings: earn,
-                notes: `${proposal.notes || `${toBengaliDigits(hrs)} ঘণ্টা ওভারটাইম`}${
-                  proposal.plannedFutureConfirmed ? ' (পরিকল্পিত)' : ''
-                }`,
+                notes: appendXonaSourceMarker(
+                  `${stripXonaSourceMarker(proposal.notes) || `${toBengaliDigits(hrs)} ঘণ্টা ওভারটাইম`}${
+                    proposal.plannedFutureConfirmed ? ' (পরিকল্পিত)' : ''
+                  }`,
+                  240
+                ),
               },
               stableId
             );
@@ -1600,9 +1589,12 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                 leaveCategory: status === 'approved_leave' ? 'casual' : 'none',
                 checkIn: status === 'present' || status === 'late' ? '08:00' : '',
                 checkOut: status === 'present' || status === 'late' ? '17:00' : '',
-                notes: `${proposal.notes || ''}${
-                  proposal.plannedFutureConfirmed ? ' (পরিকল্পিত)' : ''
-                }`.trim(),
+                notes: appendXonaSourceMarker(
+                  `${stripXonaSourceMarker(proposal.notes)}${
+                    proposal.plannedFutureConfirmed ? ' (পরিকল্পিত)' : ''
+                  }`.trim(),
+                  240
+                ),
               },
               attId
             );
@@ -1651,7 +1643,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                 month: proposal.date.slice(0, 7),
                 category: proposal.expenseCategory || 'other',
                 amount: roundCurrency(proposal.amount || 0),
-                description: proposal.title || proposal.notes || '',
+                description: appendXonaSourceMarker(proposal.title || proposal.notes || '', 240),
               },
               stableId
             );
@@ -1678,8 +1670,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             };
           } else {
             const refNote = proposal.isOtherIncome
-              ? `[অন্যান্য আয়: ${proposal.incomeSource || 'অন্যান্য'}] ${proposal.notes || ''}`.trim()
-              : proposal.notes || 'বেতন পেয়েছি';
+              ? `[অন্যান্য আয়: ${proposal.incomeSource || 'অন্যান্য'}] ${stripXonaSourceMarker(proposal.notes)}`.trim()
+              : stripXonaSourceMarker(proposal.notes) || 'বেতন পেয়েছি';
             await data.savePayment(
               {
                 month: proposal.date.slice(0, 7),
@@ -1687,7 +1679,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                 amountReceived: roundCurrency(proposal.amount || 0),
                 paymentMethod: proposal.paymentMethod || 'cash',
                 isPartial: false,
-                referenceNote: refNote,
+                referenceNote: appendXonaSourceMarker(refNote, 240),
               },
               stableId
             );
@@ -1715,8 +1707,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                 totalLoanAmount: amt,
                 paidAmount: 0,
                 transactionDate: proposal.date,
-                reason: proposal.notes || '',
-                notes: proposal.notes || '',
+                reason: stripXonaSourceMarker(proposal.notes || ''),
+                notes: appendXonaSourceMarker(proposal.notes || '', 240),
                 repaymentArrangement: 'lump_sum',
                 status: 'pending',
                 repayments: [],
@@ -1747,11 +1739,11 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           } else {
             await data.saveReminder(
               {
-                title: proposal.title || proposal.notes || 'রিমাইন্ডার',
+                title: stripXonaSourceMarker(proposal.title || proposal.notes || 'রিমাইন্ডার') || 'রিমাইন্ডার',
                 category: proposal.kind === 'note' ? 'other' : 'bill_payment',
                 dueDate: proposal.date,
                 isCompleted: false,
-                notes: proposal.notes || proposal.title || '',
+                notes: appendXonaSourceMarker(proposal.notes || proposal.title || '', 240),
               },
               stableId
             );
@@ -1782,7 +1774,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
               id: stableId,
               userId: uid || 'local',
               time: proposal.alarmTime || '07:00',
-              label: proposal.title || 'ডিউটি অ্যালার্ম',
+              label: stripXonaSourceMarker(proposal.title || 'ডিউটি অ্যালার্ম') || 'ডিউটি অ্যালার্ম',
               isEnabled: true,
               repeatDays: [6, 0, 1, 2, 3, 4],
               toneId: 'gentle_chime',
@@ -1842,6 +1834,87 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             : isActionBn
             ? 'রেকর্ড'
             : 'Entry';
+        const savedRecordId =
+          proposal.kind === 'attendance'
+            ? proposal.existingId || `att_${proposal.date.replace(/[^0-9]/g, '')}`
+            : stableId;
+        const savedNavTarget: XonaNavigateTarget | undefined = isDelete
+          ? undefined
+          : proposal.kind === 'overtime'
+          ? {
+              tab: 'overtime',
+              labelBn: 'ওভারটাইম হিসাব',
+              labelEn: 'Overtime',
+              ctaLabelBn: 'হিসাবে দেখুন',
+              ctaLabelEn: 'View in Ledger',
+              dateISO: proposal.date,
+              highlightRecordId: savedRecordId,
+            }
+          : proposal.kind === 'attendance'
+          ? {
+              tab: 'attendance',
+              labelBn: 'হাজিরা',
+              labelEn: 'Attendance',
+              ctaLabelBn: 'হাজিরায় দেখুন',
+              ctaLabelEn: 'View in Attendance',
+              dateISO: proposal.date,
+              highlightRecordId: savedRecordId,
+            }
+          : proposal.kind === 'expense'
+          ? {
+              tab: 'expenses',
+              labelBn: 'খরচের হিসাব',
+              labelEn: 'Expenses',
+              ctaLabelBn: 'হিসাবে দেখুন',
+              ctaLabelEn: 'View in Ledger',
+              dateISO: proposal.date,
+              highlightRecordId: savedRecordId,
+            }
+          : proposal.kind === 'income'
+          ? {
+              tab: 'salary',
+              labelBn: 'বেতন হিসাব',
+              labelEn: 'Salary',
+              ctaLabelBn: 'বেতনে দেখুন',
+              ctaLabelEn: 'View in Salary',
+              dateISO: proposal.date,
+              highlightRecordId: savedRecordId,
+            }
+          : proposal.kind === 'loan'
+          ? {
+              tab: 'expenses',
+              sub: 'personal_loans',
+              labelBn: 'দেনা-পাওনা',
+              labelEn: 'Loans',
+              ctaLabelBn: 'হিসাবে দেখুন',
+              ctaLabelEn: 'View in Ledger',
+              dateISO: proposal.date,
+              highlightRecordId: savedRecordId,
+            }
+          : proposal.kind === 'alarm'
+          ? {
+              tab: 'more',
+              sub: 'alarm',
+              subTabHint: 'alarm',
+              labelBn: 'অ্যালার্ম',
+              labelEn: 'Alarm',
+              ctaLabelBn: 'অ্যালার্মে দেখুন',
+              ctaLabelEn: 'View in Alarms',
+              dateISO: proposal.date,
+              highlightRecordId: savedRecordId,
+            }
+          : {
+              tab: 'more',
+              sub: 'alarm',
+              subTabHint: 'reminders',
+              labelBn: 'রিমাইন্ডার',
+              labelEn: 'Reminders',
+              ctaLabelBn: 'হিসাবে দেখুন',
+              ctaLabelEn: 'View in Ledger',
+              dateISO: proposal.date,
+              highlightRecordId: savedRecordId,
+            };
+
         const doneText = buildXonaSavedReply(savedSummary, actionLang, Date.now());
         const doneMsg: XonaChatMessage = {
           id: `xona_done_${Date.now()}`,
@@ -1850,6 +1923,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           timestamp: new Date().toISOString(),
           tabId: currentGuide.id,
           replyLang: actionLang,
+          navTarget: savedNavTarget,
           savedCard: {
             title: kindLabel,
             summary: savedSummary,
@@ -2323,64 +2397,10 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         }
       }
 
-      // 3. Built-in guide fallback before calling Worker
+      // 3. Clear any pending clarification before unknown / worker turn (no unsolicited tab lectures!)
       setPendingClarification(null);
-      const localGuide = answerXonaFromInAppGuide({
-        question,
-        activeTab,
-        moreSubView,
-        lang: replyLang,
-      });
-      const optionalNavTarget = !localGuide.isUnknown
-        ? resolveGuideNavTarget(localGuide.matchedTabId)
-        : undefined;
-
+      const optionalNavTarget = undefined;
       const cacheKey = `${replyLang}::${currentGuide.id}::${normalizeCacheQuestion(question)}`;
-      const cachedReply = readXonaGuideCache(cacheKey);
-      if (cachedReply) {
-        if (localGuide.matchedTabId) lastTopicTabRef.current = localGuide.matchedTabId;
-        void logXonaUsageEventClient({
-          inputType,
-          actionCategory: classifyXonaActionCategory({
-            activeTab: currentGuide.id,
-            isUnknown: false,
-            hintText: question,
-          }),
-          activeTab: currentGuide.id,
-          result: 'success',
-          isDemoMode: data.isDemoMode,
-        });
-        streamAssistantReply({
-          id: `xona_cache_${Date.now()}`,
-          fullText: cachedReply,
-          replyLang,
-          navTarget: optionalNavTarget,
-          demoTourTabId: localGuide.matchedTabId || currentGuide.id,
-          fromCall,
-        });
-        return;
-      }
-
-      if (!localGuide.isUnknown) {
-        if (localGuide.matchedTabId) lastTopicTabRef.current = localGuide.matchedTabId;
-        writeXonaGuideCache(cacheKey, localGuide.reply);
-        void logXonaUsageEventClient({
-          inputType,
-          actionCategory: 'guide',
-          activeTab: currentGuide.id,
-          result: 'success',
-          isDemoMode: data.isDemoMode,
-        });
-        streamAssistantReply({
-          id: `xona_guide_${Date.now()}`,
-          fullText: localGuide.reply,
-          replyLang,
-          navTarget: optionalNavTarget,
-          demoTourTabId: localGuide.matchedTabId || currentGuide.id,
-          fromCall,
-        });
-        return;
-      }
 
       // 3.5 Truly unintelligible noise/gibberish -> polite ask ONCE with chips (never guess, never repeat-annoy)
       if (isXonaUnintelligibleInput(question)) {
@@ -2501,6 +2521,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           ? publicConfig.workerUrl.replace(/\/+$/, '')
           : XONA_DEFAULT_WORKER_URL;
 
+      const detailed = isXonaDetailedRequest(question);
+      const maxTokens = detailed ? XONA_WORKER_DETAILED_MAX_TOKENS : XONA_WORKER_MAX_TOKENS;
       const userSummary = buildXonaUserDataSummary(snapshot);
       const tabContext = buildXonaTabContext(activeTab, moreSubView);
       const systemPrompt = buildXonaWorkerSystemPrompt({
@@ -2508,7 +2530,50 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         activeTab,
         moreSubView,
         userSummary,
+        detailed,
       });
+
+      const ensureBanglaReply = async (rawCandidate: string): Promise<string> => {
+        let out = rawCandidate.trim();
+        if (isEnglishReplyToBanglaInput(out, replyLang)) {
+          let regenerated = '';
+          try {
+            const regenResp = await fetch(`${targetWorkerUrl}/xona/chat`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+              },
+              body: JSON.stringify({
+                message: `নিচের উত্তরটি সহজ, আন্তরিক ও ছোট বাংলায় (২-৩ লাইনে) লিখে দিন — ইংরেজি লিখবেন না:\n"${out.slice(0, 320)}"\nমূল প্রশ্ন: ${question.slice(0, 260)}`,
+                lang: 'bn',
+                strictBangla: true,
+                stream: false,
+                maxTokens,
+                max_output_tokens: maxTokens,
+                workerVersion: 3,
+                activeTab,
+                ...(moreSubView ? { moreSubView } : {}),
+                systemPrompt: `${systemPrompt}\nCRITICAL: Previous draft was English. Reply ONLY in short natural Bangladeshi Bangla (2-3 lines). NEVER reply in English.`,
+              }),
+              signal: controller.signal,
+            });
+            if (regenResp.ok) {
+              const rj = (await regenResp.json().catch(() => ({}))) as { reply?: string };
+              if (typeof rj.reply === 'string' && rj.reply.trim()) {
+                const cand = rj.reply.trim();
+                if (!isRawXonaTechError(cand) && (hasBengaliScript(cand) || !isEnglishReplyToBanglaInput(cand, 'bn'))) {
+                  regenerated = cand;
+                }
+              }
+            }
+          } catch {
+            // Fall back to safe Bangla reply below
+          }
+          out = regenerated || buildXonaBanglaFallback(question, activeTab, moreSubView);
+        }
+        return coerceShortXonaReply(out, detailed);
+      };
 
       const onRetryNotice = () => {
         if (!streamStoppedRef.current) {
@@ -2639,6 +2704,9 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                 tabContext,
                 workerVersion: 3,
                 lang: replyLang,
+                strictBangla: replyLang === 'bn',
+                maxTokens,
+                max_output_tokens: maxTokens,
                 inputType,
                 eventId,
                 skipLocalGuide: true,
@@ -2660,7 +2728,31 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             const liveText = await tryConsumeLiveStream(resp);
             if (liveText) {
               workerAnswered = true;
-              replyText = liveText;
+              const checkedLive = await ensureBanglaReply(liveText);
+              if (checkedLive !== liveText) {
+                stopSpeaking();
+                messagesRef.current = messagesRef.current.map((m) =>
+                  m.id === assistantMsgId ? { ...m, text: checkedLive, isStreaming: false } : m
+                );
+                setMessages((prev) =>
+                  prev.map((m) =>
+                    m.id === assistantMsgId ? { ...m, text: checkedLive, isStreaming: false } : m
+                  )
+                );
+                if (fromCall && callModeRef.current) {
+                  setLastCallReply({
+                    id: assistantMsgId,
+                    text: checkedLive,
+                    replyLang,
+                    navTarget: optionalNavTarget,
+                    isStreaming: false,
+                  });
+                }
+                if (autoSpeakRef.current) {
+                  speakText(assistantMsgId, checkedLive, replyLang);
+                }
+              }
+              replyText = checkedLive;
               isUnknown = false;
               outcome = 'success';
               incrementDailyWorkerCount(userId);
@@ -2679,7 +2771,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                   !isXonaNavStubReply(candidate)
                 ) {
                   workerAnswered = true;
-                  replyText = candidate;
+                  replyText = await ensureBanglaReply(candidate);
                   isUnknown = false;
                   outcome = 'success';
                   incrementDailyWorkerCount(userId);
@@ -2711,6 +2803,9 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                 JSON.stringify({
                   message: question.slice(0, 600),
                   lang: replyLang,
+                  strictBangla: replyLang === 'bn',
+                  maxTokens,
+                  max_output_tokens: maxTokens,
                   stream: true,
                   workerVersion: 3,
                   activeTab,
@@ -2733,7 +2828,31 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
               const liveWorkerText = await tryConsumeLiveStream(workerResp);
               if (liveWorkerText) {
                 workerAnswered = true;
-                replyText = liveWorkerText;
+                const checkedLive = await ensureBanglaReply(liveWorkerText);
+                if (checkedLive !== liveWorkerText) {
+                  stopSpeaking();
+                  messagesRef.current = messagesRef.current.map((m) =>
+                    m.id === assistantMsgId ? { ...m, text: checkedLive, isStreaming: false } : m
+                  );
+                  setMessages((prev) =>
+                    prev.map((m) =>
+                      m.id === assistantMsgId ? { ...m, text: checkedLive, isStreaming: false } : m
+                    )
+                  );
+                  if (fromCall && callModeRef.current) {
+                    setLastCallReply({
+                      id: assistantMsgId,
+                      text: checkedLive,
+                      replyLang,
+                      navTarget: optionalNavTarget,
+                      isStreaming: false,
+                    });
+                  }
+                  if (autoSpeakRef.current) {
+                    speakText(assistantMsgId, checkedLive, replyLang);
+                  }
+                }
+                replyText = checkedLive;
                 isUnknown = false;
                 outcome = 'success';
                 incrementDailyWorkerCount(userId);
@@ -2742,20 +2861,14 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
               } else if (workerResp.ok && !streamStoppedRef.current) {
                 const wData = (await workerResp.json().catch(() => ({}))) as { reply?: string };
                 const candidate = typeof wData.reply === 'string' ? wData.reply.trim() : '';
-                if (candidate && !isXonaNavStubReply(candidate)) {
-                  const sanitized = sanitizeXonaErrorForUser(candidate, replyLang);
-                  const expectedFallback = isReplyBn
-                    ? XONA_WORKER_DOWN_REPLY_BN
-                    : XONA_WORKER_DOWN_REPLY_EN;
-                  if (sanitized !== expectedFallback || candidate === expectedFallback) {
-                    workerAnswered = true;
-                    replyText = candidate;
-                    isUnknown = false;
-                    outcome = 'success';
-                    incrementDailyWorkerCount(userId);
-                    writeXonaGuideCache(cacheKey, replyText);
-                    clearMatchingQueued();
-                  }
+                if (candidate && !isXonaNavStubReply(candidate) && !isRawXonaTechError(candidate)) {
+                  workerAnswered = true;
+                  replyText = await ensureBanglaReply(candidate);
+                  isUnknown = false;
+                  outcome = 'success';
+                  incrementDailyWorkerCount(userId);
+                  writeXonaGuideCache(cacheKey, replyText);
+                  clearMatchingQueued();
                 }
               }
             }
@@ -3070,14 +3183,16 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     return null;
   }
 
+  const isReplySessionBn = sessionReplyLang === 'bn';
+
   // Hidden by user choice => show a compact, reversible edge tab ("জোনা") so one tap restores full button!
   if (isHidden && !isOpen && !activeTour) {
     return (
       <button
         type="button"
         data-testid="xona-edge-tab"
-        aria-label={isBn ? 'জোনা ফিরিয়ে আনুন' : 'Show Xona'}
-        title={isBn ? 'জোনা দেখান' : 'Show Xona'}
+        aria-label={isReplySessionBn ? 'জোনা ফিরিয়ে আনুন' : 'Show Xona'}
+        title={isReplySessionBn ? 'জোনা দেখান' : 'Show Xona'}
         onClick={handleRestoreButton}
         className="fixed right-0 z-30 min-h-[48px] pl-2.5 pr-2 py-1.5 rounded-l-2xl bg-gradient-to-br from-[#064E3B] via-[#047857] to-[#059669] text-white shadow-[0_8px_22px_-6px_rgba(6,78,59,0.58)] border-y-2 border-l-2 border-white/90 dark:border-slate-800 flex items-center gap-1.5 cursor-pointer no-print select-none active:scale-[0.97] transition-transform bottom-[calc(152px+env(safe-area-inset-bottom,0px))] sm:bottom-6"
       >
@@ -3089,7 +3204,6 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     );
   }
 
-  const isReplySessionBn = sessionReplyLang === 'bn';
   const quickChips = isReplySessionBn ? currentGuide.quickChipsBn : currentGuide.quickChipsEn;
   const effectiveCardLang: 'bn' | 'en' = pendingProposal?.rawTranscript
     ? detectXonaReplyLanguage(pendingProposal.rawTranscript, sessionReplyLang)
@@ -3130,8 +3244,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           <button
             type="button"
             data-testid="xona-hide-btn"
-            aria-label={isBn ? 'জোনা লুকান' : 'Hide Xona'}
-            title={isBn ? 'লুকিয়ে রাখুন' : 'Hide'}
+            aria-label={isReplySessionBn ? 'জোনা লুকান' : 'Hide Xona'}
+            title={isReplySessionBn ? 'লুকিয়ে রাখুন' : 'Hide'}
             onClick={handleHideButton}
             className="w-8 h-8 rounded-full bg-white/95 dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:text-slate-300 flex items-center justify-center shadow-sm cursor-pointer shrink-0 transition-colors"
           >
@@ -3141,7 +3255,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             type="button"
             data-testid="xona-floating-btn"
             aria-label={
-              isBn ? `${XONA_ASSISTANT_NAME_BN} সহায়ক খুলুন` : `Open ${XONA_ASSISTANT_NAME_BN}`
+              isReplySessionBn ? `${XONA_ASSISTANT_NAME_BN} সহায়ক খুলুন` : `Open ${XONA_ASSISTANT_NAME_BN}`
             }
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
@@ -3154,7 +3268,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                 {XONA_ASSISTANT_NAME_BN}
               </span>
               <span className="text-[10.5px] font-medium text-emerald-100 whitespace-nowrap mt-0.5">
-                {isBn ? 'কথা বলুন' : 'Assistant'}
+                {isReplySessionBn ? 'কথা বলুন' : 'Assistant'}
               </span>
             </span>
           </button>
@@ -3167,7 +3281,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label={
-            isBn ? `${XONA_ASSISTANT_NAME_BN} সহায়ক` : `${XONA_ASSISTANT_NAME_BN} Assistant`
+            isReplySessionBn ? `${XONA_ASSISTANT_NAME_BN} সহায়ক` : `${XONA_ASSISTANT_NAME_BN} Assistant`
           }
           data-testid="xona-bottom-sheet"
           className="fixed inset-0 z-50 flex items-end justify-center md:items-end md:justify-end md:p-5 bg-slate-950/55 md:bg-transparent backdrop-blur-[2px] md:backdrop-blur-none md:pointer-events-none no-print"
@@ -3208,11 +3322,11 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                       {XONA_ASSISTANT_NAME_BN}
                     </h2>
                     <span className="text-[11.5px] font-semibold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
-                      · {isBn ? 'অনলাইন' : 'Online'}
+                      · {isReplySessionBn ? 'অনলাইন' : 'Online'}
                     </span>
                   </div>
                   <p className="text-[12px] text-slate-600 dark:text-slate-400 truncate">
-                    {isBn ? currentGuide.labelBn : currentGuide.labelEn}
+                    {isReplySessionBn ? currentGuide.labelBn : currentGuide.labelEn}
                   </p>
                 </div>
               </div>
@@ -3221,13 +3335,13 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                 <button
                   type="button"
                   data-testid="xona-autospeak-toggle"
-                  aria-label={isBn ? 'ভয়েস উত্তর চালু/বন্ধ' : 'Toggle voice reply'}
+                  aria-label={isReplySessionBn ? 'ভয়েস উত্তর চালু/বন্ধ' : 'Toggle voice reply'}
                   title={
                     autoSpeak
-                      ? isBn
+                      ? isReplySessionBn
                         ? 'ভয়েস চালু'
                         : 'Voice ON'
-                      : isBn
+                      : isReplySessionBn
                       ? 'ভয়েস বন্ধ'
                       : 'Voice OFF'
                   }
@@ -3248,8 +3362,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                 <button
                   type="button"
                   data-testid="xona-clear-history-btn"
-                  aria-label={isBn ? 'ইতিহাস মুছুন' : 'Clear history'}
-                  title={isBn ? 'ইতিহাস মুছুন' : 'Clear history'}
+                  aria-label={isReplySessionBn ? 'ইতিহাস মুছুন' : 'Clear history'}
+                  title={isReplySessionBn ? 'ইতিহাস মুছুন' : 'Clear history'}
                   onClick={() => setConfirmClearOpen(true)}
                   className="w-9 h-9 rounded-xl text-slate-500 hover:bg-rose-50 hover:text-rose-600 dark:text-slate-300 dark:hover:bg-rose-950/40 flex items-center justify-center cursor-pointer transition-colors"
                 >
@@ -3260,19 +3374,19 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                   data-testid="xona-call-toggle-btn"
                   aria-label={
                     viewMode === 'call'
-                      ? isBn
+                      ? isReplySessionBn
                         ? 'কল শেষ করুন'
                         : 'End call'
-                      : isBn
+                      : isReplySessionBn
                       ? 'কল করুন'
                       : 'Voice call'
                   }
                   title={
                     viewMode === 'call'
-                      ? isBn
+                      ? isReplySessionBn
                         ? 'কল শেষ করুন'
                         : 'End call'
-                      : isBn
+                      : isReplySessionBn
                       ? 'কল করুন'
                       : 'Voice call'
                   }
@@ -3298,7 +3412,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                 <button
                   type="button"
                   data-testid="xona-close-btn"
-                  aria-label={isBn ? 'বন্ধ করুন' : 'Close'}
+                  aria-label={isReplySessionBn ? 'বন্ধ করুন' : 'Close'}
                   onClick={() => setIsOpen(false)}
                   className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center cursor-pointer transition-colors"
                 >
@@ -3311,7 +3425,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             {confirmClearOpen && (
               <div className="px-4 py-2.5 bg-rose-50 dark:bg-rose-950/45 border-b border-rose-200 dark:border-rose-900 flex items-center justify-between gap-2 text-[13px] shrink-0">
                 <span className="font-semibold text-rose-900 dark:text-rose-200">
-                  {isBn ? 'সব চ্যাট ইতিহাস মুছে ফেলবেন?' : 'Clear all chat history?'}
+                  {isReplySessionBn ? 'সব চ্যাট ইতিহাস মুছে ফেলবেন?' : 'Clear all chat history?'}
                 </span>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button
@@ -3319,7 +3433,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                     onClick={() => setConfirmClearOpen(false)}
                     className="min-h-[38px] px-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 text-[12.5px] font-bold cursor-pointer"
                   >
-                    {isBn ? 'না' : 'No'}
+                    {isReplySessionBn ? 'না' : 'No'}
                   </button>
                   <button
                     type="button"
@@ -3327,7 +3441,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                     onClick={handleClearHistory}
                     className="min-h-[38px] px-3 rounded-xl bg-rose-600 text-white text-[12.5px] font-bold cursor-pointer"
                   >
-                    {isBn ? 'হ্যাঁ, মুছুন' : 'Delete'}
+                    {isReplySessionBn ? 'হ্যাঁ, মুছুন' : 'Delete'}
                   </button>
                 </div>
               </div>
@@ -3383,7 +3497,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                           ? liveTranscript
                           : lastCallReply?.text && !lastCallReply.isStreaming
                           ? lastCallReply.text.replace(/[#*>`|]/g, '').trim()
-                          : isBn
+                          : isReplySessionBn
                           ? 'কথা বলুন — নিচে চ্যাটেও দেখতে ও লিখতে পারবেন'
                           : 'Speak naturally — full chat stays live below'}
                       </p>
@@ -3395,7 +3509,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                       <button
                         type="button"
                         data-testid="xona-call-stop-btn"
-                        aria-label={isBn ? 'উত্তর থামান' : 'Stop reply'}
+                        aria-label={isReplySessionBn ? 'উত্তর থামান' : 'Stop reply'}
                         onClick={stopStreaming}
                         className="w-11 h-11 rounded-full bg-slate-900 dark:bg-slate-700 text-white flex items-center justify-center cursor-pointer transition-colors"
                       >
@@ -3405,7 +3519,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                       <button
                         type="button"
                         aria-label={
-                          isListening ? (isBn ? 'বিরতি' : 'Pause') : isBn ? 'আবার শুনুন' : 'Listen'
+                          isListening ? (isReplySessionBn ? 'বিরতি' : 'Pause') : isReplySessionBn ? 'আবার শুনুন' : 'Listen'
                         }
                         onClick={() => {
                           if (isListening) {
@@ -3435,13 +3549,13 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                     <button
                       type="button"
                       data-testid="xona-call-end-btn"
-                      aria-label={isBn ? 'কল শেষ করুন' : 'End call'}
-                      title={isBn ? 'কল শেষ করুন' : 'End call'}
+                      aria-label={isReplySessionBn ? 'কল শেষ করুন' : 'End call'}
+                      title={isReplySessionBn ? 'কল শেষ করুন' : 'End call'}
                       onClick={handleExitCallMode}
                       className="h-11 px-3 rounded-full bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-[12.5px] flex items-center gap-1.5 shadow-sm cursor-pointer whitespace-nowrap"
                     >
                       <PhoneOff className="w-4 h-4 shrink-0" />
-                      <span>{isBn ? 'শেষ' : 'End'}</span>
+                      <span>{isReplySessionBn ? 'শেষ' : 'End'}</span>
                     </button>
                   </div>
                 </div>
@@ -3537,6 +3651,27 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                                       : undefined
                                   }
                                   onUndo={handleRunUndo}
+                                  viewLabel={
+                                    msg.navTarget
+                                      ? msgLang === 'bn'
+                                        ? msg.navTarget.ctaLabelBn || 'হিসাবে দেখুন'
+                                        : msg.navTarget.ctaLabelEn || 'View in Ledger'
+                                      : undefined
+                                  }
+                                  onViewEntry={
+                                    msg.navTarget && onNavigate
+                                      ? () => {
+                                          setIsOpen(false);
+                                          onNavigate(
+                                            msg.navTarget!.tab,
+                                            msg.navTarget!.sub,
+                                            msg.navTarget!.dateISO,
+                                            msg.navTarget!.subTabHint,
+                                            msg.navTarget!.highlightRecordId
+                                          );
+                                        }
+                                      : undefined
+                                  }
                                 />
                                 <p className="text-[13.5px] leading-[1.55] text-slate-700 dark:text-slate-200 px-0.5">
                                   {msg.text}
@@ -3585,7 +3720,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                                 )}
                               </div>
 
-                              {msg.navTarget && onNavigate && (
+                              {!msg.savedCard && msg.navTarget && onNavigate && (
                                 <button
                                   type="button"
                                   data-testid="xona-msg-nav-btn"
@@ -3595,15 +3730,16 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                                       msg.navTarget!.tab,
                                       msg.navTarget!.sub,
                                       msg.navTarget!.dateISO,
-                                      msg.navTarget!.subTabHint
+                                      msg.navTarget!.subTabHint,
+                                      msg.navTarget!.highlightRecordId
                                     );
                                   }}
                                   className="min-h-[32px] text-[12.5px] font-bold text-[#064E3B] dark:text-emerald-300 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                                 >
                                   <span>
                                     {msgLang === 'bn'
-                                      ? `${msg.navTarget.labelBn} খুলুন`
-                                      : `Open ${msg.navTarget.labelEn}`}
+                                      ? msg.navTarget.ctaLabelBn || `${msg.navTarget.labelBn} খুলুন`
+                                      : msg.navTarget.ctaLabelEn || `Open ${msg.navTarget.labelEn}`}
                                   </span>
                                   <ArrowRight className="w-3.5 h-3.5" />
                                 </button>
@@ -3877,10 +4013,10 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                     data-testid="xona-mic-btn"
                     aria-label={
                       isListening
-                        ? isBn
+                        ? isReplySessionBn
                           ? 'শোনা বন্ধ করুন'
                           : 'Stop listening'
-                        : isBn
+                        : isReplySessionBn
                         ? 'বাংলায় বলুন'
                         : 'Speak in Bangla'
                     }
@@ -3901,10 +4037,10 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                     autoComplete="off"
                     placeholder={
                       isListening
-                        ? isBn
+                        ? isReplySessionBn
                           ? 'শুনছি… বলুন'
                           : 'Listening…'
-                        : isBn
+                        : isReplySessionBn
                         ? 'লিখুন বা মাইক চাপুন…'
                         : 'Type or tap mic…'
                     }
@@ -3940,14 +4076,14 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                       type="button"
                       data-testid="xona-stop-btn"
                       onClick={stopStreaming}
-                      aria-label={isBn ? 'থামান' : 'Stop'}
-                      title={isBn ? 'উত্তর থামান' : 'Stop response'}
+                      aria-label={isReplySessionBn ? 'থামান' : 'Stop'}
+                      title={isReplySessionBn ? 'উত্তর থামান' : 'Stop response'}
                       className={`h-12 ${
                         inputText.trim() ? 'w-12 px-0' : 'px-3.5 gap-1.5'
                       } rounded-full bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 text-white text-[13px] font-bold flex items-center justify-center shrink-0 cursor-pointer whitespace-nowrap`}
                     >
                       <Square className="w-3.5 h-3.5 fill-current shrink-0" />
-                      {!inputText.trim() && <span>{isBn ? 'থামান' : 'Stop'}</span>}
+                      {!inputText.trim() && <span>{isReplySessionBn ? 'থামান' : 'Stop'}</span>}
                     </button>
                   )}
 
@@ -3956,7 +4092,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                       type="submit"
                       data-testid="xona-send-btn"
                       disabled={!inputText.trim()}
-                      aria-label={isBn ? 'পাঠান' : 'Send'}
+                      aria-label={isReplySessionBn ? 'পাঠান' : 'Send'}
                       className="w-12 h-12 rounded-full bg-gradient-to-br from-[#064E3B] to-[#059669] hover:from-[#064E3B] hover:to-[#047857] disabled:opacity-40 text-white flex items-center justify-center shrink-0 cursor-pointer transition-opacity"
                     >
                       <Send className="w-4 h-4" />

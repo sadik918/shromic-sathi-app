@@ -60,6 +60,14 @@ import { shiftDateISO, toBengaliDigits } from '../utils/calculations';
 import { formatDateWithWeekday } from '../utils/i18n';
 import { getAccurateBstNow, syncOnlineAccurateTime } from '../utils/networkTime';
 import { DateInputDMY } from './DateInputDMY';
+import {
+  isRecordAddedByXona,
+  preserveXonaSourceMarkerOnEdit,
+  stripXonaSourceMarker,
+  XONA_SOURCE_BADGE_BN,
+  XONA_SOURCE_BADGE_EN,
+  type XonaHighlightTarget,
+} from '../utils/xonaSourceTag';
 
 const STORAGE_KEY = 'shromik_sathi_alarms_v1';
 
@@ -170,6 +178,7 @@ export interface AlarmViewProps {
   onOpenFactoryShift?: () => void;
   onOpenCalculatorLaw?: () => void;
   onTriggerAlarmModal?: (alarm: AlarmItem) => void;
+  highlightTarget?: XonaHighlightTarget | null;
 }
 
 export const AlarmView: React.FC<AlarmViewProps> = ({
@@ -177,6 +186,7 @@ export const AlarmView: React.FC<AlarmViewProps> = ({
   onSubTabChange,
   onOpenFactoryShift,
   onTriggerAlarmModal,
+  highlightTarget,
 }) => {
   const {
     user,
@@ -414,6 +424,43 @@ export const AlarmView: React.FC<AlarmViewProps> = ({
   // Completed section toggle
   const [showCompletedReminders, setShowCompletedReminders] = useState(false);
 
+  // Highlight + scroll to Xona-added reminder or alarm when navigated via "হিসাবে দেখুন"
+  const [highlightedEntryId, setHighlightedEntryId] = useState<string | null>(null);
+  useEffect(() => {
+    const targetId = highlightTarget?.id;
+    if (!targetId) return;
+    const remMatch = reminders.find((r) => r.id === targetId);
+    const alarmMatch = alarms.find((a) => a.id === targetId);
+    if (!remMatch && !alarmMatch) return;
+
+    if (remMatch) {
+      setActiveSubTab('reminders');
+      if (remMatch.isCompleted) {
+        setShowCompletedReminders(true);
+      }
+    } else if (alarmMatch) {
+      setActiveSubTab('alarm');
+    }
+    setHighlightedEntryId(targetId);
+    if (typeof window === 'undefined') return;
+    const selector = remMatch
+      ? `[data-testid="reminder-card-${targetId}"]`
+      : `[data-testid="alarm-card-${targetId}"]`;
+    const scrollTimer = window.setTimeout(() => {
+      const el = document.querySelector(selector);
+      if (el instanceof HTMLElement) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 150);
+    const clearTimer = window.setTimeout(() => {
+      setHighlightedEntryId((prev) => (prev === targetId ? null : prev));
+    }, 4500);
+    return () => {
+      window.clearTimeout(scrollTimer);
+      window.clearTimeout(clearTimer);
+    };
+  }, [highlightTarget?.token, highlightTarget?.id, reminders, alarms]);
+
   // ---------------------------------------------------
   // ALARM ADD / EDIT SHEET (LOCAL DRAFT — ZERO SYNC UNTIL SAVE)
   // ---------------------------------------------------
@@ -453,7 +500,7 @@ export const AlarmView: React.FC<AlarmViewProps> = ({
     }
     setEditingAlarmId(alarm.id);
     setDraftAlarmTime(alarm.time || '06:30');
-    setDraftAlarmLabel(alarm.label || '');
+    setDraftAlarmLabel(stripXonaSourceMarker(alarm.label));
     setDraftAlarmDays(Array.isArray(alarm.repeatDays) ? [...alarm.repeatDays] : []);
     setDraftAlarmEnabled(Boolean(alarm.isEnabled));
     setDraftToneId(alarm.customToneId);
@@ -736,6 +783,12 @@ export const AlarmView: React.FC<AlarmViewProps> = ({
       ? reminders.find((r) => r.id === editingReminderId)
       : undefined;
 
+    const finalRemNotes = preserveXonaSourceMarkerOnEdit(
+      encodedNotes,
+      isRecordAddedByXona(editingReminderId, existing?.notes),
+      295
+    );
+
     setIsSavingRem(true);
     try {
       await saveReminder(
@@ -744,7 +797,7 @@ export const AlarmView: React.FC<AlarmViewProps> = ({
           category: catConfig.firestoreCategory,
           dueDate: draftRemDate,
           isCompleted: existing?.isCompleted ?? false,
-          notes: encodedNotes,
+          notes: finalRemNotes,
         },
         editingReminderId || undefined
       );
@@ -788,12 +841,17 @@ export const AlarmView: React.FC<AlarmViewProps> = ({
     const categoryLabel = getCategoryLabel(item.category, parsed.isDocExpiry, lang);
     const isConfirmingDelete = confirmDeleteReminderId === item.id;
 
+    const isAddedByXona = isRecordAddedByXona(item.id, item.notes);
+    const isHighlighted = highlightedEntryId === item.id;
+
     return (
       <article
         key={item.id}
         data-testid={`reminder-card-${item.id}`}
-        className={`rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border transition-shadow shadow-sm ${
-          bucket === 'overdue'
+        className={`rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border transition-all shadow-sm ${
+          isHighlighted
+            ? 'border-[#059669] ring-2 ring-[#059669] bg-emerald-50/70 dark:bg-emerald-950/35'
+            : bucket === 'overdue'
             ? 'border-[#DC2626]/40 dark:border-rose-800/70'
             : bucket === 'completed'
             ? 'border-slate-200/80 dark:border-slate-800 opacity-80'
@@ -847,6 +905,14 @@ export const AlarmView: React.FC<AlarmViewProps> = ({
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300">
                   <RotateCcw className="w-3 h-3 shrink-0" />
                   {repeatLabel}
+                </span>
+              )}
+              {isAddedByXona && (
+                <span
+                  data-testid="xona-entry-badge"
+                  className="px-2 py-0.5 rounded-full text-[10.5px] font-extrabold bg-[#D1FAE5] text-[#064E3B] dark:bg-emerald-950 dark:text-emerald-300"
+                >
+                  {isBn ? XONA_SOURCE_BADGE_BN : XONA_SOURCE_BADGE_EN}
                 </span>
               )}
             </div>
@@ -1312,12 +1378,16 @@ export const AlarmView: React.FC<AlarmViewProps> = ({
                 const isConfirming = confirmDeleteAlarmId === alarm.id;
                 const isPlaying = playingId === alarm.id;
 
+                const isAddedByXona = isRecordAddedByXona(alarm.id, alarm.label);
+                const isHighlighted = highlightedEntryId === alarm.id;
                 return (
                   <article
                     key={alarm.id}
                     data-testid={`alarm-card-${alarm.id}`}
-                    className={`rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border shadow-sm transition-opacity ${
-                      nextFire.isActive
+                    className={`rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border shadow-sm transition-all ${
+                      isHighlighted
+                        ? 'border-[#059669] ring-2 ring-[#059669] bg-emerald-50/70 dark:bg-emerald-950/35'
+                        : nextFire.isActive
                         ? 'border-[#D1FAE5] dark:border-emerald-900/60'
                         : 'border-slate-200 dark:border-slate-800 opacity-85'
                     }`}
@@ -1358,10 +1428,18 @@ export const AlarmView: React.FC<AlarmViewProps> = ({
                               ? 'দিন নেই'
                               : 'No days'}
                           </span>
+                          {isAddedByXona && (
+                            <span
+                              data-testid="xona-entry-badge"
+                              className="px-2 py-0.5 rounded-full text-[10.5px] font-extrabold bg-[#D1FAE5] text-[#064E3B] dark:bg-emerald-950 dark:text-emerald-300"
+                            >
+                              {isBn ? XONA_SOURCE_BADGE_BN : XONA_SOURCE_BADGE_EN}
+                            </span>
+                          )}
                         </div>
 
                         <h4 className="mt-2 text-base font-bold text-slate-900 dark:text-white leading-snug break-words">
-                          {alarm.label || (isBn ? 'কাজের অ্যালার্ম' : 'Work Alarm')}
+                          {stripXonaSourceMarker(alarm.label) || (isBn ? 'কাজের অ্যালার্ম' : 'Work Alarm')}
                         </h4>
 
                         <p

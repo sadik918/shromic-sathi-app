@@ -961,6 +961,125 @@ test('Prompt 71: typo-tolerant understanding handles 12+ misspellings, broken Ba
   assert.ok((bareExpTypo.clarification.quickRepliesBn?.length || 0) >= 3);
 });
 
+test('Prompt 76: monthly report query builds rich card + previous month comparison + chart + TTS-clean Bangla summary + open reports CTA', () => {
+  const snap = makeEmptySnapshot();
+  snap.todayISO = '2026-12-25';
+  snap.currentMonthISO = '2026-12';
+  snap.selectedMonth = '2026-12';
+
+  snap.attendance = [
+    {
+      id: 'att_20261224',
+      userId: 'u1',
+      date: '2026-12-24',
+      month: '2026-12',
+      status: 'present',
+      leaveCategory: 'none',
+      checkIn: '08:00',
+      checkOut: '17:00',
+      notes: '',
+    },
+    {
+      id: 'att_20261124',
+      userId: 'u1',
+      date: '2026-11-24',
+      month: '2026-11',
+      status: 'present',
+      leaveCategory: 'none',
+      checkIn: '08:00',
+      checkOut: '17:00',
+      notes: '',
+    },
+  ];
+  snap.overtime = [
+    {
+      id: 'ot_dec_1',
+      userId: 'u1',
+      date: '2026-12-24',
+      month: '2026-12',
+      startTime: '17:00',
+      endTime: '20:00',
+      breakMinutes: 0,
+      totalMinutes: 180,
+      approvedHours: 3,
+      basicSalarySnapshot: 6700,
+      divisorSnapshot: 208,
+      multiplierSnapshot: 2,
+      hourlyRateSnapshot: 64.42,
+      estimatedEarnings: 193.27,
+      notes: '',
+    },
+    {
+      id: 'ot_nov_1',
+      userId: 'u1',
+      date: '2026-11-20',
+      month: '2026-11',
+      startTime: '17:00',
+      endTime: '19:00',
+      breakMinutes: 0,
+      totalMinutes: 120,
+      approvedHours: 2,
+      basicSalarySnapshot: 6700,
+      divisorSnapshot: 208,
+      multiplierSnapshot: 2,
+      hourlyRateSnapshot: 64.42,
+      estimatedEarnings: 128.85,
+      notes: '',
+    },
+  ];
+  snap.expenses = [
+    {
+      id: 'exp_dec_1',
+      userId: 'u1',
+      date: '2026-12-24',
+      month: '2026-12',
+      category: 'food',
+      amount: 2000,
+      description: 'বাজার',
+    },
+    {
+      id: 'exp_nov_1',
+      userId: 'u1',
+      date: '2026-11-18',
+      month: '2026-11',
+      category: 'food',
+      amount: 1500,
+      description: 'বাজার',
+    },
+  ];
+
+  const report = parseXonaIntent('এই মাসের রিপোর্ট দেখাও', snap);
+  assert.equal(report.type, 'query');
+  assert.equal(report.hasData, true);
+  assert.equal(report.navigate?.tab, 'more');
+  assert.equal(report.navigate?.sub, 'reports');
+  assert.equal(report.navigate?.labelBn, 'রিপোর্ট পেজ');
+  assert.ok(!report.replyBn.includes('/'), 'TTS voice summary should not contain slash symbols');
+  assert.ok(report.replyBn.includes('উপস্থিতি') && report.replyBn.includes('ওভারটাইম'));
+
+  const blocks = report.richBlocks || [];
+  assert.ok(blocks.some((b) => b.type === 'table'));
+  assert.ok(blocks.some((b) => b.type === 'table' && b.title?.includes('আগের মাসের তুলনা')));
+  assert.ok(blocks.some((b) => b.type === 'progress'));
+  assert.ok(blocks.some((b) => b.type === 'mini_chart'));
+});
+
+test('Prompt 77: "আজ ২০০০ টাকা বাজার করছি" parses clean single-item food expense for today', () => {
+  const snap = makeEmptySnapshot();
+  snap.todayISO = '2026-12-25';
+  snap.currentMonthISO = '2026-12';
+  snap.selectedMonth = '2026-12';
+
+  const res = parseXonaIntent('আজ ২০০০ টাকা বাজার করছি', snap);
+  assert.equal(res.type, 'action');
+  assert.equal(res.proposal.kind, 'expense');
+  assert.equal(res.proposal.expenseCategory, 'food');
+  assert.equal(res.proposal.amount, 2000);
+  assert.equal(res.proposal.date, '2026-12-25');
+  assert.equal(res.proposal.title, 'বাজার');
+});
+
+
 
 
 

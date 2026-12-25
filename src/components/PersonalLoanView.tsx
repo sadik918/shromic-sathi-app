@@ -48,6 +48,14 @@ import {
   type LoansFilterChipId,
 } from '../utils/loansV2';
 import { DateInputDMY } from './DateInputDMY';
+import {
+  isRecordAddedByXona,
+  preserveXonaSourceMarkerOnEdit,
+  stripXonaSourceMarker,
+  XONA_SOURCE_BADGE_BN,
+  XONA_SOURCE_BADGE_EN,
+  type XonaHighlightTarget,
+} from '../utils/xonaSourceTag';
 
 function usePrefersReducedMotion(): boolean {
   const [reduced, setReduced] = useState(false);
@@ -108,7 +116,11 @@ interface LoanUndoState {
 
 const CONFETTI_COLORS = ['#059669', '#F59E0B', '#10B981', '#064E3B', '#34D399', '#FBBF24'];
 
-export const PersonalLoanView: React.FC = () => {
+export interface PersonalLoanViewProps {
+  highlightTarget?: XonaHighlightTarget | null;
+}
+
+export const PersonalLoanView: React.FC<PersonalLoanViewProps> = ({ highlightTarget }) => {
   const {
     user,
     isDemoMode,
@@ -196,6 +208,31 @@ export const PersonalLoanView: React.FC = () => {
     () => filterAndSortLoansV2(loans, activeChip, todayISO),
     [loans, activeChip, todayISO]
   );
+
+  const [highlightedLoanId, setHighlightedLoanId] = useState<string | null>(null);
+  useEffect(() => {
+    const targetId = highlightTarget?.id;
+    if (!targetId) return;
+    if (!loans.some((l) => l.id === targetId)) return;
+    if (!filteredLoans.some((l) => l.id === targetId)) {
+      setActiveChip('all');
+    }
+    setHighlightedLoanId(targetId);
+    if (typeof window === 'undefined') return;
+    const scrollTimer = window.setTimeout(() => {
+      const el = document.querySelector(`[data-testid="loan-card-${targetId}"]`);
+      if (el instanceof HTMLElement) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 120);
+    const clearTimer = window.setTimeout(() => {
+      setHighlightedLoanId((prev) => (prev === targetId ? null : prev));
+    }, 4500);
+    return () => {
+      window.clearTimeout(scrollTimer);
+      window.clearTimeout(clearTimer);
+    };
+  }, [highlightTarget?.token, highlightTarget?.id, loans, filteredLoans]);
 
   // ---- Advance Tracker (same canonical localStorage + vault doc as ExpensesView) ----
   const advancesStorageKey = getAdvancesStorageKey(uidKey);
@@ -298,7 +335,7 @@ export const PersonalLoanView: React.FC = () => {
     setDraftAmountText(isBn ? toBengaliDigits(String(fin.total)) : String(fin.total));
     setDraftDate(loan.transactionDate || todayISO);
     setDraftDueDate(fin.dueDate);
-    setDraftNote(loan.notes || loan.reason || '');
+    setDraftNote(stripXonaSourceMarker(loan.notes || loan.reason || ''));
     setDraftError('');
     setShowContactPicker(false);
     setEditorOpen(true);
@@ -333,8 +370,12 @@ export const PersonalLoanView: React.FC = () => {
         transactionDate: draftDate,
         expectedRepaymentDate: draftDueDate.trim() || undefined,
         nextDueDate: draftDueDate.trim() || undefined,
-        reason: draftNote.trim(),
-        notes: draftNote.trim(),
+        reason: stripXonaSourceMarker(draftNote),
+        notes: preserveXonaSourceMarkerOnEdit(
+          draftNote,
+          isRecordAddedByXona(editingLoan?.id, editingLoan?.notes, editingLoan?.reason),
+          240
+        ),
         repaymentArrangement: editingLoan?.repaymentArrangement || 'lump_sum',
         repayments: editingLoan?.repayments || [],
         paidAmount: editingLoan?.paidAmount || 0,
@@ -886,6 +927,8 @@ export const PersonalLoanView: React.FC = () => {
               {filteredLoans.map((loan) => {
                 const fin = getLoanFinancials(loan, todayISO);
                 const isBorrowed = fin.direction === 'borrowed';
+                const isAddedByXona = isRecordAddedByXona(loan.id, loan.notes, loan.reason);
+                const isHighlighted = highlightedLoanId === loan.id;
 
                 return (
                   <button
@@ -894,7 +937,9 @@ export const PersonalLoanView: React.FC = () => {
                     data-testid={`loan-card-${loan.id}`}
                     onClick={() => openDetailSheet(loan)}
                     className={`w-full text-left rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border transition-colors cursor-pointer space-y-3 active:scale-[0.99] ${
-                      fin.isOverdue
+                      isHighlighted
+                        ? 'border-[#059669] ring-2 ring-[#059669] bg-emerald-50/50 dark:bg-emerald-950/30'
+                        : fin.isOverdue
                         ? 'border-[#DC2626]/50 dark:border-red-800/80'
                         : 'border-[#D1FAE5] dark:border-slate-800 hover:border-[#059669]'
                     }`}
@@ -945,9 +990,19 @@ export const PersonalLoanView: React.FC = () => {
                             </>
                           )}
                         </div>
-                        <h3 className="text-base font-extrabold text-slate-900 dark:text-white truncate">
-                          {fin.personName}
-                        </h3>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <h3 className="text-base font-extrabold text-slate-900 dark:text-white truncate">
+                            {fin.personName}
+                          </h3>
+                          {isAddedByXona && (
+                            <span
+                              data-testid="xona-entry-badge"
+                              className="px-2 py-0.5 rounded-full text-[10.5px] font-extrabold bg-[#D1FAE5] text-[#064E3B] dark:bg-emerald-950 dark:text-emerald-300"
+                            >
+                              {isBn ? XONA_SOURCE_BADGE_BN : XONA_SOURCE_BADGE_EN}
+                            </span>
+                          )}
+                        </div>
                       </div>
 
                       <div className="text-right shrink-0">
@@ -1302,10 +1357,10 @@ export const PersonalLoanView: React.FC = () => {
                     {formatDateWithWeekday(fin.dueDate, lang)}
                   </p>
                 )}
-                {(detailLoan.notes || detailLoan.reason) && (
+                {stripXonaSourceMarker(detailLoan.notes || detailLoan.reason) && (
                   <p>
                     {isBn ? 'নোট: ' : 'Note: '}
-                    {detailLoan.notes || detailLoan.reason}
+                    {stripXonaSourceMarker(detailLoan.notes || detailLoan.reason)}
                   </p>
                 )}
               </div>

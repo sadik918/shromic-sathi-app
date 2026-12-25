@@ -12,6 +12,7 @@ import {
   toEnglishDigits,
 } from './calculations';
 import { computeExactPiePercentages } from './homeAnalytics';
+import { stripXonaSourceMarker } from './xonaSourceTag';
 
 export interface ExpensesHeroSummary {
   totalSpent: number;
@@ -290,7 +291,7 @@ export function cleanExpenseDescriptionForDisplay(
   category: ExpenseCategory,
   lang: Language
 ): string {
-  const raw = (description || '').trim();
+  const raw = stripXonaSourceMarker(description);
   if (!raw) {
     const meta = EXPENSE_CATEGORIES_META.find((m) => m.id === category);
     return lang === 'bn' ? meta?.nameBn || 'খরচ' : meta?.nameEn || 'Expense';
@@ -298,20 +299,21 @@ export function cleanExpenseDescriptionForDisplay(
 
   // Strip JSON payloads or structured tags created by legacy rent metadata forms
   if (raw.includes('[RENT_ADV_V2]')) {
-    const cleaned = raw.replace(/\[RENT_ADV_V2\][\s\S]*$/, '').trim();
+    const cleaned = stripXonaSourceMarker(raw.replace(/\[RENT_ADV_V2\][\s\S]*$/, ''));
     if (cleaned) return cleaned;
     return lang === 'bn' ? 'অগ্রিম বাসা ভাড়া' : 'Advance House Rent';
   }
 
-  const stripped = raw
-    .replace(/(?:^|\s)মাস:\d{4}-\d{2}/g, '')
-    .replace(/(?:^|\s)সংশ্লিষ্টমাস:\d{4}-\d{2}/g, '')
-    .replace(/(?:^|\s)অবস্থা:(running|due|advance)/g, '')
-    .replace(/(?:^|\s)বকেয়া:\d+/g, '')
-    .replace(/(?:^|\s)অগ্রিম:\d+/g, '')
-    .replace(/\s*\|\s*/g, ' · ')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
+  const stripped = stripXonaSourceMarker(
+    raw
+      .replace(/(?:^|\s)মাস:\d{4}-\d{2}/g, '')
+      .replace(/(?:^|\s)সংশ্লিষ্টমাস:\d{4}-\d{2}/g, '')
+      .replace(/(?:^|\s)অবস্থা:(running|due|advance)/g, '')
+      .replace(/(?:^|\s)বকেয়া:\d+/g, '')
+      .replace(/(?:^|\s)অগ্রিম:\d+/g, '')
+      .replace(/\s*\|\s*/g, ' · ')
+      .replace(/\s{2,}/g, ' ')
+  );
 
   if (!stripped) {
     const meta = EXPENSE_CATEGORIES_META.find((m) => m.id === category);
