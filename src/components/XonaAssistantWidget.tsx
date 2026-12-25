@@ -3,10 +3,13 @@ import {
   ArrowRight,
   EyeOff,
   HelpCircle,
+  MessageSquare,
   Mic,
   MicOff,
+  Phone,
+  PhoneOff,
   Send,
-  Sparkles,
+  Square,
   Trash2,
   Volume2,
   VolumeX,
@@ -24,7 +27,7 @@ import type {
   SalaryPayment,
 } from '../types';
 import { useData } from '../context/DataContext';
-import { addHoursToTime, roundCurrency } from '../utils/calculations';
+import { addHoursToTime, roundCurrency, toBengaliDigits } from '../utils/calculations';
 import { loadSavedAlarms, persistAlarms } from './AlarmView';
 import {
   XONA_ASSISTANT_NAME_BN,
@@ -33,19 +36,28 @@ import {
   XONA_DAILY_WORKER_LIMIT,
   XONA_DEFAULT_VOICE,
   XONA_DEFAULT_WORKER_URL,
+  XONA_VISIBILITY_EVENT,
   XONA_VOICE_OPTIONS,
   XONA_WORKER_DOWN_REPLY_BN,
   XONA_WORKER_DOWN_REPLY_EN,
   answerXonaFromInAppGuide,
+  buildXonaCancelReply,
+  buildXonaGreeting,
+  buildXonaSavedReply,
   detectXonaReplyLanguage,
   formatXonaGuideReply,
+  hasBengaliScript,
   isXonaGuideQuestion,
   isXonaNavStubReply,
   normalizeTextForXonaTts,
   pickXonaFemaleVoice,
+  readXonaHiddenPreference,
   resolveActiveXonaGuide,
   resolveGuideNavTarget,
+  splitReadySentences,
+  writeXonaHiddenPreference,
   type XonaPublicConfig,
+  type XonaRichBlock,
 } from '../utils/xonaGuide';
 import { isSafeHttpsGatewayUrl } from '../utils/payverify';
 import {
@@ -58,13 +70,17 @@ import {
   type XonaNavigateTarget,
 } from '../utils/xonaActions';
 import { XonaActionCard, XonaUndoToast } from './XonaActionCard';
+import { XonaRichMessage } from './XonaRichMessage';
 import { fetchXonaPublicClient } from '../utils/integrationsFirestoreClient';
 import { classifyXonaActionCategory, getDhakaDateAndMonth } from '../utils/xonaAnalytics';
 import { logXonaUsageEventClient } from '../utils/xonaAnalyticsClient';
 import { auth } from '../firebase';
 
-const XONA_GUIDE_CACHE_KEY = 'shromik_sathi_xona_guide_cache_v3';
+const XONA_GUIDE_CACHE_KEY = 'shromik_sathi_xona_guide_cache_v4';
 const XONA_MAX_CACHE_ENTRIES = 60;
+
+type XonaViewMode = 'chat' | 'call';
+type XonaCallPhase = 'idle' | 'listening' | 'thinking' | 'speaking' | 'confirming' | 'error';
 
 function normalizeCacheQuestion(q: string): string {
   return q.trim().toLowerCase().replace(/\s+/g, ' ').slice(0, 180);
@@ -126,6 +142,73 @@ function incrementDailyWorkerCount(uid: string): void {
   }
 }
 
+function formatMessageTime(iso: string, isBn: boolean): string {
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    let h = d.getHours();
+    const m = String(d.getMinutes()).padStart(2, '0');
+    const periodBn = h >= 18 ? 'রাত' : h >= 15 ? 'বিকাল' : h >= 12 ? 'দুপুর' : 'সকাল';
+    const periodEn = h >= 12 ? 'PM' : 'AM';
+    h = h % 12 || 12;
+    return isBn ? `${periodBn} ${toBengaliDigits(`${h}:${m}`)}` : `${h}:${m} ${periodEn}`;
+  } catch {
+    return '';
+  }
+}
+
+/** Crisp inline SVG avatar for জোনা (zero network latency, sharp on light/dark and offline). */
+const XonaAvatar: React.FC<{ size?: 'sm' | 'md' | 'lg' }> = ({ size = 'md' }) => {
+  const dims =
+    size === 'sm' ? 'w-7 h-7' : size === 'lg' ? 'w-20 h-20' : 'w-10 h-10';
+  const svgDims =
+    size === 'sm' ? 'w-5 h-5' : size === 'lg' ? 'w-14 h-14' : 'w-7 h-7';
+  return (
+    <span
+      aria-hidden="true"
+      className={`${dims} rounded-full bg-gradient-to-br from-[#D1FAE5] via-[#ECFDF5] to-[#FFFFFF] dark:from-[#064E3B] dark:via-[#065F46] dark:to-[#047857] flex items-center justify-center shrink-0 ring-2 ring-white/80 dark:ring-emerald-300/30`}
+    >
+      <svg viewBox="0 0 64 64" className={svgDims} fill="none">
+        {/* Soft hair / dupatta halo */}
+        <path
+          d="M14 42C14 23 21 12 32 12C43 12 50 23 50 42C50 49 46 54 46 54H18C18 54 14 49 14 42Z"
+          fill="#064E3B"
+        />
+        {/* Shoulders / scarf */}
+        <path
+          d="M15 58C18 46 25 43 32 43C39 43 46 46 49 58H15Z"
+          fill="#059669"
+        />
+        <path
+          d="M24 44C26.5 49 37.5 49 40 44"
+          stroke="#A7F3D0"
+          strokeWidth="2.4"
+          strokeLinecap="round"
+        />
+        {/* Face */}
+        <ellipse cx="32" cy="31" rx="11.5" ry="13" fill="#FDE3CF" />
+        {/* Hair frame */}
+        <path
+          d="M20.5 29C22 20 28 17.5 34.5 18C40 18.5 43.2 22 43.6 28.5C41.5 24 38 22 33 22.5C27.5 23 23.5 25 20.5 29Z"
+          fill="#064E3B"
+        />
+        {/* Eyes */}
+        <circle cx="27.5" cy="30.5" r="1.5" fill="#1E293B" />
+        <circle cx="36.5" cy="30.5" r="1.5" fill="#1E293B" />
+        {/* Gentle bindi */}
+        <circle cx="32" cy="25.8" r="1.15" fill="#059669" />
+        {/* Warm smile */}
+        <path
+          d="M28 36.2C29.5 38.2 34.5 38.2 36 36.2"
+          stroke="#B45309"
+          strokeWidth="1.9"
+          strokeLinecap="round"
+        />
+      </svg>
+    </span>
+  );
+};
+
 interface XonaChatMessage {
   id: string;
   role: 'assistant' | 'user';
@@ -136,6 +219,8 @@ interface XonaChatMessage {
   replyLang?: 'bn' | 'en';
   navTarget?: XonaNavigateTarget;
   quickReplies?: string[];
+  richBlocks?: XonaRichBlock[];
+  isStreaming?: boolean;
 }
 
 interface XonaPendingUndo {
@@ -191,10 +276,22 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   const [configLoaded, setConfigLoaded] = useState(false);
 
   const [isOpen, setIsOpen] = useState(false);
+  const [viewMode, setViewMode] = useState<XonaViewMode>('chat');
+  const [callPhase, setCallPhase] = useState<XonaCallPhase>('idle');
+  const [liveTranscript, setLiveTranscript] = useState('');
+  const [lastCallReply, setLastCallReply] = useState<{
+    id: string;
+    text: string;
+    replyLang: 'bn' | 'en';
+    navTarget?: XonaNavigateTarget;
+    richBlocks?: XonaRichBlock[];
+    isStreaming?: boolean;
+  } | null>(null);
   const [isHidden, setIsHidden] = useState(false);
   const [messages, setMessages] = useState<XonaChatMessage[]>([]);
   const [inputText, setInputText] = useState('');
   const [isSending, setIsSending] = useState(false);
+  const [isStreaming, setIsStreaming] = useState(false);
   const [isExecutingAction, setIsExecutingAction] = useState(false);
   const [pendingProposal, setPendingProposal] = useState<XonaActionProposal | null>(null);
   const [pendingClarification, setPendingClarification] = useState<XonaClarificationPrompt | null>(
@@ -218,15 +315,63 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     moved: boolean;
   } | null>(null);
   const recognitionRef = useRef<any>(null);
+  const voicesRef = useRef<SpeechSynthesisVoice[]>([]);
+  const callModeRef = useRef(false);
+  const autoSpeakRef = useRef(autoSpeak);
+  const pendingProposalRef = useRef<XonaActionProposal | null>(null);
+  const restartTimerRef = useRef<number | null>(null);
+  const lastTopicTabRef = useRef<string | null>(null);
   const pendingProposalInputRef = useRef<'voice' | 'chat'>('chat');
   const listEndRef = useRef<HTMLDivElement | null>(null);
+  const streamAbortRef = useRef<AbortController | null>(null);
+  const streamTimerRef = useRef<number | null>(null);
+  const streamMsgIdRef = useRef<string | null>(null);
+  const streamStoppedRef = useRef(false);
+  const ttsQueueRef = useRef<{
+    msgId: string;
+    lang: 'bn' | 'en';
+    items: string[];
+    speaking: boolean;
+    streamDone: boolean;
+    fromCall: boolean;
+    cancelled: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    callModeRef.current = isOpen && viewMode === 'call';
+  }, [isOpen, viewMode]);
+
+  useEffect(() => {
+    autoSpeakRef.current = autoSpeak;
+  }, [autoSpeak]);
+
+  useEffect(() => {
+    pendingProposalRef.current = pendingProposal;
+  }, [pendingProposal]);
 
   const currentGuide = useMemo(
     () => resolveActiveXonaGuide(activeTab, moreSubView),
     [activeTab, moreSubView]
   );
 
-  // Load public non-secret config from Firestore publicIntegrations/xona or Express (Admin OFF => button completely gone!)
+  // Preload browser SpeechSynthesis voices (fixes missing Bangla voice on first speak!)
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const syncVoices = () => {
+      try {
+        voicesRef.current = window.speechSynthesis.getVoices() || [];
+      } catch {
+        // ignore
+      }
+    };
+    syncVoices();
+    window.speechSynthesis.addEventListener?.('voiceschanged', syncVoices);
+    return () => {
+      window.speechSynthesis.removeEventListener?.('voiceschanged', syncVoices);
+    };
+  }, []);
+
+  // Load public non-secret config from Firestore publicIntegrations/xona or Express
   const fetchPublicConfig = useCallback(async () => {
     try {
       const cfg = await fetchXonaPublicClient();
@@ -263,7 +408,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       setMessages([]);
     }
     try {
-      setIsHidden(sessionStorage.getItem(hiddenStorageKey) === 'true');
+      setIsHidden(readXonaHiddenPreference(userId));
     } catch {
       setIsHidden(false);
     }
@@ -274,9 +419,12 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         if (typeof parsed?.right === 'number' && typeof parsed?.bottom === 'number') {
           const vw = typeof window !== 'undefined' ? window.innerWidth : 375;
           const vh = typeof window !== 'undefined' ? window.innerHeight : 700;
-          const minBottom = vw < 640 ? 136 : 20;
+          const minBottom = vw < 640 ? 148 : 20;
           const clampedRight = Math.max(12, Math.min(Math.max(12, vw - 140), parsed.right));
-          const clampedBottom = Math.max(minBottom, Math.min(Math.max(minBottom, vh - 88), parsed.bottom));
+          const clampedBottom = Math.max(
+            minBottom,
+            Math.min(Math.max(minBottom, vh - 88), parsed.bottom)
+          );
           setPos({ right: clampedRight, bottom: clampedBottom });
         } else {
           setPos(getDefaultXonaPosition());
@@ -287,15 +435,38 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     } catch {
       setPos(getDefaultXonaPosition());
     }
-  }, [historyStorageKey, hiddenStorageKey, posStorageKey]);
+  }, [historyStorageKey, posStorageKey, userId]);
 
-  // Continuously keep floating button inside safe bounds on viewport resize (2560px -> 320px)
+  // Keep hidden/shown state synced immediately with Profile/Settings toggle or other tabs
+  useEffect(() => {
+    const onVisibilityEvent = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ userId?: string; hidden?: boolean }>).detail;
+      if (!detail || detail.userId === (userId || 'guest')) {
+        setIsHidden(
+          typeof detail?.hidden === 'boolean' ? detail.hidden : readXonaHiddenPreference(userId)
+        );
+      }
+    };
+    const onStorage = (evt: StorageEvent) => {
+      if (evt.key === hiddenStorageKey) {
+        setIsHidden(readXonaHiddenPreference(userId));
+      }
+    };
+    window.addEventListener(XONA_VISIBILITY_EVENT, onVisibilityEvent);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(XONA_VISIBILITY_EVENT, onVisibilityEvent);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [hiddenStorageKey, userId]);
+
+  // Keep floating pill inside safe viewport bounds on resize (320px -> desktop)
   useEffect(() => {
     const handleResize = () => {
       setPos((prev) => {
         const vw = window.innerWidth;
         const vh = window.innerHeight;
-        const minBottom = vw < 640 ? 136 : 20;
+        const minBottom = vw < 640 ? 148 : 20;
         const maxRight = Math.max(12, vw - 140);
         const maxBottom = Math.max(minBottom, vh - 88);
         const nextRight = Math.max(12, Math.min(maxRight, prev.right));
@@ -308,21 +479,24 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
-  // Persist per-user history cleanly
+  // Persist per-user history cleanly (strip transient streaming flags)
   useEffect(() => {
     try {
-      localStorage.setItem(historyStorageKey, JSON.stringify(messages.slice(-60)));
+      const clean = messages.slice(-60).map((m) =>
+        m.isStreaming ? { ...m, isStreaming: false } : m
+      );
+      localStorage.setItem(historyStorageKey, JSON.stringify(clean));
     } catch {
       // ignore quota error
     }
   }, [messages, historyStorageKey]);
 
-  // Scroll to newest message or confirmation card
+  // Smooth auto-scroll to latest message, streaming text, or confirmation card
   useEffect(() => {
-    if (isOpen) {
-      listEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (isOpen && viewMode === 'chat') {
+      listEndRef.current?.scrollIntoView({ behavior: isStreaming ? 'auto' : 'smooth' });
     }
-  }, [messages, pendingProposal, isOpen]);
+  }, [messages, pendingProposal, isOpen, viewMode, isStreaming, isSending]);
 
   // Countdown timer for Undo toast (8 seconds)
   useEffect(() => {
@@ -343,25 +517,36 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     return () => window.clearTimeout(timer);
   }, [pendingUndo]);
 
-  // Stop speech & mic cleanly on unmount or close
-  useEffect(() => {
-    if (!isOpen) {
-      try {
-        window.speechSynthesis?.cancel();
-      } catch {
-        // ignore
-      }
-      setSpeakingMsgId(null);
-      try {
-        recognitionRef.current?.stop();
-      } catch {
-        // ignore
-      }
-      setIsListening(false);
+  const clearRestartTimer = useCallback(() => {
+    if (restartTimerRef.current !== null) {
+      window.clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
     }
-  }, [isOpen]);
+  }, []);
+
+  const stopListening = useCallback(() => {
+    clearRestartTimer();
+    try {
+      recognitionRef.current?.stop();
+    } catch {
+      // ignore
+    }
+    recognitionRef.current = null;
+    setIsListening(false);
+  }, [clearRestartTimer]);
+
+  const clearStreamTimer = useCallback(() => {
+    if (streamTimerRef.current !== null) {
+      window.clearTimeout(streamTimerRef.current);
+      streamTimerRef.current = null;
+    }
+  }, []);
 
   const stopSpeaking = useCallback(() => {
+    if (ttsQueueRef.current) {
+      ttsQueueRef.current.cancelled = true;
+      ttsQueueRef.current = null;
+    }
     try {
       window.speechSynthesis?.cancel();
     } catch {
@@ -370,47 +555,510 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     setSpeakingMsgId(null);
   }, []);
 
+  const stopStreaming = useCallback(() => {
+    streamStoppedRef.current = true;
+    if (streamAbortRef.current) {
+      try {
+        streamAbortRef.current.abort();
+      } catch {
+        // ignore
+      }
+      streamAbortRef.current = null;
+    }
+    clearStreamTimer();
+    const activeId = streamMsgIdRef.current;
+    if (activeId) {
+      setMessages((prev) =>
+        prev.map((m) => (m.id === activeId ? { ...m, isStreaming: false } : m))
+      );
+      setLastCallReply((prev) =>
+        prev && prev.id === activeId ? { ...prev, isStreaming: false } : prev
+      );
+      streamMsgIdRef.current = null;
+    }
+    stopSpeaking();
+    setIsSending(false);
+    setIsStreaming(false);
+    if (callModeRef.current && !pendingProposalRef.current) {
+      setCallPhase('idle');
+    }
+  }, [clearStreamTimer, stopSpeaking]);
+
+  // Clean up mic, streaming & speech when closed or unmounted
+  useEffect(() => {
+    if (!isOpen) {
+      stopStreaming();
+      stopListening();
+      setCallPhase('idle');
+      setLiveTranscript('');
+      setViewMode('chat');
+    }
+  }, [isOpen, stopListening, stopStreaming]);
+
+  useEffect(() => {
+    return () => {
+      clearRestartTimer();
+      clearStreamTimer();
+      try {
+        streamAbortRef.current?.abort();
+      } catch {
+        // ignore
+      }
+      if (ttsQueueRef.current) {
+        ttsQueueRef.current.cancelled = true;
+        ttsQueueRef.current = null;
+      }
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      try {
+        window.speechSynthesis?.cancel();
+      } catch {
+        // ignore
+      }
+    };
+  }, [clearRestartTimer, clearStreamTimer]);
+
   const speakText = useCallback(
-    (msgId: string, text: string) => {
+    (msgId: string, text: string, spokenLang?: 'bn' | 'en', onFinished?: () => void) => {
+      const targetLang: 'bn' | 'en' =
+        spokenLang || (hasBengaliScript(text) ? 'bn' : isBn ? 'bn' : 'en');
       if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
         setVoiceError(
-          isBn
+          targetLang === 'bn'
             ? 'এই ব্রাউজারে ভয়েস পড়া সমর্থিত নয়, তবে লেখাটি নিচে দেখা যাচ্ছে।'
             : 'Voice playback is not supported in this browser; text is always shown.'
         );
+        onFinished?.();
         return;
       }
       try {
         window.speechSynthesis.cancel();
+        const availableVoices =
+          voicesRef.current.length > 0 ? voicesRef.current : window.speechSynthesis.getVoices() || [];
         const profile =
           XONA_VOICE_OPTIONS.find((v) => v.id === publicConfig.voiceProfile) ||
           XONA_VOICE_OPTIONS[0];
-        // Enforce pronunciation: জোনা (never সোনা)
         const spoken = normalizeTextForXonaTts(text);
         const utter = new SpeechSynthesisUtterance(spoken);
-        const voice = pickXonaFemaleVoice(
-          window.speechSynthesis.getVoices(),
-          publicConfig.voiceProfile
-        );
-        if (voice) utter.voice = voice;
-        utter.lang = voice?.lang || profile.langPref;
-        utter.rate = profile.rate;
-        utter.pitch = profile.pitch;
+        const voice = pickXonaFemaleVoice(availableVoices, publicConfig.voiceProfile, targetLang);
+        if (voice) {
+          utter.voice = voice;
+          utter.lang = voice.lang;
+        } else {
+          utter.lang = targetLang === 'bn' ? 'bn-BD' : 'en-US';
+          if (targetLang === 'bn' && availableVoices.length > 0) {
+            setVoiceError(
+              'এই ডিভাইসে আলাদা বাংলা ভয়েস নেই — ব্রাউজার ডিফল্টে পড়া হচ্ছে, তবে বাংলা লেখা সবসময় নিচে আছে।'
+            );
+          }
+        }
+        utter.rate = targetLang === 'bn' ? Math.min(0.95, profile.rate) : profile.rate;
+        utter.pitch = targetLang === 'bn' ? Math.max(1.04, profile.pitch) : profile.pitch;
+
+        let settled = false;
+        const finishOnce = () => {
+          if (settled) return;
+          settled = true;
+          setSpeakingMsgId((prev) => (prev === msgId ? null : prev));
+          onFinished?.();
+        };
+
         utter.onstart = () => setSpeakingMsgId(msgId);
-        utter.onend = () => setSpeakingMsgId((prev) => (prev === msgId ? null : prev));
-        utter.onerror = () => setSpeakingMsgId(null);
+        utter.onend = finishOnce;
+        utter.onerror = finishOnce;
         window.speechSynthesis.speak(utter);
       } catch {
         setSpeakingMsgId(null);
+        onFinished?.();
       }
     },
     [isBn, publicConfig.voiceProfile]
   );
 
-  // When sheet opens, show a concise context-aware intro for the current tab if last message isn't from this tab
-  const handleOpenSheet = () => {
+  // Ref holder so speech recognition callback always calls the freshest askXona
+  const askXonaRef = useRef<
+    (rawQuestion: string, inputType?: 'voice' | 'chat', opts?: { fromCall?: boolean }) => Promise<void>
+  >(async () => {});
+
+  const startRecognition = useCallback(
+    (forCall: boolean) => {
+      setVoiceError('');
+      const SpeechRec =
+        typeof window !== 'undefined'
+          ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
+          : null;
+
+      if (!SpeechRec) {
+        const msg = isBn
+          ? 'এই ব্রাউজারে ভয়েস শোনা সমর্থিত নয়। চ্যাটে লিখে জোনাকে জিজ্ঞেস করুন।'
+          : 'Voice recognition is not supported in this browser. Please switch to Chat.';
+        setVoiceError(msg);
+        setIsListening(false);
+        if (forCall) setCallPhase('error');
+        return;
+      }
+
+      try {
+        stopSpeaking();
+        clearRestartTimer();
+        try {
+          recognitionRef.current?.stop();
+        } catch {
+          // ignore
+        }
+
+        const rec = new SpeechRec();
+        // Bangla speech recognition by default!
+        rec.lang = isBn ? 'bn-BD' : 'en-US';
+        rec.interimResults = true;
+        rec.maxAlternatives = 1;
+        let finalTranscript = '';
+
+        rec.onstart = () => {
+          setIsListening(true);
+          setLiveTranscript('');
+          if (forCall && callModeRef.current) setCallPhase('listening');
+        };
+
+        rec.onresult = (event: any) => {
+          let interim = '';
+          for (let i = event.resultIndex || 0; i < (event.results?.length || 0); i++) {
+            const res = event.results[i];
+            const chunk = res?.[0]?.transcript || '';
+            if (res.isFinal) {
+              finalTranscript += ` ${chunk}`;
+            } else {
+              interim += chunk;
+            }
+          }
+          const combined = `${finalTranscript} ${interim}`.trim();
+          setLiveTranscript(combined);
+          if (!forCall && combined) {
+            setInputText(combined);
+          }
+        };
+
+        rec.onerror = (evt: any) => {
+          const errCode = String(evt?.error || '');
+          setIsListening(false);
+          recognitionRef.current = null;
+          if (errCode === 'aborted') return;
+
+          if (errCode === 'not-allowed' || errCode === 'service-not-allowed') {
+            setVoiceError(
+              isBn
+                ? 'মাইক্রোফোন অনুমতি দেওয়া হয়নি। ব্রাউজার সেটিংস থেকে অনুমতি দিন অথবা চ্যাটে লিখে জিজ্ঞেস করুন।'
+                : 'Microphone permission was denied. Allow mic access or switch to Chat.'
+            );
+            if (forCall) setCallPhase('error');
+            return;
+          }
+
+          if (errCode === 'no-speech' && forCall && callModeRef.current && !pendingProposalRef.current) {
+            // Natural quiet pause — listen again softly
+            restartTimerRef.current = window.setTimeout(() => {
+              if (callModeRef.current && !pendingProposalRef.current) {
+                startRecognition(true);
+              }
+            }, 450);
+            return;
+          }
+
+          void logXonaUsageEventClient({
+            inputType: 'voice',
+            actionCategory: 'unknown',
+            activeTab: currentGuide.id,
+            result: 'failed',
+            isDemoMode: data.isDemoMode,
+          });
+          setVoiceError(
+            isBn
+              ? 'কণ্ঠ স্পষ্ট শোনা যায়নি। আবার চেষ্টা করুন অথবা লিখে জিজ্ঞেস করুন।'
+              : 'Could not hear clearly. Please try again or type your message.'
+          );
+          if (forCall) setCallPhase('idle');
+        };
+
+        rec.onend = () => {
+          setIsListening(false);
+          recognitionRef.current = null;
+          const spoken = finalTranscript.trim();
+          if (spoken) {
+            setLiveTranscript(spoken);
+            void askXonaRef.current(spoken, 'voice', { fromCall: forCall });
+          } else if (forCall && callModeRef.current && !pendingProposalRef.current) {
+            setCallPhase('idle');
+          }
+        };
+
+        recognitionRef.current = rec;
+        rec.start();
+      } catch {
+        setIsListening(false);
+        recognitionRef.current = null;
+        setVoiceError(
+          isBn
+            ? 'মাইক্রোফোন চালু করা যায়নি। চ্যাটে লিখে প্রশ্ন করতে পারবেন।'
+            : 'Could not start microphone. Please use Chat instead.'
+        );
+        if (forCall) setCallPhase('error');
+      }
+    },
+    [clearRestartTimer, currentGuide.id, data.isDemoMode, isBn, stopSpeaking]
+  );
+
+  // Schedule auto-listen again cleanly after জোনা finishes speaking in Call Mode
+  const maybeResumeCallListen = useCallback(() => {
+    clearRestartTimer();
+    if (!callModeRef.current || pendingProposalRef.current) {
+      if (callModeRef.current && pendingProposalRef.current) {
+        setCallPhase('confirming');
+      }
+      return;
+    }
+    setCallPhase('idle');
+    restartTimerRef.current = window.setTimeout(() => {
+      if (callModeRef.current && !pendingProposalRef.current) {
+        startRecognition(true);
+      }
+    }, 400);
+  }, [clearRestartTimer, startRecognition]);
+
+  const speakAndMaybeResume = useCallback(
+    (msgId: string, text: string, spokenLang: 'bn' | 'en', fromCall: boolean) => {
+      const shouldSpeak = fromCall ? autoSpeakRef.current : autoSpeak;
+      if (fromCall && callModeRef.current) {
+        setLastCallReply({ id: msgId, text, replyLang: spokenLang, isStreaming: false });
+      }
+      if (!shouldSpeak) {
+        if (fromCall) maybeResumeCallListen();
+        return;
+      }
+      if (fromCall && callModeRef.current) setCallPhase('speaking');
+      speakText(msgId, text, spokenLang, () => {
+        if (fromCall) maybeResumeCallListen();
+      });
+    },
+    [autoSpeak, maybeResumeCallListen, speakText]
+  );
+
+  // Pumps sentence-by-sentence TTS queue smoothly while text is still streaming
+  const pumpTtsQueue = useCallback(() => {
+    const q = ttsQueueRef.current;
+    if (!q || q.cancelled || q.speaking) return;
+
+    const nextSentence = q.items.shift();
+    if (!nextSentence) {
+      if (q.streamDone) {
+        const finishedFromCall = q.fromCall;
+        const finishedMsgId = q.msgId;
+        ttsQueueRef.current = null;
+        setSpeakingMsgId((prev) => (prev === finishedMsgId ? null : prev));
+        if (finishedFromCall) maybeResumeCallListen();
+      }
+      return;
+    }
+
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      q.items = [];
+      if (q.streamDone) {
+        const finishedFromCall = q.fromCall;
+        ttsQueueRef.current = null;
+        if (finishedFromCall) maybeResumeCallListen();
+      }
+      return;
+    }
+
+    try {
+      const availableVoices =
+        voicesRef.current.length > 0 ? voicesRef.current : window.speechSynthesis.getVoices() || [];
+      const profile =
+        XONA_VOICE_OPTIONS.find((v) => v.id === publicConfig.voiceProfile) ||
+        XONA_VOICE_OPTIONS[0];
+      const utter = new SpeechSynthesisUtterance(nextSentence);
+      const voice = pickXonaFemaleVoice(availableVoices, publicConfig.voiceProfile, q.lang);
+      if (voice) {
+        utter.voice = voice;
+        utter.lang = voice.lang;
+      } else {
+        utter.lang = q.lang === 'bn' ? 'bn-BD' : 'en-US';
+      }
+      utter.rate = q.lang === 'bn' ? Math.min(0.95, profile.rate) : profile.rate;
+      utter.pitch = q.lang === 'bn' ? Math.max(1.04, profile.pitch) : profile.pitch;
+
+      q.speaking = true;
+      setSpeakingMsgId(q.msgId);
+      if (q.fromCall && callModeRef.current) setCallPhase('speaking');
+
+      let settled = false;
+      const onDone = () => {
+        if (settled) return;
+        settled = true;
+        if (q.cancelled) return;
+        q.speaking = false;
+        pumpTtsQueue();
+      };
+      utter.onend = onDone;
+      utter.onerror = onDone;
+      window.speechSynthesis.speak(utter);
+    } catch {
+      q.speaking = false;
+      pumpTtsQueue();
+    }
+  }, [maybeResumeCallListen, publicConfig.voiceProfile]);
+
+  const initStreamingTts = useCallback((msgId: string, spokenLang: 'bn' | 'en', fromCall: boolean) => {
+    stopSpeaking();
+    if (!autoSpeakRef.current) return null;
+    const queue = {
+      msgId,
+      lang: spokenLang,
+      items: [] as string[],
+      speaking: false,
+      streamDone: false,
+      fromCall,
+      cancelled: false,
+    };
+    ttsQueueRef.current = queue;
+    return queue;
+  }, [stopSpeaking]);
+
+  // Smooth word-by-word streamer with sentence-by-sentence TTS and clean Stop support
+  const streamAssistantReply = useCallback(
+    (params: {
+      id: string;
+      fullText: string;
+      replyLang: 'bn' | 'en';
+      navTarget?: XonaNavigateTarget;
+      richBlocks?: XonaRichBlock[];
+      isUnknown?: boolean;
+      quickReplies?: string[];
+      fromCall: boolean;
+      existingId?: boolean;
+    }) => {
+      const {
+        id,
+        fullText,
+        replyLang,
+        navTarget,
+        richBlocks,
+        isUnknown,
+        quickReplies,
+        fromCall,
+        existingId = false,
+      } = params;
+
+      clearStreamTimer();
+      streamStoppedRef.current = false;
+      streamMsgIdRef.current = id;
+      setIsSending(false);
+      setIsStreaming(true);
+
+      const safeText = String(fullText || '');
+      // Preserve whitespace & line breaks cleanly while revealing word-by-word
+      const tokens = safeText.match(/\S+\s*|\n+/g) || [safeText];
+      const ttsQueue = autoSpeakRef.current ? initStreamingTts(id, replyLang, fromCall) : null;
+      let consumedLen = 0;
+
+      const initialMsg: XonaChatMessage = {
+        id,
+        role: 'assistant',
+        text: '',
+        timestamp: new Date().toISOString(),
+        tabId: currentGuide.id,
+        replyLang,
+        isUnknown,
+        navTarget,
+        quickReplies,
+        richBlocks,
+        isStreaming: true,
+      };
+      if (!existingId) {
+        setMessages((prev) => [...prev, initialMsg]);
+      }
+      if (fromCall && callModeRef.current) {
+        setLastCallReply({
+          id,
+          text: '',
+          replyLang,
+          navTarget,
+          richBlocks,
+          isStreaming: true,
+        });
+      }
+
+      let cursor = 0;
+      const wordsPerTick = tokens.length > 90 ? 3 : 2;
+      const tickMs = tokens.length > 90 ? 24 : 30;
+
+      const tick = () => {
+        if (streamStoppedRef.current || streamMsgIdRef.current !== id) return;
+        cursor = Math.min(tokens.length, cursor + wordsPerTick);
+        const partial = tokens.slice(0, cursor).join('');
+        const isDone = cursor >= tokens.length;
+
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === id
+              ? {
+                  ...m,
+                  text: isDone ? safeText : partial,
+                  isStreaming: !isDone,
+                  richBlocks: isDone ? richBlocks : undefined,
+                }
+              : m
+          )
+        );
+        if (fromCall && callModeRef.current) {
+          setLastCallReply({
+            id,
+            text: isDone ? safeText : partial,
+            replyLang,
+            navTarget,
+            richBlocks: isDone ? richBlocks : undefined,
+            isStreaming: !isDone,
+          });
+        }
+
+        if (ttsQueue && !ttsQueue.cancelled) {
+          const { ready, nextConsumed } = splitReadySentences(
+            isDone ? safeText : partial,
+            consumedLen,
+            isDone
+          );
+          consumedLen = nextConsumed;
+          if (ready.length > 0) {
+            ttsQueue.items.push(...ready);
+            pumpTtsQueue();
+          }
+          if (isDone) {
+            ttsQueue.streamDone = true;
+            pumpTtsQueue();
+          }
+        } else if (isDone && fromCall) {
+          maybeResumeCallListen();
+        }
+
+        if (isDone) {
+          streamMsgIdRef.current = null;
+          setIsStreaming(false);
+          return;
+        }
+        streamTimerRef.current = window.setTimeout(tick, tickMs);
+      };
+
+      tick();
+    },
+    [clearStreamTimer, currentGuide.id, initStreamingTts, maybeResumeCallListen, pumpTtsQueue]
+  );
+
+  const handleOpenSheet = (initialMode: XonaViewMode = 'chat') => {
     setVoiceError('');
     setConfirmClearOpen(false);
+    setViewMode(initialMode);
     setIsOpen(true);
     setMessages((prev) => {
       const alreadyGreetedHere =
@@ -418,9 +1066,13 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         prev[prev.length - 1].role === 'assistant' &&
         prev[prev.length - 1].tabId === currentGuide.id;
       if (alreadyGreetedHere) return prev;
-      const introText = isBn
-        ? `আসসালামু আলাইকুম! আমি ${XONA_ASSISTANT_NAME_BN}। আপনি এখন "${currentGuide.labelBn}" ট্যাবে আছেন। নিচের বাটনে ট্যাপ করুন অথবা লিখে/বলে জিজ্ঞেস করুন।`
-        : `Hello! I am ${XONA_ASSISTANT_NAME_BN}. You are currently on "${currentGuide.labelEn}". Tap a quick chip below or ask by typing or voice.`;
+      const introText = buildXonaGreeting({
+        guideLabelBn: currentGuide.labelBn,
+        guideLabelEn: currentGuide.labelEn,
+        lang: isBn ? 'bn' : 'en',
+        userName: data.profile.fullName,
+        seed: prev.length,
+      });
       return [
         ...prev,
         {
@@ -429,9 +1081,35 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           text: introText,
           timestamp: new Date().toISOString(),
           tabId: currentGuide.id,
+          replyLang: isBn ? 'bn' : 'en',
         },
       ];
     });
+    if (initialMode === 'call') {
+      callModeRef.current = true;
+      window.setTimeout(() => startRecognition(true), 220);
+    }
+  };
+
+  const handleEnterCallMode = () => {
+    setVoiceError('');
+    setConfirmClearOpen(false);
+    setViewMode('call');
+    callModeRef.current = true;
+    if (pendingProposal) {
+      setCallPhase('confirming');
+      return;
+    }
+    startRecognition(true);
+  };
+
+  const handleExitCallMode = () => {
+    callModeRef.current = false;
+    stopListening();
+    stopSpeaking();
+    setLiveTranscript('');
+    setCallPhase('idle');
+    setViewMode('chat');
   };
 
   const buildDataSnapshot = useCallback((): XonaDataSnapshot => {
@@ -461,6 +1139,13 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         setPendingProposal(null);
         return;
       }
+
+      const actionLang: 'bn' | 'en' = proposal.rawTranscript
+        ? detectXonaReplyLanguage(proposal.rawTranscript, isBn ? 'bn' : 'en')
+        : isBn
+        ? 'bn'
+        : 'en';
+      const isActionBn = actionLang === 'bn';
 
       setIsExecutingAction(true);
       try {
@@ -514,7 +1199,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                 multiplierSnapshot: data.profile.otMultiplier || 2,
                 hourlyRateSnapshot: rate,
                 estimatedEarnings: earn,
-                notes: proposal.notes || `${hrs}h overtime`,
+                notes: proposal.notes || `${toBengaliDigits(hrs)} ঘণ্টা ওভারটাইম`,
               },
               stableId
             );
@@ -654,7 +1339,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             };
           } else {
             const refNote = proposal.isOtherIncome
-              ? `[অন্যান্য আয়: ${proposal.incomeSource || 'অন্যান্য'}] ${proposal.notes || ''}`.trim()
+              ? `[অন্যান্য আয়: ${proposal.incomeSource || 'অন্যান্য'}] ${proposal.notes || ''}`.trim()
               : proposal.notes || 'বেতন পেয়েছি';
             await data.savePayment(
               {
@@ -780,7 +1465,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           }
         }
 
-        const savedSummary = formatSavedSummary(proposal, lang);
+        const savedSummary = formatSavedSummary(proposal, actionLang);
         void logXonaUsageEventClient({
           inputType: pendingProposalInputRef.current,
           actionCategory: classifyXonaActionCategory({
@@ -794,17 +1479,20 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           isDemoMode: data.isDemoMode,
         });
         setPendingProposal(null);
+        pendingProposalRef.current = null;
         setPendingClarification(null);
 
+        const doneText = buildXonaSavedReply(savedSummary, actionLang, Date.now());
         const doneMsg: XonaChatMessage = {
           id: `xona_done_${Date.now()}`,
           role: 'assistant',
-          text: isBn ? `সম্পন্ন: ${savedSummary}।` : `Done: ${savedSummary}.`,
+          text: doneText,
           timestamp: new Date().toISOString(),
           tabId: currentGuide.id,
+          replyLang: actionLang,
         };
         setMessages((prev) => [...prev, doneMsg]);
-        if (autoSpeak) speakText(doneMsg.id, doneMsg.text);
+        speakAndMaybeResume(doneMsg.id, doneMsg.text, actionLang, callModeRef.current);
 
         setPendingUndo({
           id: `undo_${Date.now()}`,
@@ -827,33 +1515,42 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         const errMsg: XonaChatMessage = {
           id: `xona_err_${Date.now()}`,
           role: 'assistant',
-          text: isBn
-            ? 'দুঃখিত, এই মুহূর্তে সেভ করা যায়নি। আবার চেষ্টা করুন।'
-            : 'Sorry, could not save right now. Please try again.',
+          text: isActionBn
+            ? 'দুঃখিত, এই মুহূর্তে সেভ করা যায়নি। একটু পর আবার চেষ্টা করুন।'
+            : 'Sorry, could not save right now. Please try again shortly.',
           timestamp: new Date().toISOString(),
           tabId: currentGuide.id,
+          replyLang: actionLang,
         };
         setMessages((prev) => [...prev, errMsg]);
+        speakAndMaybeResume(errMsg.id, errMsg.text, actionLang, callModeRef.current);
       } finally {
         setIsExecutingAction(false);
       }
     },
-    [autoSpeak, currentGuide.id, data, isBn, isExecutingAction, lang, speakText]
+    [currentGuide.id, data, isBn, isExecutingAction, speakAndMaybeResume]
   );
 
   const handleCancelProposal = useCallback(() => {
+    const cancelLang: 'bn' | 'en' = pendingProposal?.rawTranscript
+      ? detectXonaReplyLanguage(pendingProposal.rawTranscript, isBn ? 'bn' : 'en')
+      : isBn
+      ? 'bn'
+      : 'en';
     setPendingProposal(null);
+    pendingProposalRef.current = null;
+    const cancelText = buildXonaCancelReply(cancelLang, Date.now());
     const cancelMsg: XonaChatMessage = {
       id: `xona_cancel_${Date.now()}`,
       role: 'assistant',
-      text: isBn
-        ? 'ঠিক আছে, বাতিল করা হয়েছে — কিছুই সেভ হয়নি।'
-        : 'Okay, cancelled — nothing was saved.',
+      text: cancelText,
       timestamp: new Date().toISOString(),
       tabId: currentGuide.id,
+      replyLang: cancelLang,
     };
     setMessages((prev) => [...prev, cancelMsg]);
-  }, [currentGuide.id, isBn]);
+    speakAndMaybeResume(cancelMsg.id, cancelMsg.text, cancelLang, callModeRef.current);
+  }, [currentGuide.id, isBn, pendingProposal, speakAndMaybeResume]);
 
   const handleRunUndo = useCallback(async () => {
     if (!pendingUndo) return;
@@ -865,21 +1562,27 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         id: `xona_undo_${Date.now()}`,
         role: 'assistant',
         text: isBn
-          ? `আগের অবস্থায় ফেরানো হয়েছে (${undoObj.message})।`
+          ? `আগের অবস্থায় ফিরিয়ে দিয়েছি (${undoObj.message})।`
           : `Undone (${undoObj.message}).`,
         timestamp: new Date().toISOString(),
         tabId: currentGuide.id,
+        replyLang: isBn ? 'bn' : 'en',
       };
       setMessages((prev) => [...prev, undoMsg]);
     } catch {
-      setVoiceError(isBn ? 'Undo করা যায়নি।' : 'Could not undo.');
+      setVoiceError(isBn ? 'দুঃখিত, এই মুহূর্তে ফেরানো যায়নি।' : 'Could not undo right now.');
     }
   }, [currentGuide.id, isBn, pendingUndo]);
 
   const askXona = useCallback(
-    async (rawQuestion: string, inputType: 'voice' | 'chat' = 'chat') => {
+    async (
+      rawQuestion: string,
+      inputType: 'voice' | 'chat' = 'chat',
+      opts?: { fromCall?: boolean }
+    ) => {
+      const fromCall = Boolean(opts?.fromCall || callModeRef.current);
       const question = rawQuestion.trim();
-      if (!question || isSending) return;
+      if (!question || isSending || isStreaming) return;
       setVoiceError('');
       setInputText('');
 
@@ -892,16 +1595,36 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       };
       setMessages((prev) => [...prev, userMsg]);
 
-      // Match reply language to the user's question (Bangla question -> Bangla reply!)
-      const replyLang = detectXonaReplyLanguage(question, lang);
+      // Match reply language to the user's question (Bangla question -> Bangla reply always!)
+      const replyLang = detectXonaReplyLanguage(question, isBn ? 'bn' : 'en');
       const isReplyBn = replyLang === 'bn';
 
-      // RULE 1 (HIGHEST PRIORITY): GUIDE / HOW-TO questions ALWAYS return built-in guide answers (cached).
-      // NEVER treat as entry, NEVER auto-navigate, and clear any stale pending confirm/clarify state.
+      // Lightweight session follow-up context ("আরও বলো", "উদাহরণ দাও", "তারপর?")
+      const isFollowUp =
+        /(আরও\s*বল|আরেকটু\s*বল|উদাহরণ\s*দাও|উদাহরণ|তারপর\??|tell\s*me\s*more|example\s*please)/i.test(
+          question
+        ) && lastTopicTabRef.current;
+      if (isFollowUp && lastTopicTabRef.current) {
+        const followGuide = resolveActiveXonaGuide(lastTopicTabRef.current);
+        const followText = isReplyBn
+          ? `অবশ্যই! **${followGuide.labelBn}** নিয়ে একটা সহজ উদাহরণ:\n\n> ${followGuide.exampleBn}\n\nআর কিছু জানতে চাইলে বলুন।`
+          : `Sure! Here's an easy tip for **${followGuide.labelEn}**:\n\n> ${followGuide.exampleEn}`;
+        streamAssistantReply({
+          id: `xona_follow_${Date.now()}`,
+          fullText: followText,
+          replyLang,
+          navTarget: resolveGuideNavTarget(followGuide.id),
+          fromCall,
+        });
+        return;
+      }
+
+      // RULE 1 (HIGHEST PRIORITY): GUIDE / HOW-TO questions ALWAYS return built-in guide answers (cached + streamed).
       const isGuideIntent = isXonaGuideQuestion(question);
       if (isGuideIntent) {
         setPendingClarification(null);
         setPendingProposal(null);
+        pendingProposalRef.current = null;
         const guideAns = answerXonaFromInAppGuide({
           question,
           activeTab,
@@ -915,6 +1638,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         const cachedGuide = readXonaGuideCache(guideCacheKey);
 
         if (cachedGuide) {
+          if (guideAns.matchedTabId) lastTopicTabRef.current = guideAns.matchedTabId;
           void logXonaUsageEventClient({
             inputType,
             actionCategory: 'guide',
@@ -922,21 +1646,18 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             result: 'success',
             isDemoMode: data.isDemoMode,
           });
-          const cachedMsg: XonaChatMessage = {
+          streamAssistantReply({
             id: `xona_cache_${Date.now()}`,
-            role: 'assistant',
-            text: cachedGuide,
-            timestamp: new Date().toISOString(),
-            tabId: currentGuide.id,
+            fullText: cachedGuide,
             replyLang,
             navTarget: guideNavTarget,
-          };
-          setMessages((prev) => [...prev, cachedMsg]);
-          if (autoSpeak) speakText(cachedMsg.id, cachedMsg.text);
+            fromCall,
+          });
           return;
         }
 
         if (!guideAns.isUnknown) {
+          if (guideAns.matchedTabId) lastTopicTabRef.current = guideAns.matchedTabId;
           writeXonaGuideCache(guideCacheKey, guideAns.reply);
           void logXonaUsageEventClient({
             inputType,
@@ -945,23 +1666,18 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             result: 'success',
             isDemoMode: data.isDemoMode,
           });
-          const guideMsg: XonaChatMessage = {
+          streamAssistantReply({
             id: `xona_guide_${Date.now()}`,
-            role: 'assistant',
-            text: guideAns.reply,
-            timestamp: new Date().toISOString(),
-            tabId: currentGuide.id,
+            fullText: guideAns.reply,
             replyLang,
             navTarget: guideNavTarget,
-          };
-          setMessages((prev) => [...prev, guideMsg]);
-          if (autoSpeak) speakText(guideMsg.id, guideMsg.text);
+            fromCall,
+          });
           return;
         }
-        // If no built-in/cached guide matches, fall through to Worker below.
       }
 
-      // 2. Run deterministic entry, explicit navigation, report/data query & safety parser
+      // 2. Deterministic entry, explicit navigation, report/data query & safety parser
       const snapshot = buildDataSnapshot();
       const parsed = isGuideIntent
         ? ({ type: 'none' } as const)
@@ -970,6 +1686,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       if (parsed.type === 'navigate') {
         setPendingClarification(null);
         setPendingProposal(null);
+        pendingProposalRef.current = null;
+        lastTopicTabRef.current = parsed.target.sub || parsed.target.tab;
         void logXonaUsageEventClient({
           inputType,
           actionCategory: 'navigation',
@@ -978,17 +1696,6 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           isDemoMode: data.isDemoMode,
         });
         const replyText = isReplyBn ? parsed.replyBn : parsed.replyEn;
-        const navMsg: XonaChatMessage = {
-          id: `xona_nav_${Date.now()}`,
-          role: 'assistant',
-          text: replyText,
-          timestamp: new Date().toISOString(),
-          tabId: currentGuide.id,
-          replyLang,
-          navTarget: parsed.target,
-        };
-        setMessages((prev) => [...prev, navMsg]);
-        if (autoSpeak) speakText(navMsg.id, navMsg.text);
         if (onNavigate) {
           onNavigate(
             parsed.target.tab,
@@ -997,12 +1704,20 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             parsed.target.subTabHint
           );
         }
+        streamAssistantReply({
+          id: `xona_nav_${Date.now()}`,
+          fullText: replyText,
+          replyLang,
+          navTarget: parsed.target,
+          fromCall,
+        });
         return;
       }
 
       if (parsed.type === 'protected_guide') {
         setPendingClarification(null);
         setPendingProposal(null);
+        pendingProposalRef.current = null;
         void logXonaUsageEventClient({
           inputType,
           actionCategory: 'guide',
@@ -1011,23 +1726,21 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           isDemoMode: data.isDemoMode,
         });
         const replyText = isReplyBn ? parsed.replyBn : parsed.replyEn;
-        const msg: XonaChatMessage = {
+        streamAssistantReply({
           id: `xona_prot_${Date.now()}`,
-          role: 'assistant',
-          text: replyText,
-          timestamp: new Date().toISOString(),
-          tabId: currentGuide.id,
+          fullText: `> ⚠️ ${replyText}`,
           replyLang,
           navTarget: parsed.navigate,
-        };
-        setMessages((prev) => [...prev, msg]);
-        if (autoSpeak) speakText(msg.id, msg.text);
+          fromCall,
+        });
         return;
       }
 
       if (parsed.type === 'query') {
         setPendingClarification(null);
         setPendingProposal(null);
+        pendingProposalRef.current = null;
+        if (parsed.navigate) lastTopicTabRef.current = parsed.navigate.sub || parsed.navigate.tab;
         void logXonaUsageEventClient({
           inputType,
           actionCategory: classifyXonaActionCategory({
@@ -1040,23 +1753,21 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           isDemoMode: data.isDemoMode,
         });
         const replyText = isReplyBn ? parsed.replyBn : parsed.replyEn;
-        const msg: XonaChatMessage = {
+        streamAssistantReply({
           id: `xona_qry_${Date.now()}`,
-          role: 'assistant',
-          text: replyText,
-          timestamp: new Date().toISOString(),
-          tabId: currentGuide.id,
+          fullText: replyText,
           replyLang,
           navTarget: parsed.navigate,
-        };
-        setMessages((prev) => [...prev, msg]);
-        if (autoSpeak) speakText(msg.id, msg.text);
+          richBlocks: parsed.richBlocks,
+          fromCall,
+        });
         return;
       }
 
       if (parsed.type === 'clarify') {
         setPendingClarification(parsed.clarification);
         setPendingProposal(null);
+        pendingProposalRef.current = null;
         void logXonaUsageEventClient({
           inputType,
           actionCategory: classifyXonaActionCategory({
@@ -1074,17 +1785,13 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         const qReplies = isReplyBn
           ? parsed.clarification.quickRepliesBn
           : parsed.clarification.quickRepliesEn;
-        const msg: XonaChatMessage = {
+        streamAssistantReply({
           id: `xona_clar_${Date.now()}`,
-          role: 'assistant',
-          text: qText,
-          timestamp: new Date().toISOString(),
-          tabId: currentGuide.id,
+          fullText: qText,
           replyLang,
           quickReplies: qReplies,
-        };
-        setMessages((prev) => [...prev, msg]);
-        if (autoSpeak) speakText(msg.id, msg.text);
+          fromCall,
+        });
         return;
       }
 
@@ -1092,19 +1799,20 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         setPendingClarification(null);
         pendingProposalInputRef.current = inputType;
         setPendingProposal(parsed.proposal);
-        // Never save here — wait strictly for user confirm tap! (Action event logs upon confirm/fail)
+        pendingProposalRef.current = parsed.proposal;
+        // Pause auto-listen in Call Mode so user reviews and confirms card explicitly!
+        if (fromCall) setCallPhase('confirming');
+        const speakPrompt = isReplyBn
+          ? 'নিচে নিশ্চিত করার কার্ড দেখিয়েছি। সব ঠিক থাকলে হ্যাঁ যোগ করুন চাপুন, না হলে বদলান বা না চাপুন।'
+          : 'I prepared a confirmation card below. Please review and tap Yes, Edit, or No.';
+        if (fromCall) setLastCallReply({ id: parsed.proposal.id, text: speakPrompt, replyLang });
         if (autoSpeak) {
-          speakText(
-            parsed.proposal.id,
-            isReplyBn
-              ? 'নিচে নিশ্চিত করার কার্ড দেখানো হলো। যাচাই করে হ্যাঁ বা না চাপুন।'
-              : 'Please review the confirmation card below before saving.'
-          );
+          speakText(parsed.proposal.id, speakPrompt, replyLang);
         }
         return;
       }
 
-      // 2. Prepare grounded in-app guide (used as optional nav target + reliable fallback if Worker is down)
+      // 3. Built-in guide fallback before calling Worker
       setPendingClarification(null);
       const localGuide = answerXonaFromInAppGuide({
         question,
@@ -1116,10 +1824,10 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         ? resolveGuideNavTarget(localGuide.matchedTabId)
         : undefined;
 
-      // 3. Check cached FULL guide answers (repeat questions never hit worker; nav stubs are ignored)
       const cacheKey = `${replyLang}::${currentGuide.id}::${normalizeCacheQuestion(question)}`;
       const cachedReply = readXonaGuideCache(cacheKey);
       if (cachedReply) {
+        if (localGuide.matchedTabId) lastTopicTabRef.current = localGuide.matchedTabId;
         void logXonaUsageEventClient({
           inputType,
           actionCategory: classifyXonaActionCategory({
@@ -1131,22 +1839,18 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           result: 'success',
           isDemoMode: data.isDemoMode,
         });
-        const cachedMsg: XonaChatMessage = {
+        streamAssistantReply({
           id: `xona_cache_${Date.now()}`,
-          role: 'assistant',
-          text: cachedReply,
-          timestamp: new Date().toISOString(),
-          tabId: currentGuide.id,
+          fullText: cachedReply,
           replyLang,
           navTarget: optionalNavTarget,
-        };
-        setMessages((prev) => [...prev, cachedMsg]);
-        if (autoSpeak) speakText(cachedMsg.id, cachedMsg.text);
+          fromCall,
+        });
         return;
       }
 
-      // 3b. If built-in help content answers this tab/FAQ cleanly, serve & cache it immediately (Worker only when no built-in/cached guide exists)
       if (!localGuide.isUnknown) {
+        if (localGuide.matchedTabId) lastTopicTabRef.current = localGuide.matchedTabId;
         writeXonaGuideCache(cacheKey, localGuide.reply);
         void logXonaUsageEventClient({
           inputType,
@@ -1155,36 +1859,18 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           result: 'success',
           isDemoMode: data.isDemoMode,
         });
-        const guideMsg: XonaChatMessage = {
+        streamAssistantReply({
           id: `xona_guide_${Date.now()}`,
-          role: 'assistant',
-          text: localGuide.reply,
-          timestamp: new Date().toISOString(),
-          tabId: currentGuide.id,
+          fullText: localGuide.reply,
           replyLang,
           navTarget: optionalNavTarget,
-        };
-        setMessages((prev) => [...prev, guideMsg]);
-        if (autoSpeak) speakText(guideMsg.id, guideMsg.text);
+          fromCall,
+        });
         return;
       }
 
-      // 4. Enforce per-user daily Worker call limit (still answer known tab guides cleanly!)
+      // 4. Enforce per-user daily Worker call limit
       if (readDailyWorkerCount(userId) >= XONA_DAILY_WORKER_LIMIT) {
-        if (!localGuide.isUnknown) {
-          const guideMsg: XonaChatMessage = {
-            id: `xona_guide_${Date.now()}`,
-            role: 'assistant',
-            text: localGuide.reply,
-            timestamp: new Date().toISOString(),
-            tabId: currentGuide.id,
-            replyLang,
-            navTarget: optionalNavTarget,
-          };
-          setMessages((prev) => [...prev, guideMsg]);
-          if (autoSpeak) speakText(guideMsg.id, guideMsg.text);
-          return;
-        }
         void logXonaUsageEventClient({
           inputType,
           actionCategory: 'unknown',
@@ -1192,30 +1878,134 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           result: 'failed',
           isDemoMode: data.isDemoMode,
         });
-        const limitMsg: XonaChatMessage = {
+        streamAssistantReply({
           id: `xona_limit_${Date.now()}`,
-          role: 'assistant',
-          text: isReplyBn ? XONA_DAILY_LIMIT_REPLY_BN : XONA_DAILY_LIMIT_REPLY_EN,
-          timestamp: new Date().toISOString(),
-          tabId: currentGuide.id,
+          fullText: isReplyBn ? XONA_DAILY_LIMIT_REPLY_BN : XONA_DAILY_LIMIT_REPLY_EN,
           replyLang,
-        };
-        setMessages((prev) => [...prev, limitMsg]);
-        if (autoSpeak) speakText(limitMsg.id, limitMsg.text);
+          fromCall,
+        });
         return;
       }
 
-      // 5. Ask Cloudflare Worker FIRST for full explanation (cache full reply; never auto-navigate or accept nav stubs).
-      //    If Worker fails/502/times out, fall back to the rich grounded step-by-step in-app guide (or honest helpline if unknown).
+      // 5. No built-in/cached guide -> ask Cloudflare Worker (supports live SSE/chunked stream OR word-by-word reveal)
+      streamStoppedRef.current = false;
+      const controller = new AbortController();
+      streamAbortRef.current = controller;
       setIsSending(true);
+      if (fromCall) setCallPhase('thinking');
       let replyText = '';
       let isUnknown = false;
       let outcome: 'success' | 'failed' | 'unknown' = 'failed';
+      let streamedLive = false;
+      const assistantMsgId = `xona_${Date.now()}`;
       const eventId = `xev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
       const targetWorkerUrl =
         publicConfig.workerUrl && isSafeHttpsGatewayUrl(publicConfig.workerUrl)
           ? publicConfig.workerUrl.replace(/\/+$/, '')
           : XONA_DEFAULT_WORKER_URL;
+
+      const tryConsumeLiveStream = async (resp: Response): Promise<string | null> => {
+        const ct = (resp.headers.get('content-type') || '').toLowerCase();
+        if (!resp.ok || !resp.body || (!ct.includes('text/event-stream') && !ct.includes('text/plain'))) {
+          return null;
+        }
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let accumulated = '';
+        let consumedLen = 0;
+        const ttsQueue = autoSpeakRef.current ? initStreamingTts(assistantMsgId, replyLang, fromCall) : null;
+        let createdBubble = false;
+        streamMsgIdRef.current = assistantMsgId;
+
+        const pushPartial = (textNow: string, done: boolean) => {
+          if (!createdBubble) {
+            createdBubble = true;
+            setIsSending(false);
+            setIsStreaming(true);
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: assistantMsgId,
+                role: 'assistant',
+                text: textNow,
+                timestamp: new Date().toISOString(),
+                tabId: currentGuide.id,
+                replyLang,
+                navTarget: optionalNavTarget,
+                isStreaming: !done,
+              },
+            ]);
+          } else {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantMsgId ? { ...m, text: textNow, isStreaming: !done } : m
+              )
+            );
+          }
+          if (fromCall && callModeRef.current) {
+            setLastCallReply({
+              id: assistantMsgId,
+              text: textNow,
+              replyLang,
+              navTarget: optionalNavTarget,
+              isStreaming: !done,
+            });
+          }
+          if (ttsQueue && !ttsQueue.cancelled) {
+            const { ready, nextConsumed } = splitReadySentences(textNow, consumedLen, done);
+            consumedLen = nextConsumed;
+            if (ready.length > 0) {
+              ttsQueue.items.push(...ready);
+              pumpTtsQueue();
+            }
+            if (done) {
+              ttsQueue.streamDone = true;
+              pumpTtsQueue();
+            }
+          }
+        };
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done || streamStoppedRef.current) break;
+          buffer += decoder.decode(value, { stream: true });
+          if (ct.includes('text/event-stream')) {
+            const parts = buffer.split('\n\n');
+            buffer = parts.pop() || '';
+            for (const part of parts) {
+              const dataLine = part
+                .split('\n')
+                .find((l) => l.startsWith('data:'));
+              if (!dataLine) continue;
+              const payload = dataLine.slice(5).trim();
+              if (!payload || payload === '[DONE]') continue;
+              try {
+                const json = JSON.parse(payload);
+                const chunk = json.delta || json.text || json.reply || '';
+                if (typeof chunk === 'string' && chunk) accumulated += chunk;
+              } catch {
+                accumulated += payload;
+              }
+            }
+          } else {
+            accumulated += buffer;
+            buffer = '';
+          }
+          if (accumulated.trim()) {
+            pushPartial(accumulated, false);
+          }
+        }
+
+        if (!accumulated.trim() || isXonaNavStubReply(accumulated)) {
+          return null;
+        }
+        pushPartial(accumulated.trim(), true);
+        streamedLive = true;
+        streamMsgIdRef.current = null;
+        setIsStreaming(false);
+        return accumulated.trim();
+      };
 
       try {
         let workerAnswered = false;
@@ -1227,6 +2017,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           const resp = await fetch('/api/xona/chat', {
             method: 'POST',
             headers,
+            signal: controller.signal,
             body: JSON.stringify({
               question,
               message: question,
@@ -1236,43 +2027,62 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
               inputType,
               eventId,
               skipLocalGuide: true,
+              stream: true,
             }),
           });
-          const ct = (resp.headers.get('content-type') || '').toLowerCase();
-          if (ct.includes('application/json')) {
-            const resData = await resp.json().catch(() => ({}));
-            const candidate =
-              typeof resData.reply === 'string' ? resData.reply.trim() : '';
-            if (
-              resp.ok &&
-              resData.ok &&
-              resData.source === 'external_xona' &&
-              candidate &&
-              !isXonaNavStubReply(candidate)
-            ) {
-              workerAnswered = true;
-              replyText = candidate;
-              isUnknown = false;
-              outcome = 'success';
-              incrementDailyWorkerCount(userId);
-              writeXonaGuideCache(cacheKey, replyText);
+          const liveText = await tryConsumeLiveStream(resp);
+          if (liveText) {
+            workerAnswered = true;
+            replyText = liveText;
+            isUnknown = false;
+            outcome = 'success';
+            incrementDailyWorkerCount(userId);
+            writeXonaGuideCache(cacheKey, replyText);
+          } else if (!streamStoppedRef.current) {
+            const ct = (resp.headers.get('content-type') || '').toLowerCase();
+            if (ct.includes('application/json')) {
+              const resData = await resp.json().catch(() => ({}));
+              const candidate = typeof resData.reply === 'string' ? resData.reply.trim() : '';
+              if (
+                resp.ok &&
+                resData.ok &&
+                resData.source === 'external_xona' &&
+                candidate &&
+                !isXonaNavStubReply(candidate)
+              ) {
+                workerAnswered = true;
+                replyText = candidate;
+                isUnknown = false;
+                outcome = 'success';
+                incrementDailyWorkerCount(userId);
+                writeXonaGuideCache(cacheKey, replyText);
+              }
             }
           }
         } catch {
-          // Proxy unreachable — fall through to direct Worker fetch
+          // Proxy unreachable or aborted
         }
 
-        if (!workerAnswered) {
+        if (!workerAnswered && !streamStoppedRef.current) {
           try {
             const workerResp = await fetch(`${targetWorkerUrl}/xona/chat`, {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
-                Accept: 'application/json',
+                Accept: 'text/event-stream, application/json',
               },
-              body: JSON.stringify({ message: question.slice(0, 600) }),
+              signal: controller.signal,
+              body: JSON.stringify({ message: question.slice(0, 600), stream: true }),
             });
-            if (workerResp.ok) {
+            const liveWorkerText = await tryConsumeLiveStream(workerResp);
+            if (liveWorkerText) {
+              workerAnswered = true;
+              replyText = liveWorkerText;
+              isUnknown = false;
+              outcome = 'success';
+              incrementDailyWorkerCount(userId);
+              writeXonaGuideCache(cacheKey, replyText);
+            } else if (workerResp.ok && !streamStoppedRef.current) {
               const wData = (await workerResp.json().catch(() => ({}))) as { reply?: string };
               const candidate = typeof wData.reply === 'string' ? wData.reply.trim() : '';
               if (candidate && !isXonaNavStubReply(candidate)) {
@@ -1285,33 +2095,28 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
               }
             }
           } catch {
-            // Worker unavailable — fall through to grounded guide or honest fallback below
+            // Worker unavailable or aborted
           }
         }
 
-        if (!workerAnswered) {
-          if (!localGuide.isUnknown) {
-            replyText = localGuide.reply;
-            isUnknown = false;
-            outcome = 'success';
-            writeXonaGuideCache(cacheKey, replyText);
-          } else {
-            replyText = isReplyBn ? XONA_WORKER_DOWN_REPLY_BN : XONA_WORKER_DOWN_REPLY_EN;
-            isUnknown = true;
-            outcome = 'failed';
-          }
+        if (streamStoppedRef.current) {
+          setIsSending(false);
+          setIsStreaming(false);
+          return;
         }
-      } catch {
-        if (!localGuide.isUnknown) {
-          replyText = localGuide.reply;
-          isUnknown = false;
-          outcome = 'success';
-        } else {
+
+        if (!workerAnswered) {
           replyText = isReplyBn ? XONA_WORKER_DOWN_REPLY_BN : XONA_WORKER_DOWN_REPLY_EN;
           isUnknown = true;
           outcome = 'failed';
         }
+      } catch {
+        if (streamStoppedRef.current) return;
+        replyText = isReplyBn ? XONA_WORKER_DOWN_REPLY_BN : XONA_WORKER_DOWN_REPLY_EN;
+        isUnknown = true;
+        outcome = 'failed';
       } finally {
+        streamAbortRef.current = null;
         setIsSending(false);
       }
 
@@ -1328,19 +2133,15 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         isDemoMode: data.isDemoMode,
       });
 
-      const assistantMsg: XonaChatMessage = {
-        id: `xona_${Date.now()}`,
-        role: 'assistant',
-        text: replyText,
-        timestamp: new Date().toISOString(),
-        tabId: currentGuide.id,
-        replyLang,
-        isUnknown,
-        navTarget: optionalNavTarget,
-      };
-      setMessages((prev) => [...prev, assistantMsg]);
-      if (autoSpeak) {
-        speakText(assistantMsg.id, assistantMsg.text);
+      if (!streamedLive && !streamStoppedRef.current) {
+        streamAssistantReply({
+          id: assistantMsgId,
+          fullText: replyText,
+          replyLang,
+          isUnknown,
+          navTarget: optionalNavTarget,
+          fromCall,
+        });
       }
     },
     [
@@ -1349,87 +2150,38 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       buildDataSnapshot,
       currentGuide.id,
       data.isDemoMode,
+      initStreamingTts,
       isBn,
       isSending,
-      lang,
+      isStreaming,
       moreSubView,
       onNavigate,
       pendingClarification,
       publicConfig.workerUrl,
+      pumpTtsQueue,
       speakText,
+      streamAssistantReply,
       userId,
     ]
   );
 
-  const handleToggleVoiceInput = () => {
-    setVoiceError('');
+  useEffect(() => {
+    askXonaRef.current = askXona;
+  }, [askXona]);
+
+  const handleToggleSingleMic = () => {
     if (isListening) {
-      try {
-        recognitionRef.current?.stop();
-      } catch {
-        // ignore
-      }
-      setIsListening(false);
+      stopListening();
       return;
     }
-
-    const SpeechRec =
-      typeof window !== 'undefined'
-        ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
-        : null;
-
-    if (!SpeechRec) {
-      setVoiceError(
-        isBn
-          ? 'এই ব্রাউজারে ভয়েস ইনপুট সমর্থিত নয়। নিচে লিখে প্রশ্ন করুন।'
-          : 'Voice input is not supported in this browser. Please type your question.'
-      );
-      return;
-    }
-
-    try {
-      stopSpeaking();
-      const rec = new SpeechRec();
-      rec.lang = isBn ? 'bn-BD' : 'en-US';
-      rec.interimResults = false;
-      rec.maxAlternatives = 1;
-      rec.onstart = () => setIsListening(true);
-      rec.onresult = (event: any) => {
-        const transcript = event?.results?.[0]?.[0]?.transcript || '';
-        setIsListening(false);
-        if (transcript.trim()) {
-          askXona(transcript.trim(), 'voice');
-        }
-      };
-      rec.onerror = () => {
-        setIsListening(false);
-        void logXonaUsageEventClient({
-          inputType: 'voice',
-          actionCategory: 'unknown',
-          activeTab: currentGuide.id,
-          result: 'failed',
-          isDemoMode: data.isDemoMode,
-        });
-        setVoiceError(
-          isBn
-            ? 'মাইক্রোফোন শুনতে পারেনি। অনুমতি চেক করুন অথবা লিখে জিজ্ঞেস করুন।'
-            : 'Could not hear audio. Check mic permission or type your question.'
-        );
-      };
-      rec.onend = () => setIsListening(false);
-      recognitionRef.current = rec;
-      rec.start();
-    } catch {
-      setIsListening(false);
-      setVoiceError(
-        isBn ? 'ভয়েস চালু করা যায়নি।' : 'Could not start voice recognition.'
-      );
-    }
+    startRecognition(false);
   };
 
   const handleClearHistory = () => {
     stopSpeaking();
     setMessages([]);
+    setLastCallReply(null);
+    lastTopicTabRef.current = null;
     setConfirmClearOpen(false);
     try {
       localStorage.removeItem(historyStorageKey);
@@ -1441,11 +2193,12 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   const handleHideButton = () => {
     setIsOpen(false);
     setIsHidden(true);
-    try {
-      sessionStorage.setItem(hiddenStorageKey, 'true');
-    } catch {
-      // ignore
-    }
+    writeXonaHiddenPreference(userId, true);
+  };
+
+  const handleRestoreButton = () => {
+    setIsHidden(false);
+    writeXonaHiddenPreference(userId, false);
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
@@ -1469,9 +2222,12 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     if (!dragRef.current.moved) return;
     const vw = typeof window !== 'undefined' ? window.innerWidth : 375;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 700;
-    const minBottom = vw < 640 ? 148 : 20; // keep strictly above mobile bottom nav + quick "+"
+    const minBottom = vw < 640 ? 148 : 20;
     const nextRight = Math.max(12, Math.min(Math.max(12, vw - 140), dragRef.current.startRight + dx));
-    const nextBottom = Math.max(minBottom, Math.min(Math.max(minBottom, vh - 88), dragRef.current.startBottom + dy));
+    const nextBottom = Math.max(
+      minBottom,
+      Math.min(Math.max(minBottom, vh - 88), dragRef.current.startBottom + dy)
+    );
     setPos({ right: nextRight, bottom: nextBottom });
   };
 
@@ -1490,25 +2246,63 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         // ignore
       }
     } else {
-      handleOpenSheet();
+      handleOpenSheet('chat');
     }
   };
 
-  // OFF in admin OR suppressed on admin/payment screens => button completely gone!
+  // OFF in admin OR suppressed on admin/payment screens => FULLY gone (no edge tab either!)
   if (!configLoaded || !publicConfig.enabled || suppressed) {
     return null;
   }
 
-  // If user chose to hide Xona for this session, render nothing (won't block content)
+  // Hidden by user choice => show a compact, reversible edge tab ("জোনা") so one tap restores full button!
   if (isHidden && !isOpen) {
-    return null;
+    return (
+      <button
+        type="button"
+        data-testid="xona-edge-tab"
+        aria-label={isBn ? 'জোনা ফিরিয়ে আনুন' : 'Show Xona'}
+        title={isBn ? 'জোনা দেখান' : 'Show Xona'}
+        onClick={handleRestoreButton}
+        className="fixed right-0 z-30 min-h-[48px] pl-2.5 pr-2 py-1.5 rounded-l-2xl bg-gradient-to-br from-[#064E3B] via-[#047857] to-[#059669] text-white shadow-[0_8px_22px_-6px_rgba(6,78,59,0.58)] border-y-2 border-l-2 border-white/90 dark:border-slate-800 flex items-center gap-1.5 cursor-pointer no-print select-none active:scale-[0.97] transition-transform bottom-[calc(152px+env(safe-area-inset-bottom,0px))] sm:bottom-6"
+      >
+        <XonaAvatar size="sm" />
+        <span className="text-[13px] font-extrabold leading-none whitespace-nowrap">
+          {XONA_ASSISTANT_NAME_BN}
+        </span>
+      </button>
+    );
   }
 
   const quickChips = isBn ? currentGuide.quickChipsBn : currentGuide.quickChipsEn;
+  const effectiveCardLang: 'bn' | 'en' = pendingProposal?.rawTranscript
+    ? detectXonaReplyLanguage(pendingProposal.rawTranscript, isBn ? 'bn' : 'en')
+    : isBn
+    ? 'bn'
+    : 'en';
+
+  const callPhaseLabel = (() => {
+    switch (callPhase) {
+      case 'listening':
+        return isBn ? 'শুনছি… বলুন' : 'Listening… speak now';
+      case 'thinking':
+        return isBn ? 'ভাবছি…' : 'Thinking…';
+      case 'speaking':
+        return isBn ? 'বলছি…' : 'Speaking…';
+      case 'confirming':
+        return isBn ? 'নিচে যাচাই করুন' : 'Please confirm below';
+      case 'error':
+        return isBn ? 'মাইক্রোফোন চালু হয়নি' : 'Mic unavailable';
+      default:
+        return isBn ? 'কথা বলতে মাইক চাপুন' : 'Tap mic to speak';
+    }
+  })();
+
+  const isCallActiveWave = callPhase === 'listening' || callPhase === 'speaking';
 
   return (
     <>
-      {/* Draggable Floating Xona Button (positioned clear of mobile bottom nav & quick-add) */}
+      {/* Draggable Gradient Floating Pill Button (safe above mobile bottom nav) */}
       {!isOpen && (
         <div
           data-testid="xona-floating-wrapper"
@@ -1525,76 +2319,105 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             aria-label={isBn ? 'জোনা লুকান' : 'Hide Xona'}
             title={isBn ? 'লুকিয়ে রাখুন' : 'Hide'}
             onClick={handleHideButton}
-            className="w-7 h-7 rounded-full bg-white/95 dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 text-slate-500 hover:text-slate-800 dark:text-slate-300 flex items-center justify-center shadow-sm cursor-pointer shrink-0"
+            className="w-8 h-8 rounded-full bg-white/95 dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:text-slate-300 flex items-center justify-center shadow-sm cursor-pointer shrink-0 transition-colors"
           >
             <EyeOff className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
             data-testid="xona-floating-btn"
-            aria-label={isBn ? `${XONA_ASSISTANT_NAME_BN} গাইড খুলুন` : `Open ${XONA_ASSISTANT_NAME_BN} guide`}
+            aria-label={
+              isBn ? `${XONA_ASSISTANT_NAME_BN} সহায়ক খুলুন` : `Open ${XONA_ASSISTANT_NAME_BN}`
+            }
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
-            className="min-h-[44px] sm:min-h-[46px] pl-2.5 pr-3.5 rounded-full bg-gradient-to-br from-[#064E3B] to-[#059669] text-white shadow-[0_8px_22px_-6px_rgba(6,78,59,0.55)] ring-2 ring-white dark:ring-slate-900 flex items-center gap-2 cursor-grab active:cursor-grabbing active:scale-[0.97] transition-transform shrink-0"
+            className="h-12 pl-2 pr-4 rounded-full bg-gradient-to-br from-[#064E3B] via-[#047857] to-[#059669] text-white shadow-[0_10px_28px_-8px_rgba(6,78,59,0.62)] ring-2 ring-white dark:ring-slate-900 flex items-center gap-2.5 cursor-grab active:cursor-grabbing active:scale-[0.97] transition-transform shrink-0"
           >
-            <span className="w-7 h-7 rounded-full bg-white/20 flex items-center justify-center shrink-0">
-              <Sparkles className="w-4 h-4 text-emerald-100" />
-            </span>
-            <span className="text-[13.5px] font-extrabold leading-none tracking-tight whitespace-nowrap">
-              {XONA_ASSISTANT_NAME_BN}
+            <XonaAvatar size="sm" />
+            <span className="flex flex-col items-start leading-none">
+              <span className="text-[15px] font-extrabold tracking-tight whitespace-nowrap">
+                {XONA_ASSISTANT_NAME_BN}
+              </span>
+              <span className="text-[10.5px] font-medium text-emerald-100 whitespace-nowrap mt-0.5">
+                {isBn ? 'কথা বলুন' : 'Assistant'}
+              </span>
             </span>
           </button>
         </div>
       )}
 
-      {/* Mobile-first Bottom Sheet */}
+      {/* Mobile Bottom Sheet / Desktop Floating Side Panel */}
       {isOpen && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label={isBn ? `${XONA_ASSISTANT_NAME_BN} সহায়ক` : `${XONA_ASSISTANT_NAME_BN} Assistant`}
+          aria-label={
+            isBn ? `${XONA_ASSISTANT_NAME_BN} সহায়ক` : `${XONA_ASSISTANT_NAME_BN} Assistant`
+          }
           data-testid="xona-bottom-sheet"
-          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/55 backdrop-blur-xs no-print"
+          className="fixed inset-0 z-50 flex items-end justify-center md:items-end md:justify-end md:p-5 bg-slate-950/55 md:bg-transparent backdrop-blur-[2px] md:backdrop-blur-none md:pointer-events-none no-print"
         >
+          {/* Mobile backdrop tap to close */}
           <div
-            className="fixed inset-0"
+            className="fixed inset-0 md:hidden"
             aria-hidden="true"
             onClick={() => setIsOpen(false)}
           />
 
-          <div className="relative z-10 w-full max-w-lg max-h-[84dvh] rounded-t-[26px] bg-[#FFFBF2] dark:bg-slate-900 border-t border-x border-[#D1FAE5] dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
-            {/* Sheet Header */}
-            <div className="px-4 py-3 bg-white dark:bg-slate-900 border-b border-[#D1FAE5] dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
+          <div className="relative z-10 w-full md:w-[416px] max-w-lg max-h-[88dvh] md:h-[min(680px,calc(100vh-40px))] rounded-t-[24px] md:rounded-[24px] bg-[#FFFBF2] dark:bg-slate-900 border-t border-x md:border border-[#D1FAE5] dark:border-slate-700/80 shadow-[0_24px_60px_-16px_rgba(6,78,59,0.38)] flex flex-col overflow-hidden md:pointer-events-auto">
+            {/* Mobile grab handle */}
+            <div className="pt-2.5 pb-1 flex justify-center md:hidden bg-white dark:bg-slate-900 shrink-0">
+              <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700" />
+            </div>
+
+            {/* Sheet Header: Avatar + জোনা + Online dot + Controls */}
+            <div className="px-4 py-2.5 bg-white dark:bg-slate-900 border-b border-[#D1FAE5]/90 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[#064E3B] to-[#059669] text-white flex items-center justify-center shrink-0">
-                  <Sparkles className="w-5 h-5" />
+                <div className="relative shrink-0">
+                  <XonaAvatar size="md" />
+                  <span
+                    aria-hidden="true"
+                    className="w-3 h-3 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-900 absolute right-0 bottom-0"
+                  />
                 </div>
                 <div className="min-w-0">
-                  <h2 className="text-[16px] font-extrabold text-[#064E3B] dark:text-emerald-300 leading-tight truncate">
-                    {XONA_ASSISTANT_NAME_BN} · {isBn ? 'অ্যাপ গাইড' : 'App Guide'}
-                  </h2>
-                  <p className="text-[12px] text-[#374151] dark:text-slate-400 truncate">
-                    {isBn ? 'বর্তমান ট্যাব: ' : 'Current tab: '}
-                    <strong>{isBn ? currentGuide.labelBn : currentGuide.labelEn}</strong>
+                  <div className="flex items-center gap-1.5">
+                    <h2 className="text-[16px] font-extrabold text-[#064E3B] dark:text-emerald-300 leading-tight truncate">
+                      {XONA_ASSISTANT_NAME_BN}
+                    </h2>
+                    <span className="text-[11.5px] font-semibold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                      · {isBn ? 'অনলাইন' : 'Online'}
+                    </span>
+                  </div>
+                  <p className="text-[12px] text-slate-600 dark:text-slate-400 truncate">
+                    {isBn ? currentGuide.labelBn : currentGuide.labelEn}
                   </p>
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
                   data-testid="xona-autospeak-toggle"
                   aria-label={isBn ? 'ভয়েস উত্তর চালু/বন্ধ' : 'Toggle voice reply'}
-                  title={autoSpeak ? (isBn ? 'ভয়েস উত্তর চালু' : 'Voice reply ON') : isBn ? 'ভয়েস উত্তর বন্ধ' : 'Voice reply OFF'}
+                  title={
+                    autoSpeak
+                      ? isBn
+                        ? 'ভয়েস চালু'
+                        : 'Voice ON'
+                      : isBn
+                      ? 'ভয়েস বন্ধ'
+                      : 'Voice OFF'
+                  }
                   onClick={() => {
                     if (autoSpeak) stopSpeaking();
                     setAutoSpeak((v) => !v);
                   }}
-                  className={`w-9 h-9 rounded-xl border flex items-center justify-center cursor-pointer ${
+                  className={`w-10 h-10 rounded-xl flex items-center justify-center cursor-pointer transition-colors ${
                     autoSpeak
-                      ? 'bg-[#ECFDF5] dark:bg-emerald-950/50 border-[#A7F3D0] dark:border-emerald-800 text-[#059669] dark:text-emerald-300'
-                      : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500'
+                      ? 'bg-[#ECFDF5] dark:bg-emerald-950/60 text-[#059669] dark:text-emerald-300'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
                   }`}
                 >
                   {autoSpeak ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
@@ -1604,7 +2427,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                   data-testid="xona-clear-history-btn"
                   aria-label={isBn ? 'ইতিহাস মুছুন' : 'Clear history'}
                   onClick={() => setConfirmClearOpen(true)}
-                  className="w-9 h-9 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-rose-600 dark:text-slate-300 flex items-center justify-center cursor-pointer"
+                  className="w-10 h-10 rounded-xl text-slate-500 hover:bg-rose-50 hover:text-rose-600 dark:text-slate-300 dark:hover:bg-rose-950/40 flex items-center justify-center cursor-pointer transition-colors"
                 >
                   <Trash2 className="w-4 h-4" />
                 </button>
@@ -1613,24 +2436,56 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                   data-testid="xona-close-btn"
                   aria-label={isBn ? 'বন্ধ করুন' : 'Close'}
                   onClick={() => setIsOpen(false)}
-                  className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center cursor-pointer"
+                  className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center cursor-pointer transition-colors"
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
             </div>
 
-            {/* Inline Clear History Confirm */}
+            {/* Clean Chat | Call Mode Switcher */}
+            <div className="px-4 py-2 bg-white/90 dark:bg-slate-900/95 border-b border-[#D1FAE5]/70 dark:border-slate-800 shrink-0">
+              <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-[#ECFDF5] dark:bg-slate-800">
+                <button
+                  type="button"
+                  data-testid="xona-chat-mode-btn"
+                  onClick={handleExitCallMode}
+                  className={`min-h-[40px] px-3 rounded-xl text-[13.5px] font-bold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                    viewMode === 'chat'
+                      ? 'bg-white dark:bg-slate-900 text-[#064E3B] dark:text-emerald-300 shadow-sm'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-[#064E3B]'
+                  }`}
+                >
+                  <MessageSquare className="w-4 h-4 shrink-0" />
+                  <span>{isBn ? 'চ্যাট' : 'Chat'}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="xona-call-mode-btn"
+                  onClick={handleEnterCallMode}
+                  className={`min-h-[40px] px-3 rounded-xl text-[13.5px] font-bold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                    viewMode === 'call'
+                      ? 'bg-gradient-to-r from-[#064E3B] to-[#059669] text-white shadow-sm'
+                      : 'text-[#064E3B] dark:text-emerald-300 hover:bg-white/60 dark:hover:bg-slate-700/60'
+                  }`}
+                >
+                  <Phone className="w-4 h-4 shrink-0" />
+                  <span>{isBn ? 'কল মোড (কথা)' : 'Voice Call'}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Inline Clear History Confirmation */}
             {confirmClearOpen && (
-              <div className="px-4 py-2.5 bg-rose-50 dark:bg-rose-950/40 border-b border-rose-200 dark:border-rose-900 flex items-center justify-between gap-2 text-[13px] shrink-0">
-                <span className="font-semibold text-rose-800 dark:text-rose-200">
+              <div className="px-4 py-2.5 bg-rose-50 dark:bg-rose-950/45 border-b border-rose-200 dark:border-rose-900 flex items-center justify-between gap-2 text-[13px] shrink-0">
+                <span className="font-semibold text-rose-900 dark:text-rose-200">
                   {isBn ? 'সব চ্যাট ইতিহাস মুছে ফেলবেন?' : 'Clear all chat history?'}
                 </span>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
                     onClick={() => setConfirmClearOpen(false)}
-                    className="min-h-[34px] px-2.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs font-bold cursor-pointer"
+                    className="min-h-[38px] px-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 text-[12.5px] font-bold cursor-pointer"
                   >
                     {isBn ? 'না' : 'No'}
                   </button>
@@ -1638,251 +2493,516 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                     type="button"
                     data-testid="xona-confirm-clear-btn"
                     onClick={handleClearHistory}
-                    className="min-h-[34px] px-2.5 rounded-lg bg-rose-600 text-white text-xs font-bold cursor-pointer"
+                    className="min-h-[38px] px-3 rounded-xl bg-rose-600 text-white text-[12.5px] font-bold cursor-pointer"
                   >
-                    {isBn ? 'হ্যাঁ, মুছুন' : 'Clear'}
+                    {isBn ? 'হ্যাঁ, মুছুন' : 'Delete'}
                   </button>
                 </div>
               </div>
             )}
 
-            {/* Quick Chips for the Current Tab */}
-            <div className="px-3.5 py-2.5 bg-white/80 dark:bg-slate-900/80 border-b border-[#D1FAE5]/80 dark:border-slate-800 overflow-x-auto flex items-center gap-2 shrink-0">
-              {quickChips.map((chip) => (
-                <button
-                  key={chip}
-                  type="button"
-                  data-testid="xona-quick-chip"
-                  onClick={() => {
-                    if (chip.includes('এই tab-এ') || chip.toLowerCase().includes('this tab')) {
-                      const guideText = formatXonaGuideReply(currentGuide, lang);
-                      const u: XonaChatMessage = {
-                        id: `usr_${Date.now()}`,
-                        role: 'user',
-                        text: chip,
-                        timestamp: new Date().toISOString(),
-                        tabId: currentGuide.id,
-                      };
-                      const a: XonaChatMessage = {
-                        id: `xona_${Date.now() + 1}`,
-                        role: 'assistant',
-                        text: guideText,
-                        timestamp: new Date().toISOString(),
-                        tabId: currentGuide.id,
-                      };
-                      setMessages((prev) => [...prev, u, a]);
-                      void logXonaUsageEventClient({
-                        inputType: 'chat',
-                        actionCategory: 'guide',
-                        activeTab: currentGuide.id,
-                        result: 'success',
-                        isDemoMode: data.isDemoMode,
-                      });
-                      if (autoSpeak) speakText(a.id, a.text);
-                      return;
-                    }
-                    askXona(chip, 'chat');
-                  }}
-                  className="min-h-[36px] px-3 rounded-full bg-[#ECFDF5] dark:bg-emerald-950/50 border border-[#A7F3D0] dark:border-emerald-800 text-[#064E3B] dark:text-emerald-200 text-[12.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  {chip}
-                </button>
-              ))}
-            </div>
-
-            {/* Chat Messages (text ALWAYS visible!) */}
-            <div
-              data-testid="xona-messages-list"
-              className="flex-1 min-h-[180px] overflow-y-auto px-3.5 py-3 space-y-3"
-            >
-              {messages.map((msg) => {
-                const isAssistant = msg.role === 'assistant';
-                return (
-                  <div
-                    key={msg.id}
-                    className={`flex ${isAssistant ? 'justify-start' : 'justify-end'}`}
-                  >
-                    <div
-                      className={`max-w-[88%] rounded-[18px] px-3.5 py-2.5 text-[13.5px] leading-relaxed whitespace-pre-line break-words ${
-                        isAssistant
-                          ? 'bg-white dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-tl-sm'
-                          : 'bg-[#059669] text-white rounded-tr-sm font-medium'
-                      }`}
-                    >
-                      <div>{msg.text}</div>
-
-                      {isAssistant && (
-                        <div className="mt-2 pt-1.5 border-t border-slate-100 dark:border-slate-700/70 flex items-center justify-between gap-2 flex-wrap">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              speakingMsgId === msg.id
-                                ? stopSpeaking()
-                                : speakText(msg.id, msg.text)
-                            }
-                            className="text-[12px] font-bold text-[#059669] dark:text-emerald-400 inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            {speakingMsgId === msg.id ? (
-                              <>
-                                <VolumeX className="w-3.5 h-3.5" />
-                                <span>{isBn ? 'থামান' : 'Stop'}</span>
-                              </>
-                            ) : (
-                              <>
-                                <Volume2 className="w-3.5 h-3.5" />
-                                <span>{isBn ? 'শুনুন' : 'Listen'}</span>
-                              </>
-                            )}
-                          </button>
-
-                          {msg.navTarget && onNavigate && (
-                            <button
-                              type="button"
-                              data-testid="xona-msg-nav-btn"
-                              onClick={() => {
-                                setIsOpen(false);
-                                onNavigate(
-                                  msg.navTarget!.tab,
-                                  msg.navTarget!.sub,
-                                  msg.navTarget!.dateISO,
-                                  msg.navTarget!.subTabHint
-                                );
-                              }}
-                              className="text-[12px] font-bold text-[#064E3B] dark:text-emerald-300 inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              <span>
-                                {(msg.replyLang || lang) === 'bn'
-                                  ? `${msg.navTarget.labelBn} খুলুন`
-                                  : `Open ${msg.navTarget.labelEn}`}
-                              </span>
-                              <ArrowRight className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-
-                          {msg.isUnknown && onNavigateSupport && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setIsOpen(false);
-                                onNavigateSupport();
-                              }}
-                              className="text-[12px] font-bold text-amber-700 dark:text-amber-300 inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              <HelpCircle className="w-3.5 h-3.5" />
-                              <span>{isBn ? 'সাপোর্ট খুলুন' : 'Open Support'}</span>
-                            </button>
-                          )}
-                        </div>
-                      )}
-
-                      {isAssistant && msg.quickReplies && msg.quickReplies.length > 0 && (
-                        <div className="mt-2 flex flex-wrap gap-1.5">
-                          {msg.quickReplies.map((qr) => (
-                            <button
-                              key={qr}
-                              type="button"
-                              onClick={() => askXona(qr)}
-                              className="min-h-[34px] px-2.5 rounded-full bg-[#ECFDF5] dark:bg-emerald-950/60 border border-[#A7F3D0] dark:border-emerald-800 text-[#064E3B] dark:text-emerald-200 text-[12px] font-bold cursor-pointer"
-                            >
-                              {qr}
-                            </button>
-                          ))}
-                        </div>
-                      )}
+            {/* =============== CALL-LIKE VOICE CONVERSATION MODE =============== */}
+            {viewMode === 'call' ? (
+              <div
+                data-testid="xona-call-view"
+                className="flex-1 min-h-0 flex flex-col justify-between overflow-y-auto bg-gradient-to-b from-[#ECFDF5]/80 via-[#FFFBF2] to-[#FFFBF2] dark:from-[#064E3B]/35 dark:via-slate-900 dark:to-slate-900 px-4 pt-5 pb-[calc(1rem+env(safe-area-inset-bottom,0px))]"
+              >
+                <div className="flex flex-col items-center text-center space-y-4">
+                  {/* Pulsing Avatar */}
+                  <div className="relative flex items-center justify-center w-36 h-36">
+                    {isCallActiveWave && (
+                      <>
+                        <span
+                          aria-hidden="true"
+                          className="absolute inset-2 rounded-full border-2 border-[#059669]/45 xona-pulse-ring"
+                        />
+                        <span
+                          aria-hidden="true"
+                          className="absolute inset-0 rounded-full border-2 border-[#059669]/25 xona-pulse-ring-delay"
+                        />
+                      </>
+                    )}
+                    <div className="relative z-10 w-24 h-24 rounded-full bg-gradient-to-br from-[#064E3B] to-[#059669] p-1.5 shadow-[0_14px_34px_-10px_rgba(6,78,59,0.55)] flex items-center justify-center">
+                      <XonaAvatar size="lg" />
                     </div>
                   </div>
-                );
-              })}
 
-              {pendingProposal && (
-                <XonaActionCard
-                  key={pendingProposal.id}
-                  proposal={pendingProposal}
-                  todayISO={data.todayISO}
-                  lang={lang}
-                  profile={data.profile}
-                  isBusy={isExecutingAction}
-                  onConfirm={executeProposal}
-                  onCancel={handleCancelProposal}
-                  onFridayHolidayChoice={(p) =>
-                    executeProposal({
-                      ...p,
-                      kind: 'attendance',
-                      attendanceStatus: 'weekly_holiday',
-                      fridayChoiceNeeded: false,
-                      existingId: data.attendance.find((a) => a.date === p.date)?.id,
-                      previousRecord: data.attendance.find((a) => a.date === p.date),
-                    })
-                  }
-                />
-              )}
-
-              {isSending && (
-                <div className="flex justify-start">
-                  <div className="px-3.5 py-2 rounded-[18px] bg-white dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 text-[13px] text-slate-500">
-                    {isBn ? `${XONA_ASSISTANT_NAME_BN} লিখছে...` : `${XONA_ASSISTANT_NAME_BN} is replying...`}
+                  {/* Honest State Label */}
+                  <div className="space-y-1">
+                    <p
+                      data-testid="xona-call-state"
+                      className="text-[18px] font-extrabold text-[#064E3B] dark:text-emerald-300"
+                    >
+                      {callPhaseLabel}
+                    </p>
+                    <p className="text-[13px] text-slate-600 dark:text-slate-400">
+                      {isBn
+                        ? 'যেমন: "আজকে ২ ঘণ্টা ওভারটাইম" বা "হাজিরা কীভাবে কাজ করবে?"'
+                        : 'Try: "2 hours overtime today" or "How does attendance work?"'}
+                    </p>
                   </div>
+
+                  {/* Live Waveform Bars */}
+                  <div className="flex items-center justify-center gap-1.5 h-8" aria-hidden="true">
+                    {[0.4, 0.75, 1, 0.65, 0.9, 0.5, 0.7].map((scale, i) => (
+                      <span
+                        key={i}
+                        className={`w-1.5 rounded-full transition-opacity ${
+                          isCallActiveWave
+                            ? 'h-7 bg-[#059669] dark:bg-emerald-400 xona-wave-bar opacity-100'
+                            : 'h-2 bg-slate-300 dark:bg-slate-600 opacity-60'
+                        }`}
+                        style={{
+                          animationDelay: `${i * 95}ms`,
+                          transform: isCallActiveWave ? undefined : `scaleY(${scale})`,
+                        }}
+                      />
+                    ))}
+                  </div>
+
+                  {/* Live User Transcript (always visible!) */}
+                  {liveTranscript && (
+                    <div className="w-full rounded-2xl bg-[#059669] text-white px-4 py-2.5 text-[15px] font-medium leading-[1.6] text-left">
+                      {liveTranscript}
+                    </div>
+                  )}
+
+                  {/* Full Confirm Card right inside Call Mode when an entry is proposed */}
+                  {pendingProposal && (
+                    <div className="w-full text-left">
+                      <XonaActionCard
+                        key={pendingProposal.id}
+                        proposal={pendingProposal}
+                        todayISO={data.todayISO}
+                        lang={effectiveCardLang}
+                        profile={data.profile}
+                        isBusy={isExecutingAction}
+                        onConfirm={executeProposal}
+                        onCancel={handleCancelProposal}
+                        onFridayHolidayChoice={(p) =>
+                          executeProposal({
+                            ...p,
+                            kind: 'attendance',
+                            attendanceStatus: 'weekly_holiday',
+                            fridayChoiceNeeded: false,
+                            existingId: data.attendance.find((a) => a.date === p.date)?.id,
+                            previousRecord: data.attendance.find((a) => a.date === p.date),
+                          })
+                        }
+                      />
+                    </div>
+                  )}
+
+                  {/* Latest জোনা Reply Text (rich formatted + streaming in call mode too!) */}
+                  {lastCallReply && !pendingProposal && (
+                    <div className="w-full rounded-2xl bg-white dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 px-4 py-3 text-slate-900 dark:text-slate-100 text-left overflow-hidden">
+                      <XonaRichMessage
+                        text={lastCallReply.text}
+                        lang={lastCallReply.replyLang}
+                        richBlocks={lastCallReply.richBlocks}
+                        isStreaming={lastCallReply.isStreaming}
+                      />
+                    </div>
+                  )}
+
+                  {/* Mic Permission / Honest Error Notice */}
+                  {voiceError && (
+                    <div className="w-full rounded-2xl bg-amber-50 dark:bg-amber-950/45 border border-amber-200 dark:border-amber-800 px-3.5 py-2.5 text-[13.5px] text-amber-900 dark:text-amber-200 space-y-2">
+                      <p>{voiceError}</p>
+                      <button
+                        type="button"
+                        onClick={handleExitCallMode}
+                        className="min-h-[42px] px-4 rounded-xl bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-100 text-[13.5px] font-bold cursor-pointer"
+                      >
+                        {isBn ? 'চ্যাটে লিখুন' : 'Switch to Chat'}
+                      </button>
+                    </div>
+                  )}
                 </div>
-              )}
-              <div ref={listEndRef} />
-            </div>
 
-            {/* Voice Error Notice */}
-            {voiceError && (
-              <div className="px-4 py-1.5 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 text-[12px] font-medium shrink-0">
-                {voiceError}
+                {/* Call Controls (48-56px ergonomic touch targets) */}
+                <div className="pt-5 flex items-center justify-center gap-4 shrink-0">
+                  <button
+                    type="button"
+                    aria-label={isBn ? 'শব্দ চালু/বন্ধ' : 'Toggle speaker'}
+                    onClick={() => {
+                      if (autoSpeak) stopSpeaking();
+                      setAutoSpeak((v) => !v);
+                    }}
+                    className={`w-12 h-12 rounded-full border flex items-center justify-center cursor-pointer transition-colors ${
+                      autoSpeak
+                        ? 'bg-white dark:bg-slate-800 border-[#A7F3D0] dark:border-emerald-700 text-[#064E3B] dark:text-emerald-300'
+                        : 'bg-slate-200 dark:bg-slate-700 border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {autoSpeak ? <Volume2 className="w-5 h-5" /> : <VolumeX className="w-5 h-5" />}
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="xona-call-end-btn"
+                    aria-label={isBn ? 'কল শেষ করুন' : 'End call'}
+                    onClick={handleExitCallMode}
+                    className="h-14 px-6 rounded-full bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-[15px] flex items-center gap-2 shadow-lg shadow-rose-600/30 cursor-pointer active:scale-[0.97] transition-transform whitespace-nowrap"
+                  >
+                    <PhoneOff className="w-5 h-5 shrink-0" />
+                    <span>{isBn ? 'কল শেষ' : 'End Call'}</span>
+                  </button>
+
+                  {(isSending || isStreaming) ? (
+                    <button
+                      type="button"
+                      data-testid="xona-call-stop-btn"
+                      aria-label={isBn ? 'উত্তর থামান' : 'Stop reply'}
+                      onClick={stopStreaming}
+                      className="w-12 h-12 rounded-full bg-slate-900 dark:bg-slate-700 text-white flex items-center justify-center cursor-pointer transition-colors"
+                    >
+                      <Square className="w-4 h-4 fill-current" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      aria-label={isListening ? (isBn ? 'বিরতি' : 'Pause') : isBn ? 'আবার শুনুন' : 'Listen'}
+                      onClick={() => {
+                        if (isListening) {
+                          stopListening();
+                          setCallPhase('idle');
+                        } else if (pendingProposal) {
+                          setCallPhase('confirming');
+                        } else {
+                          startRecognition(true);
+                        }
+                      }}
+                      className={`w-12 h-12 rounded-full flex items-center justify-center cursor-pointer transition-colors ${
+                        isListening
+                          ? 'bg-amber-500 text-white'
+                          : 'bg-[#059669] hover:bg-[#064E3B] text-white'
+                      }`}
+                    >
+                      {isListening ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
+                    </button>
+                  )}
+                </div>
               </div>
+            ) : (
+              /* =============== CHAT MODE =============== */
+              <>
+                {/* Quick Chips per current tab */}
+                <div className="px-3.5 py-2 bg-[#FFFBF2] dark:bg-slate-900 border-b border-[#D1FAE5]/70 dark:border-slate-800 overflow-x-auto flex items-center gap-2 shrink-0">
+                  {quickChips.map((chip) => (
+                    <button
+                      key={chip}
+                      type="button"
+                      data-testid="xona-quick-chip"
+                      onClick={() => {
+                        if (chip.includes('এই tab-এ') || chip.toLowerCase().includes('this tab')) {
+                          const guideLang = isBn ? 'bn' : 'en';
+                          const guideText = formatXonaGuideReply(currentGuide, guideLang);
+                          lastTopicTabRef.current = currentGuide.id;
+                          const u: XonaChatMessage = {
+                            id: `usr_${Date.now()}`,
+                            role: 'user',
+                            text: chip,
+                            timestamp: new Date().toISOString(),
+                            tabId: currentGuide.id,
+                          };
+                          setMessages((prev) => [...prev, u]);
+                          void logXonaUsageEventClient({
+                            inputType: 'chat',
+                            actionCategory: 'guide',
+                            activeTab: currentGuide.id,
+                            result: 'success',
+                            isDemoMode: data.isDemoMode,
+                          });
+                          streamAssistantReply({
+                            id: `xona_${Date.now() + 1}`,
+                            fullText: guideText,
+                            replyLang: guideLang,
+                            fromCall: false,
+                          });
+                          return;
+                        }
+                        void askXona(chip, 'chat', { fromCall: false });
+                      }}
+                      className="min-h-[40px] px-3.5 rounded-full bg-white dark:bg-slate-800 border border-[#A7F3D0] dark:border-emerald-800/80 text-[#064E3B] dark:text-emerald-200 hover:bg-[#ECFDF5] dark:hover:bg-emerald-950/60 text-[13px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                    >
+                      {chip}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Chat Messages (15px Bangla readable, clean ivory/emerald separation) */}
+                <div
+                  data-testid="xona-messages-list"
+                  className="flex-1 min-h-[180px] overflow-y-auto px-3.5 py-3.5 space-y-3"
+                >
+                  {messages.map((msg) => {
+                    const isAssistant = msg.role === 'assistant';
+                    const msgLang = msg.replyLang || (hasBengaliScript(msg.text) ? 'bn' : isBn ? 'bn' : 'en');
+                    const timeStr = formatMessageTime(msg.timestamp, isBn);
+                    return (
+                      <div
+                        key={msg.id}
+                        className={`flex items-end gap-2 ${isAssistant ? 'justify-start' : 'justify-end'}`}
+                      >
+                        {isAssistant && (
+                          <span className="mb-1 shrink-0 hidden sm:inline-flex">
+                            <XonaAvatar size="sm" />
+                          </span>
+                        )}
+                        <div
+                          className={`min-w-0 max-w-[92%] sm:max-w-[85%] rounded-[20px] px-4 py-3 text-[15px] leading-[1.62] overflow-hidden break-words ${
+                            isAssistant
+                              ? 'bg-white dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-bl-md shadow-[0_4px_14px_-8px_rgba(6,78,59,0.18)]'
+                              : 'bg-gradient-to-br from-[#064E3B] to-[#059669] text-white rounded-br-md font-medium shadow-[0_6px_16px_-8px_rgba(6,78,59,0.45)] whitespace-pre-line'
+                          }`}
+                        >
+                          {isAssistant ? (
+                            <XonaRichMessage
+                              text={msg.text}
+                              lang={msgLang}
+                              richBlocks={msg.richBlocks}
+                              isStreaming={msg.isStreaming}
+                            />
+                          ) : (
+                            <div className="select-text">{msg.text}</div>
+                          )}
+
+                          {isAssistant && (
+                            <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-700/70 flex items-center justify-between gap-2 flex-wrap">
+                              <div className="flex items-center gap-3">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    speakingMsgId === msg.id
+                                      ? stopSpeaking()
+                                      : speakText(msg.id, msg.text, msgLang)
+                                  }
+                                  className="min-h-[32px] text-[12.5px] font-bold text-[#059669] dark:text-emerald-400 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                >
+                                  {speakingMsgId === msg.id ? (
+                                    <>
+                                      <VolumeX className="w-3.5 h-3.5" />
+                                      <span>{isBn ? 'থামান' : 'Stop'}</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Volume2 className="w-3.5 h-3.5" />
+                                      <span>{isBn ? 'শুনুন' : 'Listen'}</span>
+                                    </>
+                                  )}
+                                </button>
+                                {timeStr && (
+                                  <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                                    {timeStr}
+                                  </span>
+                                )}
+                              </div>
+
+                              {msg.navTarget && onNavigate && (
+                                <button
+                                  type="button"
+                                  data-testid="xona-msg-nav-btn"
+                                  onClick={() => {
+                                    setIsOpen(false);
+                                    onNavigate(
+                                      msg.navTarget!.tab,
+                                      msg.navTarget!.sub,
+                                      msg.navTarget!.dateISO,
+                                      msg.navTarget!.subTabHint
+                                    );
+                                  }}
+                                  className="min-h-[32px] text-[12.5px] font-bold text-[#064E3B] dark:text-emerald-300 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                >
+                                  <span>
+                                    {msgLang === 'bn'
+                                      ? `${msg.navTarget.labelBn} খুলুন`
+                                      : `Open ${msg.navTarget.labelEn}`}
+                                  </span>
+                                  <ArrowRight className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+
+                              {msg.isUnknown && onNavigateSupport && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setIsOpen(false);
+                                    onNavigateSupport();
+                                  }}
+                                  className="min-h-[32px] text-[12.5px] font-bold text-amber-700 dark:text-amber-300 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                >
+                                  <HelpCircle className="w-3.5 h-3.5" />
+                                  <span>{isBn ? 'সাপোর্ট খুলুন' : 'Open Support'}</span>
+                                </button>
+                              )}
+                            </div>
+                          )}
+
+                          {!isAssistant && timeStr && (
+                            <div className="mt-1 text-right text-[10.5px] text-emerald-100/90">
+                              {timeStr}
+                            </div>
+                          )}
+
+                          {isAssistant && msg.quickReplies && msg.quickReplies.length > 0 && (
+                            <div className="mt-2.5 flex flex-wrap gap-1.5">
+                              {msg.quickReplies.map((qr) => (
+                                <button
+                                  key={qr}
+                                  type="button"
+                                  onClick={() => void askXona(qr, 'chat', { fromCall: false })}
+                                  className="min-h-[40px] px-3 rounded-full bg-[#ECFDF5] dark:bg-emerald-950/60 border border-[#A7F3D0] dark:border-emerald-800 text-[#064E3B] dark:text-emerald-200 text-[13px] font-bold cursor-pointer whitespace-nowrap"
+                                >
+                                  {qr}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  {pendingProposal && (
+                    <XonaActionCard
+                      key={pendingProposal.id}
+                      proposal={pendingProposal}
+                      todayISO={data.todayISO}
+                      lang={effectiveCardLang}
+                      profile={data.profile}
+                      isBusy={isExecutingAction}
+                      onConfirm={executeProposal}
+                      onCancel={handleCancelProposal}
+                      onFridayHolidayChoice={(p) =>
+                        executeProposal({
+                          ...p,
+                          kind: 'attendance',
+                          attendanceStatus: 'weekly_holiday',
+                          fridayChoiceNeeded: false,
+                          existingId: data.attendance.find((a) => a.date === p.date)?.id,
+                          previousRecord: data.attendance.find((a) => a.date === p.date),
+                        })
+                      }
+                    />
+                  )}
+
+                  {/* Fixed-height skeleton loading bubble (no layout jump!) */}
+                  {(isSending || isListening) && (
+                    <div
+                      data-testid="xona-loading-bubble"
+                      className="flex items-end gap-2 justify-start"
+                    >
+                      <span className="mb-1 shrink-0 hidden sm:inline-flex">
+                        <XonaAvatar size="sm" />
+                      </span>
+                      <div className="w-[210px] sm:w-[240px] min-h-[68px] px-4 py-3 rounded-[20px] rounded-bl-md bg-white dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 flex flex-col justify-center gap-2 shadow-[0_4px_14px_-8px_rgba(6,78,59,0.18)]">
+                        <div className="flex items-center gap-2 text-[13.5px] font-bold text-[#064E3B] dark:text-emerald-300">
+                          <span>
+                            {isListening
+                              ? isBn
+                                ? 'শুনছি'
+                                : 'Listening'
+                              : isBn
+                              ? 'ভাবছি'
+                              : 'Thinking'}
+                          </span>
+                          <span className="inline-flex items-center gap-1" aria-hidden="true">
+                            <span className="w-1.5 h-1.5 rounded-full bg-[#059669] dark:bg-emerald-400 xona-dot" />
+                            <span className="w-1.5 h-1.5 rounded-full bg-[#059669] dark:bg-emerald-400 xona-dot xona-dot-2" />
+                            <span className="w-1.5 h-1.5 rounded-full bg-[#059669] dark:bg-emerald-400 xona-dot xona-dot-3" />
+                          </span>
+                        </div>
+                        <div className="space-y-1.5" aria-hidden="true">
+                          <div className="h-2.5 w-full rounded-full bg-emerald-100/80 dark:bg-slate-700 wow-shimmer" />
+                          <div className="h-2.5 w-2/3 rounded-full bg-emerald-100/80 dark:bg-slate-700 wow-shimmer" />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                  <div ref={listEndRef} />
+                </div>
+
+                {/* Voice Error Notice */}
+                {voiceError && (
+                  <div className="px-4 py-2 bg-amber-50 dark:bg-amber-950/45 border-t border-amber-200 dark:border-amber-900 text-amber-900 dark:text-amber-200 text-[12.5px] font-medium shrink-0">
+                    {voiceError}
+                  </div>
+                )}
+
+                {/* Input Bar: 48px targets, spacious on 320px / 375px / 430px / desktop */}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void askXona(inputText, 'chat', { fromCall: false });
+                  }}
+                  className="px-3 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] bg-white dark:bg-slate-900 border-t border-[#D1FAE5] dark:border-slate-800 flex items-center gap-2 shrink-0"
+                >
+                  <button
+                    type="button"
+                    data-testid="xona-mic-btn"
+                    aria-label={
+                      isListening
+                        ? isBn
+                          ? 'শোনা বন্ধ করুন'
+                          : 'Stop listening'
+                        : isBn
+                        ? 'বাংলায় বলুন'
+                        : 'Speak in Bangla'
+                    }
+                    onClick={handleToggleSingleMic}
+                    className={`w-12 h-12 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                      isListening
+                        ? 'bg-rose-600 text-white'
+                        : 'bg-[#ECFDF5] dark:bg-emerald-950/60 border border-[#A7F3D0] dark:border-emerald-700 text-[#064E3B] dark:text-emerald-300 hover:bg-[#D1FAE5]'
+                    }`}
+                  >
+                    {isListening ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
+                  </button>
+
+                  <input
+                    type="text"
+                    data-testid="xona-text-input"
+                    placeholder={
+                      isListening
+                        ? isBn
+                          ? 'শুনছি… বলুন'
+                          : 'Listening…'
+                        : isBn
+                        ? 'লিখুন বা মাইক চাপুন…'
+                        : 'Type or tap mic…'
+                    }
+                    value={inputText}
+                    onChange={(e) => setInputText(e.target.value)}
+                    className="flex-1 min-w-0 h-12 px-4 rounded-full border border-[#D1FAE5] dark:border-slate-700 bg-[#FFFBF2] dark:bg-slate-800 text-[15px] text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500"
+                  />
+
+                  {isSending || isStreaming ? (
+                    <button
+                      type="button"
+                      data-testid="xona-stop-btn"
+                      onClick={stopStreaming}
+                      aria-label={isBn ? 'থামান' : 'Stop'}
+                      title={isBn ? 'উত্তর থামান' : 'Stop response'}
+                      className="h-12 px-3.5 rounded-full bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 text-white text-[13px] font-bold flex items-center justify-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap"
+                    >
+                      <Square className="w-3.5 h-3.5 fill-current shrink-0" />
+                      <span>{isBn ? 'থামান' : 'Stop'}</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="submit"
+                      data-testid="xona-send-btn"
+                      disabled={!inputText.trim()}
+                      aria-label={isBn ? 'পাঠান' : 'Send'}
+                      className="w-12 h-12 rounded-full bg-gradient-to-br from-[#064E3B] to-[#059669] hover:from-[#064E3B] hover:to-[#047857] disabled:opacity-40 text-white flex items-center justify-center shrink-0 cursor-pointer transition-opacity"
+                    >
+                      <Send className="w-4 h-4" />
+                    </button>
+                  )}
+                </form>
+              </>
             )}
-
-            {/* Input Bar (Voice Mic + Text Input + Send) */}
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                askXona(inputText);
-              }}
-              className="px-3 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] bg-white dark:bg-slate-900 border-t border-[#D1FAE5] dark:border-slate-800 flex items-center gap-2 shrink-0"
-            >
-              <button
-                type="button"
-                data-testid="xona-mic-btn"
-                aria-label={isListening ? (isBn ? 'শোনা বন্ধ করুন' : 'Stop listening') : isBn ? 'কণ্ঠে বলুন' : 'Voice input'}
-                onClick={handleToggleVoiceInput}
-                className={`w-11 h-11 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
-                  isListening
-                    ? 'bg-rose-600 text-white animate-pulse'
-                    : 'bg-[#ECFDF5] dark:bg-emerald-950/60 border border-[#A7F3D0] dark:border-emerald-800 text-[#064E3B] dark:text-emerald-300'
-                }`}
-              >
-                {isListening ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
-              </button>
-
-              <input
-                type="text"
-                data-testid="xona-text-input"
-                placeholder={
-                  isListening
-                    ? isBn
-                      ? 'শুনছি, বলুন...'
-                      : 'Listening...'
-                    : isBn
-                    ? 'যেমন: আজকে ২ ঘণ্টা ওভারটাইম / বাজার ৫০০'
-                    : 'e.g. 2h overtime today / food 500'
-                }
-                value={inputText}
-                onChange={(e) => setInputText(e.target.value)}
-                className="flex-1 min-w-0 min-h-[44px] px-3.5 rounded-full border border-[#D1FAE5] dark:border-slate-700 bg-[#FFFBF2] dark:bg-slate-800 text-[14px] text-slate-900 dark:text-white"
-              />
-
-              <button
-                type="submit"
-                data-testid="xona-send-btn"
-                disabled={!inputText.trim() || isSending}
-                aria-label={isBn ? 'পাঠান' : 'Send'}
-                className="w-11 h-11 rounded-full bg-[#059669] hover:bg-[#064E3B] disabled:opacity-45 text-white flex items-center justify-center shrink-0 cursor-pointer"
-              >
-                <Send className="w-4 h-4" />
-              </button>
-            </form>
           </div>
         </div>
       )}
@@ -1891,7 +3011,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       {pendingUndo && (
         <XonaUndoToast
           message={pendingUndo.message}
-          lang={lang}
+          lang={hasBengaliScript(pendingUndo.message) ? 'bn' : isBn ? 'bn' : 'en'}
           secondsLeft={pendingUndo.secondsLeft}
           isSheetOpen={isOpen}
           onUndo={handleRunUndo}

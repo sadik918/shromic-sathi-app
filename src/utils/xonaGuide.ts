@@ -12,6 +12,34 @@ export type XonaVoiceProfileId =
   | 'warm_female_en'
   | 'browser_default';
 
+export type XonaRichBlock =
+  | {
+      type: 'table';
+      title?: string;
+      headers: string[];
+      rows: Array<Array<string | number>>;
+      highlightLastRow?: boolean;
+    }
+  | {
+      type: 'progress';
+      label: string;
+      valueLabel: string;
+      percent: number;
+      tone?: 'emerald' | 'amber' | 'rose';
+      subtext?: string;
+    }
+  | {
+      type: 'mini_chart';
+      title: string;
+      items: Array<{
+        label: string;
+        value: number;
+        valueLabel: string;
+        percent: number;
+        tone?: 'emerald' | 'teal' | 'amber' | 'sky' | 'rose';
+      }>;
+    };
+
 export interface XonaVoiceOption {
   id: XonaVoiceProfileId;
   labelBn: string;
@@ -542,15 +570,30 @@ export function resolveActiveXonaGuide(
   return direct || XONA_TAB_GUIDES[0];
 }
 
-/** Formats a clear, structured guide answer (What it is + Step-by-step + Example). */
+function emphasizeStepLead(step: string): string {
+  const clean = step.trim();
+  const colonIdx = clean.indexOf(':');
+  if (colonIdx > 0 && colonIdx <= 34) {
+    return `**${clean.slice(0, colonIdx + 1)}**${clean.slice(colonIdx + 1)}`;
+  }
+  const dashIdx = clean.indexOf('—');
+  if (dashIdx > 0 && dashIdx <= 34) {
+    return `**${clean.slice(0, dashIdx).trim()}** — ${clean.slice(dashIdx + 1).trim()}`;
+  }
+  return clean;
+}
+
+/** Formats a clear, structured rich guide answer (Headings + Bold steps + Quote example). */
 export function formatXonaGuideReply(guide: XonaTabGuide, lang: 'bn' | 'en'): string {
   if (lang === 'en') {
-    const steps = guide.stepsEn.map((s, i) => `${i + 1}. ${s}`).join('\n');
-    return `${guide.labelEn} — What is it?\n${guide.whatIsEn}\n\nHow to use step by step:\n${steps}\n\n${guide.exampleEn}`;
+    const steps = guide.stepsEn.map((s, i) => `${i + 1}. ${emphasizeStepLead(s)}`).join('\n');
+    return `### ${guide.labelEn} — What is it?\n${guide.whatIsEn}\n\n### Step-by-step guide\n${steps}\n\n> ${guide.exampleEn}`;
   }
   const bnNums = ['১', '২', '৩', '৪', '৫'];
-  const steps = guide.stepsBn.map((s, i) => `${bnNums[i] || i + 1}. ${s}`).join('\n');
-  return `${guide.labelBn} — এটা কী?\n${guide.whatIsBn}\n\nধাপে ধাপে ব্যবহার:\n${steps}\n\n${guide.exampleBn}`;
+  const steps = guide.stepsBn
+    .map((s, i) => `${bnNums[i] || i + 1}. ${emphasizeStepLead(s)}`)
+    .join('\n');
+  return `### ${guide.labelBn} — এটা কী?\n${guide.whatIsBn}\n\n### ধাপে ধাপে ব্যবহার\n${steps}\n\n> ${guide.exampleBn}`;
 }
 
 /**
@@ -794,35 +837,104 @@ export function resolveGuideNavTarget(
 
 /**
  * Ensures TTS pronounces the assistant name as "জোনা" (NOT "সোনা" or "Zonal/Xona").
- * Also strips heavy markdown punctuation so spoken output sounds soft and natural.
+ * Also strips markdown syntax (headings, bold, tables, dividers, quotes, bullets)
+ * so spoken output sounds soft, clean, and natural.
  */
 export function normalizeTextForXonaTts(text: string): string {
   return String(text || '')
     .replace(/\b[Xx]ona\b/g, 'জোনা')
     .replace(/সোনা/g, 'জোনা')
+    // Remove markdown table separator rows and divider rules
+    .replace(/^\s*\|?[\s:|\-]{3,}\|?\s*$/gm, ' ')
+    .replace(/^\s*[-*_]{3,}\s*$/gm, ' ')
+    // Strip markdown heading markers, blockquotes, list markers, and pipes
+    .replace(/^\s{0,3}#{1,6}\s*/gm, '')
+    .replace(/^\s*>\s?/gm, '')
+    .replace(/^\s*[-*•]\s+/gm, '')
+    .replace(/\|/g, ', ')
     .replace(/[*#_`~]/g, '')
     .replace(/https?:\/\/\S+/g, '')
+    .replace(/,\s*,+/g, ',')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
-/** Picks the best available soft female browser SpeechSynthesisVoice for the selected profile. */
+/**
+ * Splits a growing streamed reply into completed sentences ready to speak aloud
+ * immediately while keeping the unfinished trailing fragment buffered.
+ */
+export function splitReadySentences(
+  fullText: string,
+  consumedLength: number,
+  flushAll = false
+): { ready: string[]; nextConsumed: number } {
+  const safeStart = Math.max(0, Math.min(consumedLength, fullText.length));
+  const pending = fullText.slice(safeStart);
+  if (!pending) return { ready: [], nextConsumed: safeStart };
+
+  const ready: string[] = [];
+  let cursor = 0;
+
+  // Match sentence-ending punctuation (।, ., !, ?) followed by whitespace/newline, or a blank/newline break
+  const boundaryRe = /([।!?]|\.(?=\s|\n|$))\s+|\n+/g;
+  let match: RegExpExecArray | null;
+  while ((match = boundaryRe.exec(pending)) !== null) {
+    const endIdx = match.index + match[0].length;
+    const rawSlice = pending.slice(cursor, endIdx).trim();
+    const cleaned = normalizeTextForXonaTts(rawSlice);
+    if (cleaned.length >= 2) {
+      ready.push(cleaned);
+    }
+    cursor = endIdx;
+  }
+
+  if (flushAll && cursor < pending.length) {
+    const cleanedTail = normalizeTextForXonaTts(pending.slice(cursor));
+    if (cleanedTail.length >= 1) {
+      ready.push(cleanedTail);
+    }
+    cursor = pending.length;
+  }
+
+  return { ready, nextConsumed: safeStart + cursor };
+}
+
+/** Picks the best available soft female browser SpeechSynthesisVoice, prioritizing Bangla female voices when speaking Bangla. */
 export function pickXonaFemaleVoice(
   voices: SpeechSynthesisVoice[],
-  profileId: XonaVoiceProfileId
+  profileId: XonaVoiceProfileId,
+  spokenLang?: 'bn' | 'en'
 ): SpeechSynthesisVoice | null {
   if (!Array.isArray(voices) || voices.length === 0) return null;
   const profile = XONA_VOICE_OPTIONS.find((v) => v.id === profileId) || XONA_VOICE_OPTIONS[0];
-  const femaleHint = /(female|woman|zira|samantha|kalpana|heera|nabila|tanisha|priya|aditi|lekha|veena|shreya|neerja|natural|neural)/i;
+  const femaleHint = /(female|woman|girl|zira|samantha|nabanita|tanisha|kalpana|heera|nabila|priya|aditi|lekha|veena|shreya|neerja|natural|neural)/i;
 
-  const langPrefix = profile.langPref.toLowerCase().split('-')[0];
+  const isBanglaTarget = spokenLang === 'bn' || (!spokenLang && profile.langPref.toLowerCase().startsWith('bn'));
+
+  if (spokenLang === 'bn') {
+    const isBnVoice = (v: SpeechSynthesisVoice) =>
+      v.lang.toLowerCase().startsWith('bn') || /(bangla|bengali|বাংলা)/i.test(`${v.name} ${v.voiceURI}`);
+    const bnBD = voices.filter((v) => v.lang.toLowerCase() === 'bn-bd');
+    const bnAny = voices.filter(isBnVoice);
+    const findFemaleFirst = (pool: SpeechSynthesisVoice[]) =>
+      pool.find((v) => femaleHint.test(`${v.name} ${v.voiceURI}`)) || pool[0] || null;
+    // Never fall back to an English voice when speaking Bangla — return null so utter.lang='bn-BD' applies cleanly.
+    return findFemaleFirst(bnBD) || findFemaleFirst(bnAny) || null;
+  }
+
+  const targetPref = spokenLang === 'en' ? 'en-US' : profile.langPref;
+  const langPrefix = targetPref.toLowerCase().split('-')[0];
   const exactLangVoices = voices.filter(
-    (v) => v.lang.toLowerCase() === profile.langPref.toLowerCase()
+    (v) => v.lang.toLowerCase() === targetPref.toLowerCase()
   );
   const sameLangVoices = voices.filter((v) => v.lang.toLowerCase().startsWith(langPrefix));
 
   const findPreferred = (pool: SpeechSynthesisVoice[]) =>
     pool.find((v) => femaleHint.test(`${v.name} ${v.voiceURI}`)) || pool[0] || null;
+
+  if (isBanglaTarget) {
+    return findPreferred(exactLangVoices) || findPreferred(sameLangVoices) || null;
+  }
 
   return (
     findPreferred(exactLangVoices) ||
@@ -832,3 +944,110 @@ export function pickXonaFemaleVoice(
     null
   );
 }
+
+/** True when the given text contains any Bengali characters. */
+export function hasBengaliScript(text: string): boolean {
+  return /[\u0980-\u09FF]/.test(String(text || ''));
+}
+
+/** Generates warm, varied Bangla-first greeting copy referencing the current tab and optional worker first name. */
+export function buildXonaGreeting(params: {
+  guideLabelBn: string;
+  guideLabelEn: string;
+  lang: 'bn' | 'en';
+  userName?: string;
+  seed?: number;
+}): string {
+  const { guideLabelBn, guideLabelEn, lang, userName, seed = 0 } = params;
+  const firstName = (userName || '').trim().split(/\s+/)[0] || '';
+  const idx = Math.abs(seed) % 3;
+
+  if (lang === 'en') {
+    const greetingsEn = [
+      `Hello${firstName ? ` ${firstName}` : ''}! I'm ${XONA_ASSISTANT_NAME_BN}. You're on "${guideLabelEn}" — how can I help right now?`,
+      `Hi${firstName ? ` ${firstName}` : ''}! I'm ${XONA_ASSISTANT_NAME_BN}, ready to help with "${guideLabelEn}". Ask by chat or voice!`,
+      `Welcome back${firstName ? ` ${firstName}` : ''}! Ask me anything about "${guideLabelEn}" or tap Talk to speak with me.`,
+    ];
+    return greetingsEn[idx];
+  }
+
+  const namePart = firstName ? ` ${firstName}` : '';
+  const greetingsBn = [
+    `আসসালামু আলাইকুম${namePart}! আমি ${XONA_ASSISTANT_NAME_BN}। আপনি এখন "${guideLabelBn}" পাতায় আছেন — বলুন, আজ কী সাহায্য করবো?`,
+    `নমস্কার ও সালাম${namePart}! আমি ${XONA_ASSISTANT_NAME_BN}। "${guideLabelBn}" নিয়ে কোনো প্রশ্ন থাকলে লিখুন অথবা কথা বলুন বাটনে চাপ দিন।`,
+    `কেমন আছেন${namePart}? আমি ${XONA_ASSISTANT_NAME_BN} — এখন "${guideLabelBn}" পাতায় আছি। বলুন, কোন হিসাব বা গাইড দরকার?`,
+  ];
+  return greetingsBn[idx];
+}
+
+/** Warm, varied save completion message with natural follow-up question (Bangla default). */
+export function buildXonaSavedReply(summary: string, lang: 'bn' | 'en', seed = 0): string {
+  const idx = Math.abs(seed) % 3;
+  if (lang === 'en') {
+    const variants = [
+      `All set! ${summary}. Need anything else?`,
+      `Done and saved — ${summary}. You can undo below if anything looks off.`,
+      `Saved! ${summary}. Let me know if you want to log more.`,
+    ];
+    return variants[idx];
+  }
+  const variants = [
+    `হয়ে গেছে! ${summary}। আর কিছু যোগ করবো?`,
+    `দারুণ, সেভ করে দিয়েছি — ${summary}। ভুল হলে নিচে থেকে ফেরাতে পারবেন।`,
+    `ঠিক আছে, লিখে রেখেছি: ${summary}। এরপর কী করবো বলুন?`,
+  ];
+  return variants[idx];
+}
+
+/** Warm, varied cancel reply (Bangla default). */
+export function buildXonaCancelReply(lang: 'bn' | 'en', seed = 0): string {
+  const idx = Math.abs(seed) % 2;
+  if (lang === 'en') {
+    return idx === 0
+      ? 'Okay, cancelled — nothing was saved. Let me know if you want to try again.'
+      : 'No problem, I left it unsaved. What else can I help with?';
+  }
+  return idx === 0
+    ? 'ঠিক আছে, বাতিল করলাম — কিছুই সেভ হয়নি। অন্য কিছু লাগলে বলুন।'
+    : 'কোনো সমস্যা নেই, সেভ করিনি। চাইলে আবার অন্যভাবে বলতে পারেন।';
+}
+
+export const XONA_VISIBILITY_EVENT = 'shromik-xona-visibility-updated';
+
+/** Per-user localStorage key for whether the floating জোনা button is minimized to its edge tab. */
+export function getXonaHiddenStorageKey(userId?: string | null): string {
+  return `shromik_sathi_xona_hidden_${userId || 'guest'}`;
+}
+
+/** Reads persisted hidden preference (checks localStorage first, then falls back to legacy sessionStorage). */
+export function readXonaHiddenPreference(userId?: string | null): boolean {
+  const key = getXonaHiddenStorageKey(userId);
+  try {
+    const val = localStorage.getItem(key);
+    if (val === 'true') return true;
+    if (val === 'false') return false;
+    return sessionStorage.getItem(key) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+/** Persists hidden preference to localStorage (survives reload) and notifies active listeners immediately. */
+export function writeXonaHiddenPreference(userId: string | null | undefined, hidden: boolean): void {
+  const key = getXonaHiddenStorageKey(userId);
+  try {
+    localStorage.setItem(key, hidden ? 'true' : 'false');
+    sessionStorage.removeItem(key);
+  } catch {
+    // ignore storage quota errors
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent(XONA_VISIBILITY_EVENT, {
+        detail: { userId: userId || 'guest', hidden },
+      })
+    );
+  }
+}
+
+

@@ -36,7 +36,7 @@ import {
   toEnglishDigits,
 } from './calculations';
 import { formatDateWithWeekday, getWeekdayName } from './i18n';
-import { isXonaGuideQuestion } from './xonaGuide';
+import { isXonaGuideQuestion, type XonaRichBlock } from './xonaGuide';
 
 export type XonaActionKind =
   | 'overtime'
@@ -124,7 +124,14 @@ export interface XonaClarificationPrompt {
 
 export type XonaIntentResult =
   | { type: 'action'; proposal: XonaActionProposal }
-  | { type: 'query'; replyBn: string; replyEn: string; hasData: boolean; navigate?: XonaNavigateTarget }
+  | {
+      type: 'query';
+      replyBn: string;
+      replyEn: string;
+      hasData: boolean;
+      navigate?: XonaNavigateTarget;
+      richBlocks?: XonaRichBlock[];
+    }
   | { type: 'navigate'; target: XonaNavigateTarget; replyBn: string; replyEn: string }
   | {
       type: 'protected_guide';
@@ -846,25 +853,73 @@ function buildQueryResponse(
       : null;
 
     const salPartBn = salSummary
-      ? `, আনুমানিক প্রাপ্য ${formatBDT(salSummary.totals.estimatedNetPayable, 'bn')}`
+      ? `, আনুমানিক প্রাপ্য **${formatBDT(salSummary.totals.estimatedNetPayable, 'bn')}**`
       : '';
     const salPartEn = salSummary
-      ? `, Est. net ${formatBDT(salSummary.totals.estimatedNetPayable, 'en')}`
+      ? `, Est. net **${formatBDT(salSummary.totals.estimatedNetPayable, 'en')}**`
       : '';
+
+    const reportBlocks: XonaRichBlock[] = [
+      {
+        type: 'table',
+        title: `${monthLabelBn} — সারসংক্ষেপ`,
+        headers: ['বিবরণ', 'হিসাব'],
+        rows: [
+          ['উপস্থিত', `${toBengaliDigits(att.presentDays)} দিন`],
+          ['অনুপস্থিত', `${toBengaliDigits(att.absentDays)} দিন`],
+          ['ওভারটাইম', formatExactHours(otSum.monthlyHours, 'bn')],
+          ...(salSummary
+            ? [['আনুমানিক বেতন', formatBDT(salSummary.totals.estimatedNetPayable, 'bn')]]
+            : []),
+          ['মোট খরচ', formatBDT(totalExp, 'bn')],
+        ],
+        highlightLastRow: true,
+      },
+    ];
+
+    if (monthExp.length > 0 && totalExp > 0) {
+      const catMap = new Map<ExpenseCategory, number>();
+      for (const e of monthExp) {
+        const cat = (e.category || 'other') as ExpenseCategory;
+        catMap.set(cat, roundCurrency((catMap.get(cat) || 0) + (Number(e.amount) || 0)));
+      }
+      const tones: Array<'emerald' | 'teal' | 'amber' | 'sky' | 'rose'> = [
+        'emerald',
+        'teal',
+        'amber',
+        'sky',
+        'rose',
+      ];
+      const sorted = Array.from(catMap.entries())
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 5);
+      reportBlocks.push({
+        type: 'mini_chart',
+        title: 'খরচের খাতভিত্তিক চিত্র',
+        items: sorted.map(([cat, amt], idx) => ({
+          label: getExpenseCategoryLabel(cat, 'bn'),
+          value: amt,
+          valueLabel: formatBDT(amt, 'bn'),
+          percent: Math.round((amt / totalExp) * 100),
+          tone: tones[idx % tones.length],
+        })),
+      });
+    }
 
     return {
       type: 'query',
       hasData: true,
-      replyBn: `${monthLabelBn} মাসের রিপোর্ট: উপস্থিত ${toBengaliDigits(
+      replyBn: `### ${monthLabelBn} মাসের রিপোর্ট\nউপস্থিত **${toBengaliDigits(
         att.presentDays
-      )} দিন, ওভারটাইম ${formatExactHours(otSum.monthlyHours, 'bn')}${salPartBn}, মোট খরচ ${formatBDT(
+      )} দিন**, ওভারটাইম **${formatExactHours(otSum.monthlyHours, 'bn')}**${salPartBn}, মোট খরচ **${formatBDT(
         totalExp,
         'bn'
-      )}।`,
-      replyEn: `${monthLabelEn} report: Present ${att.presentDays}d, Overtime ${formatExactHours(
+      )}**।`,
+      replyEn: `### ${monthLabelEn} Report\nPresent **${att.presentDays}d**, Overtime **${formatExactHours(
         otSum.monthlyHours,
         'en'
-      )}${salPartEn}, Expenses ${formatBDT(totalExp, 'en')}.`,
+      )}**${salPartEn}, Expenses **${formatBDT(totalExp, 'en')}**.`,
+      richBlocks: reportBlocks,
       navigate: { tab: 'more', sub: 'reports', labelBn: 'রিপোর্ট', labelEn: 'Reports' },
     };
   }
@@ -887,14 +942,14 @@ function buildQueryResponse(
       return {
         type: 'query',
         hasData: true,
-        replyBn: `${formatXonaShortDate(snapshot.todayISO, snapshot.todayISO, 'bn')}: ওভারটাইম ${formatExactHours(
+        replyBn: `${formatXonaShortDate(snapshot.todayISO, snapshot.todayISO, 'bn')}: ওভারটাইম **${formatExactHours(
           sum.dailyHours,
           'bn'
-        )}, আনুমানিক আয় ${formatBDT(sum.dailyEarnings, 'bn')}।`,
-        replyEn: `${formatXonaShortDate(snapshot.todayISO, snapshot.todayISO, 'en')}: Overtime ${formatExactHours(
+        )}**, আনুমানিক আয় **${formatBDT(sum.dailyEarnings, 'bn')}**।`,
+        replyEn: `${formatXonaShortDate(snapshot.todayISO, snapshot.todayISO, 'en')}: Overtime **${formatExactHours(
           sum.dailyHours,
           'en'
-        )}, estimated ${formatBDT(sum.dailyEarnings, 'en')}.`,
+        )}**, estimated **${formatBDT(sum.dailyEarnings, 'en')}**.`,
         navigate: { tab: 'overtime', labelBn: 'ওভারটাইম দেখুন', labelEn: 'Open Overtime' },
       };
     }
@@ -912,16 +967,29 @@ function buildQueryResponse(
     return {
       type: 'query',
       hasData: true,
-      replyBn: `${monthLabelBn} মাসে মোট ওভারটাইম: ${formatExactHours(
+      replyBn: `${monthLabelBn} মাসে মোট ওভারটাইম: **${formatExactHours(
         sum.monthlyHours,
         'bn'
-      )} (${toBengaliDigits(otRecords.length)} দিন), আনুমানিক আয় ${formatBDT(
+      )}** (${toBengaliDigits(otRecords.length)} দিন), আনুমানিক আয় **${formatBDT(
         sum.monthlyEarnings,
         'bn'
-      )}।`,
-      replyEn: `${monthLabelEn} total overtime: ${formatExactHours(sum.monthlyHours, 'en')} (${
+      )}**।`,
+      replyEn: `${monthLabelEn} total overtime: **${formatExactHours(sum.monthlyHours, 'en')}** (${
         otRecords.length
-      } days), estimated ${formatBDT(sum.monthlyEarnings, 'en')}.`,
+      } days), estimated **${formatBDT(sum.monthlyEarnings, 'en')}**.`,
+      richBlocks: [
+        {
+          type: 'table',
+          title: `${monthLabelBn} — ওভারটাইম হিসাব`,
+          headers: ['বিবরণ', 'মান'],
+          rows: [
+            ['মোট দিন', `${toBengaliDigits(otRecords.length)} দিন`],
+            ['মোট ঘণ্টা', formatExactHours(sum.monthlyHours, 'bn')],
+            ['আনুমানিক আয়', formatBDT(sum.monthlyEarnings, 'bn')],
+          ],
+          highlightLastRow: true,
+        },
+      ],
       navigate: { tab: 'overtime', labelBn: 'ওভারটাইম দেখুন', labelEn: 'Open Overtime' },
     };
   }
@@ -939,17 +1007,40 @@ function buildQueryResponse(
       };
     }
     const att = summarizeAttendanceForMonth(monthAtt);
+    const totalMarked = Math.max(1, att.presentDays + att.lateDays + att.absentDays);
+    const attRate = Math.round(((att.presentDays + att.lateDays) / totalMarked) * 100);
     return {
       type: 'query',
       hasData: true,
-      replyBn: `${monthLabelBn} মাসের হাজিরা: উপস্থিত ${toBengaliDigits(
+      replyBn: `${monthLabelBn} মাসের হাজিরা: উপস্থিত **${toBengaliDigits(
         att.presentDays
-      )} দিন, দেরি ${toBengaliDigits(att.lateDays)} দিন, অনুপস্থিত ${toBengaliDigits(
+      )} দিন**, দেরি **${toBengaliDigits(att.lateDays)} দিন**, অনুপস্থিত **${toBengaliDigits(
         att.absentDays
-      )} দিন, ছুটি ${toBengaliDigits(att.approvedLeaveDays)} দিন, সাপ্তাহিক ছুটি ${toBengaliDigits(
+      )} দিন**, ছুটি **${toBengaliDigits(att.approvedLeaveDays)} দিন**, সাপ্তাহিক ছুটি **${toBengaliDigits(
         att.weeklyHolidays
-      )} দিন।`,
-      replyEn: `${monthLabelEn} attendance: Present ${att.presentDays}d, Late ${att.lateDays}d, Absent ${att.absentDays}d, Leave ${att.approvedLeaveDays}d, Weekly holiday ${att.weeklyHolidays}d.`,
+      )} দিন**।`,
+      replyEn: `${monthLabelEn} attendance: Present **${att.presentDays}d**, Late **${att.lateDays}d**, Absent **${att.absentDays}d**, Leave **${att.approvedLeaveDays}d**, Weekly holiday **${att.weeklyHolidays}d**.`,
+      richBlocks: [
+        {
+          type: 'table',
+          title: `${monthLabelBn} — হাজিরার সারাংশ`,
+          headers: ['অবস্থা', 'দিন'],
+          rows: [
+            ['উপস্থিত', `${toBengaliDigits(att.presentDays)} দিন`],
+            ['দেরি', `${toBengaliDigits(att.lateDays)} দিন`],
+            ['অনুপস্থিত', `${toBengaliDigits(att.absentDays)} দিন`],
+            ['অনুমোদিত ছুটি', `${toBengaliDigits(att.approvedLeaveDays)} দিন`],
+            ['সাপ্তাহিক ছুটি', `${toBengaliDigits(att.weeklyHolidays)} দিন`],
+          ],
+        },
+        {
+          type: 'progress',
+          label: 'উপস্থিতির হার',
+          valueLabel: `${toBengaliDigits(attRate)}%`,
+          percent: attRate,
+          tone: attRate >= 85 ? 'emerald' : attRate >= 65 ? 'amber' : 'rose',
+        },
+      ],
       navigate: { tab: 'attendance', labelBn: 'হাজিরা দেখুন', labelEn: 'Open Attendance' },
     };
   }
@@ -984,23 +1075,56 @@ function buildQueryResponse(
     });
     const netPayable = salSummary.totals.estimatedNetPayable;
     const paySummary = summarizeMonthlyPayments(netPayable, monthPayments);
+    const receivedPct =
+      netPayable > 0 ? Math.min(100, Math.round((paySummary.totalReceived / netPayable) * 100)) : 0;
+
+    const salBlocks: XonaRichBlock[] = [
+      {
+        type: 'table',
+        title: `${monthLabelBn} — বেতন বিশ্লেষণ`,
+        headers: ['বিবরণ', 'টাকা'],
+        rows: [
+          ['মূল ও ভাতা (মোট)', formatBDT(salSummary.wageBase, 'bn')],
+          ['ওভারটাইম আয়', formatBDT(otSum.monthlyEarnings, 'bn')],
+          ...(salSummary.deductionsTotal > 0
+            ? [['মোট কর্তন', `-${formatBDT(salSummary.deductionsTotal, 'bn')}`]]
+            : []),
+          ['আনুমানিক প্রাপ্য', formatBDT(netPayable, 'bn')],
+          ['প্রাপ্ত', formatBDT(paySummary.totalReceived, 'bn')],
+          ['বাকি', formatBDT(paySummary.outstandingBalance, 'bn')],
+        ],
+        highlightLastRow: true,
+      },
+    ];
+    if (netPayable > 0) {
+      salBlocks.push({
+        type: 'progress',
+        label: 'বেতন প্রাপ্তির অগ্রগতি',
+        valueLabel: `${toBengaliDigits(receivedPct)}%`,
+        percent: receivedPct,
+        tone: receivedPct >= 100 ? 'emerald' : receivedPct > 0 ? 'amber' : 'emerald',
+        subtext: `প্রাপ্ত ${formatBDT(paySummary.totalReceived, 'bn')} / প্রাপ্য ${formatBDT(netPayable, 'bn')}`,
+      });
+    }
+
     return {
       type: 'query',
       hasData: true,
-      replyBn: `${monthLabelBn} মাসের বেতন: আনুমানিক প্রাপ্য ${formatBDT(
+      replyBn: `${monthLabelBn} মাসের বেতন: আনুমানিক প্রাপ্য **${formatBDT(
         netPayable,
         'bn'
-      )}, পেয়েছেন ${formatBDT(paySummary.totalReceived, 'bn')}, বাকি ${formatBDT(
+      )}**, পেয়েছেন **${formatBDT(paySummary.totalReceived, 'bn')}**, বাকি **${formatBDT(
         paySummary.outstandingBalance,
         'bn'
-      )} (ওভারটাইমসহ)।`,
-      replyEn: `${monthLabelEn} salary: Net payable ${formatBDT(
+      )}** (ওভারটাইমসহ)।`,
+      replyEn: `${monthLabelEn} salary: Net payable **${formatBDT(
         netPayable,
         'en'
-      )}, Received ${formatBDT(paySummary.totalReceived, 'en')}, Due ${formatBDT(
+      )}**, Received **${formatBDT(paySummary.totalReceived, 'en')}**, Due **${formatBDT(
         paySummary.outstandingBalance,
         'en'
-      )} (incl. OT).`,
+      )}** (incl. OT).`,
+      richBlocks: salBlocks,
       navigate: { tab: 'salary', labelBn: 'বেতন ট্যাব খুলুন', labelEn: 'Open Salary' },
     };
   }
@@ -1026,23 +1150,67 @@ function buildQueryResponse(
     }
 
     const total = roundCurrency(filtered.reduce((acc, e) => acc + (Number(e.amount) || 0), 0));
+    const expBlocks: XonaRichBlock[] = [];
+    if (total > 0) {
+      const catMap = new Map<ExpenseCategory, number>();
+      for (const e of filtered) {
+        const cat = (e.category || 'other') as ExpenseCategory;
+        catMap.set(cat, roundCurrency((catMap.get(cat) || 0) + (Number(e.amount) || 0)));
+      }
+      const tones: Array<'emerald' | 'teal' | 'amber' | 'sky' | 'rose'> = [
+        'emerald',
+        'teal',
+        'amber',
+        'sky',
+        'rose',
+      ];
+      expBlocks.push({
+        type: 'mini_chart',
+        title: isTodayScope ? 'আজকের খরচের খাত' : `${monthLabelBn} — খরচের খাত`,
+        items: Array.from(catMap.entries())
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 5)
+          .map(([cat, amt], idx) => ({
+            label: getExpenseCategoryLabel(cat, 'bn'),
+            value: amt,
+            valueLabel: formatBDT(amt, 'bn'),
+            percent: Math.round((amt / total) * 100),
+            tone: tones[idx % tones.length],
+          })),
+      });
+    }
+
+    const budgetTarget = Number(snapshot.profile.monthlyBudgetTarget) || 0;
+    if (!isTodayScope && budgetTarget > 0) {
+      const pct = Math.round((total / budgetTarget) * 100);
+      expBlocks.push({
+        type: 'progress',
+        label: 'মাসিক বাজেট ব্যবহার',
+        valueLabel: `${toBengaliDigits(pct)}%`,
+        percent: pct,
+        tone: pct >= 95 ? 'rose' : pct >= 75 ? 'amber' : 'emerald',
+        subtext: `খরচ ${formatBDT(total, 'bn')} / বাজেট ${formatBDT(budgetTarget, 'bn')}`,
+      });
+    }
+
     return {
       type: 'query',
       hasData: true,
       replyBn: isTodayScope
-        ? `${formatXonaShortDate(snapshot.todayISO, snapshot.todayISO, 'bn')} মোট খরচ: ${formatBDT(
+        ? `${formatXonaShortDate(snapshot.todayISO, snapshot.todayISO, 'bn')} মোট খরচ: **${formatBDT(
             total,
             'bn'
-          )} (${toBengaliDigits(filtered.length)}টি এন্ট্রি)।`
-        : `${monthLabelBn} মাসে মোট খরচ: ${formatBDT(total, 'bn')} (${toBengaliDigits(
+          )}** (${toBengaliDigits(filtered.length)}টি এন্ট্রি)।`
+        : `${monthLabelBn} মাসে মোট খরচ: **${formatBDT(total, 'bn')}** (${toBengaliDigits(
             filtered.length
           )}টি এন্ট্রি)।`,
       replyEn: isTodayScope
-        ? `${formatXonaShortDate(snapshot.todayISO, snapshot.todayISO, 'en')} total expense: ${formatBDT(
+        ? `${formatXonaShortDate(snapshot.todayISO, snapshot.todayISO, 'en')} total expense: **${formatBDT(
             total,
             'en'
-          )} (${filtered.length} entries).`
-        : `${monthLabelEn} total expense: ${formatBDT(total, 'en')} (${filtered.length} entries).`,
+          )}** (${filtered.length} entries).`
+        : `${monthLabelEn} total expense: **${formatBDT(total, 'en')}** (${filtered.length} entries).`,
+      richBlocks: expBlocks,
       navigate: { tab: 'expenses', labelBn: 'হিসাব দেখুন', labelEn: 'Open Accounts' },
     };
   }
@@ -1063,14 +1231,26 @@ function buildQueryResponse(
     return {
       type: 'query',
       hasData: true,
-      replyBn: `ধার-দেনার হিসাব: আপনি পাবেন ${formatBDT(
+      replyBn: `ধার-দেনার হিসাব: আপনি পাবেন **${formatBDT(
         sum.totalToReceive,
         'bn'
-      )}, আপনি দেবেন ${formatBDT(sum.totalToRepay, 'bn')}।`,
-      replyEn: `Loan summary: Receivable ${formatBDT(sum.totalToReceive, 'en')}, Payable ${formatBDT(
+      )}**, আপনি দেবেন **${formatBDT(sum.totalToRepay, 'bn')}**।`,
+      replyEn: `Loan summary: Receivable **${formatBDT(sum.totalToReceive, 'en')}**, Payable **${formatBDT(
         sum.totalToRepay,
         'en'
-      )}.`,
+      )}**.`,
+      richBlocks: [
+        {
+          type: 'table',
+          title: 'ধার-দেনার সারসংক্ষেপ',
+          headers: ['ধরন', 'টাকা'],
+          rows: [
+            ['আপনি পাবেন', formatBDT(sum.totalToReceive, 'bn')],
+            ['আপনি দেবেন', formatBDT(sum.totalToRepay, 'bn')],
+          ],
+          highlightLastRow: false,
+        },
+      ],
       navigate: { tab: 'expenses', sub: 'personal_loans', labelBn: 'ধার-দেনা দেখুন', labelEn: 'Open Loans' },
     };
   }
@@ -1373,14 +1553,27 @@ export function parseXonaIntent(
   const protectedRes = detectProtectedSettingsIntent(normalized);
   if (protectedRes) return protectedRes;
 
-  // 2. Navigation intents
+  // 2. Navigation intents (natural, friendly replies — never robotic "Opened Attendance." stubs!)
   const navTarget = detectNavigationTarget(normalized);
   if (navTarget) {
+    const variant = text.length % 3;
+    const replyBn =
+      variant === 0
+        ? `ঠিক আছে, আপনার জন্য ${navTarget.labelBn} পাতাটা খুলে দিলাম। এখানে কিছু বুঝতে চাইলে বলবেন!`
+        : variant === 1
+        ? `এই নিন, ${navTarget.labelBn} পাতা খুলে দিলাম — কোনো সাহায্য লাগলে জানাবেন।`
+        : `চলে এসেছি ${navTarget.labelBn} পাতায়! কী করতে চান বলুন।`;
+    const replyEn =
+      variant === 0
+        ? `Here you go — I took you to ${navTarget.labelEn}. Let me know if you need help here!`
+        : variant === 1
+        ? `Sure thing, you're now on ${navTarget.labelEn}. Ask me anytime if you'd like guidance.`
+        : `Switched over to ${navTarget.labelEn}. What would you like to do here?`;
     return {
       type: 'navigate',
       target: navTarget,
-      replyBn: `${navTarget.labelBn} ট্যাব খুলে দিলাম।`,
-      replyEn: `Opened ${navTarget.labelEn}.`,
+      replyBn,
+      replyEn,
     };
   }
 

@@ -6,13 +6,22 @@ import {
   XONA_TAB_GUIDES,
   XONA_UNKNOWN_REPLY_BN,
   answerXonaFromInAppGuide,
+  buildXonaCancelReply,
+  buildXonaGreeting,
+  buildXonaSavedReply,
   detectXonaReplyLanguage,
+  formatXonaGuideReply,
+  getXonaHiddenStorageKey,
+  hasBengaliScript,
   isXonaGuideQuestion,
   isXonaNavStubReply,
   normalizeTextForXonaTts,
   pickXonaFemaleVoice,
+  readXonaHiddenPreference,
   resolveActiveXonaGuide,
   resolveGuideNavTarget,
+  splitReadySentences,
+  writeXonaHiddenPreference,
 } from './xonaGuide.ts';
 import {
   buildXonaAdminStatus,
@@ -282,5 +291,121 @@ test('Prompt 57: attendance guide includes what it is, date pick, statuses, over
   assert.equal(isXonaGuideQuestion('আমার বেতন কত?'), false);
   assert.equal(isXonaGuideQuestion('হাজিরা কয়দিন?'), false);
 });
+
+test('Prompt 58: Bangla voice picker never falls back to English and natural reply helpers vary warmly in Bangla', () => {
+  const mixedVoices = [
+    { name: 'Google US English Female', lang: 'en-US', voiceURI: 'en-female' },
+    { name: 'Microsoft Nabanita Online (Natural) - Bangla', lang: 'bn-BD', voiceURI: 'bn-nabanita' },
+    { name: 'Bangla Male', lang: 'bn-BD', voiceURI: 'bn-male' },
+  ] as unknown as SpeechSynthesisVoice[];
+
+  // Even if profile was warm_female_en, speaking Bangla MUST pick the bn-BD female voice!
+  const pickedBn = pickXonaFemaleVoice(mixedVoices, 'warm_female_en', 'bn');
+  assert.equal(pickedBn?.lang, 'bn-BD');
+  assert.ok(pickedBn?.name.includes('Nabanita'));
+
+  // If only English voices are installed, return null instead of forcing English voice on Bangla text
+  const englishOnly = [
+    { name: 'Google US English Female', lang: 'en-US', voiceURI: 'en-female' },
+  ] as unknown as SpeechSynthesisVoice[];
+  assert.equal(pickXonaFemaleVoice(englishOnly, 'soft_female_bn', 'bn'), null);
+
+  assert.equal(hasBengaliScript('হাজিরা ও ওভারটাইম'), true);
+  assert.equal(hasBengaliScript('Hello world'), false);
+
+  const g0 = buildXonaGreeting({ guideLabelBn: 'হাজিরা', guideLabelEn: 'Attendance', lang: 'bn', userName: 'রহিম মিয়া', seed: 0 });
+  const g1 = buildXonaGreeting({ guideLabelBn: 'হাজিরা', guideLabelEn: 'Attendance', lang: 'bn', userName: 'রহিম মিয়া', seed: 1 });
+  assert.ok(g0.includes('জোনা') && g0.includes('রহিম') && g0.includes('হাজিরা'));
+  assert.notEqual(g0, g1);
+
+  const s0 = buildXonaSavedReply('ওভারটাইম ২ ঘণ্টা যোগ হয়েছে', 'bn', 0);
+  const s1 = buildXonaSavedReply('ওভারটাইম ২ ঘণ্টা যোগ হয়েছে', 'bn', 1);
+  assert.ok(s0.includes('ওভারটাইম ২ ঘণ্টা'));
+  assert.notEqual(s0, s1);
+
+  const c0 = buildXonaCancelReply('bn', 0);
+  assert.ok(c0.includes('সেভ'));
+});
+
+test('Prompt 59: reversible hide/show preference persists per user in localStorage and clears legacy sessionStorage', () => {
+  const localMap = new Map<string, string>();
+  const sessionMap = new Map<string, string>();
+  const prevLocal = (globalThis as any).localStorage;
+  const prevSession = (globalThis as any).sessionStorage;
+  try {
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => (localMap.has(k) ? localMap.get(k)! : null),
+      setItem: (k: string, v: string) => void localMap.set(k, v),
+      removeItem: (k: string) => void localMap.delete(k),
+    };
+    (globalThis as any).sessionStorage = {
+      getItem: (k: string) => (sessionMap.has(k) ? sessionMap.get(k)! : null),
+      setItem: (k: string, v: string) => void sessionMap.set(k, v),
+      removeItem: (k: string) => void sessionMap.delete(k),
+    };
+
+    const keyA = getXonaHiddenStorageKey('worker_a');
+    assert.equal(readXonaHiddenPreference('worker_a'), false);
+
+    // Hide persists in localStorage
+    writeXonaHiddenPreference('worker_a', true);
+    assert.equal(localMap.get(keyA), 'true');
+    assert.equal(readXonaHiddenPreference('worker_a'), true);
+    // Isolated per user
+    assert.equal(readXonaHiddenPreference('worker_b'), false);
+
+    // Legacy sessionStorage true fallback still works before localStorage exists
+    sessionMap.set(getXonaHiddenStorageKey('worker_c'), 'true');
+    assert.equal(readXonaHiddenPreference('worker_c'), true);
+
+    // Restoring writes 'false' and removes legacy sessionStorage flag
+    writeXonaHiddenPreference('worker_c', false);
+    assert.equal(readXonaHiddenPreference('worker_c'), false);
+    assert.equal(sessionMap.has(getXonaHiddenStorageKey('worker_c')), false);
+  } finally {
+    (globalThis as any).localStorage = prevLocal;
+    (globalThis as any).sessionStorage = prevSession;
+  }
+});
+
+test('Prompt 60: rich guide formatting, TTS markdown stripping, and sentence-by-sentence streaming splitter', () => {
+  const attGuide = resolveActiveXonaGuide('attendance');
+  const richBn = formatXonaGuideReply(attGuide, 'bn');
+  assert.ok(richBn.includes('### হাজিরা — এটা কী?'));
+  assert.ok(richBn.includes('### ধাপে ধাপে ব্যবহার'));
+  assert.ok(richBn.includes('**'));
+  assert.ok(richBn.includes('> উদাহরণ:'));
+
+  // TTS must strip ALL markdown symbols (headings, bold, dividers, tables, quotes, pipes)
+  const messyMarkdown = [
+    '### ডিসেম্বর মাসের রিপোর্ট',
+    '---',
+    '| বিবরণ | হিসাব |',
+    '|---|---|',
+    '| **মোট খরচ** | ৫০০ টাকা |',
+    '> ⚠️ সতর্কতা: এটি আনুমানিক হিসাব।',
+  ].join('\n');
+  const tts = normalizeTextForXonaTts(messyMarkdown);
+  assert.ok(!tts.includes('###'));
+  assert.ok(!tts.includes('**'));
+  assert.ok(!tts.includes('|'));
+  assert.ok(!tts.includes('---'));
+  assert.ok(!tts.includes('>'));
+  assert.ok(tts.includes('মোট খরচ'));
+  assert.ok(tts.includes('৫০০ টাকা'));
+
+  // Streaming sentence splitter releases completed sentences immediately & holds trailing fragment
+  const step1 = splitReadySentences('প্রথম বাক্য শেষ। পরের বাক্য এখনো চলছে', 0, false);
+  assert.deepEqual(step1.ready, ['প্রথম বাক্য শেষ।']);
+
+  const step2 = splitReadySentences(
+    'প্রথম বাক্য শেষ। পরের বাক্য এখনো চলছে এবং শেষ হলো!',
+    step1.nextConsumed,
+    true
+  );
+  assert.deepEqual(step2.ready, ['পরের বাক্য এখনো চলছে এবং শেষ হলো!']);
+});
+
+
 
 

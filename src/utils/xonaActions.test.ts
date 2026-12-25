@@ -252,7 +252,7 @@ test('Real-data queries match tabs exactly and return তথ্য নেই whe
   const qAtt = parseXonaIntent('হাজিরা কয়দিন', filled);
   assert.equal(qAtt.type, 'query');
   assert.equal(qAtt.hasData, true);
-  assert.ok(qAtt.replyBn.includes('উপস্থিত ১ দিন'));
+  assert.ok(qAtt.replyBn.replace(/\*\*/g, '').includes('উপস্থিত ১ দিন'));
 
   const qExp = parseXonaIntent('খরচ কত', filled);
   assert.equal(qExp.type, 'query');
@@ -452,6 +452,102 @@ test('Prompt 57: exact Friday guide example NEVER triggers attendance entry/clar
 
   const qSalWithMark = parseXonaIntent('আমার বেতন কত?', fridaySnap);
   assert.equal(qSalWithMark.type, 'query');
+
+  // Prompt 58: natural varied Bangla navigation reply (never robotic "Opened ..." stub!)
+  const navSalReply = parseXonaIntent('বেতন tab খোলো', fridaySnap);
+  assert.equal(navSalReply.type, 'navigate');
+  if (navSalReply.type === 'navigate') {
+    assert.ok(navSalReply.replyBn.includes('বেতন'));
+    assert.ok(!/^opened\b/i.test(navSalReply.replyEn));
+  }
+
+  // Prompt 58: overtime confirm question in full Bangla with date, weekday, hours
+  const otConfirm = formatProposalConfirmQuestion(otEntry.proposal, fridaySnap.todayISO, 'bn');
+  assert.ok(otConfirm.includes('শুক্রবার'));
+  assert.ok(otConfirm.includes('ওভারটাইম'));
+  assert.ok(otConfirm.includes('২ ঘণ্টা'));
 });
 
+test('Prompt 60: real-data queries return structured table, progress bar, and mini chart richBlocks', () => {
+  const snap = makeEmptySnapshot();
+  snap.profile.monthlyBudgetTarget = 2000;
+  snap.attendance = [
+    {
+      id: 'a1',
+      userId: 'u1',
+      date: '2026-12-23',
+      month: '2026-12',
+      status: 'present',
+      leaveCategory: 'none',
+      checkIn: '08:00',
+      checkOut: '17:00',
+      notes: '',
+    },
+  ];
+  snap.overtime = [
+    {
+      id: 'o1',
+      userId: 'u1',
+      date: '2026-12-23',
+      month: '2026-12',
+      startTime: '17:00',
+      endTime: '19:00',
+      breakMinutes: 0,
+      totalMinutes: 120,
+      approvedHours: 2,
+      basicSalarySnapshot: 6700,
+      divisorSnapshot: 208,
+      multiplierSnapshot: 2,
+      hourlyRateSnapshot: 64.42,
+      estimatedEarnings: 128.85,
+      notes: '',
+    },
+  ];
+  snap.expenses = [
+    {
+      id: 'e1',
+      userId: 'u1',
+      date: '2026-12-23',
+      month: '2026-12',
+      category: 'food',
+      amount: 1000,
+      description: 'বাজার',
+    },
+    {
+      id: 'e2',
+      userId: 'u1',
+      date: '2026-12-24',
+      month: '2026-12',
+      category: 'transport',
+      amount: 500,
+      description: 'বাস ভাড়া',
+    },
+  ];
 
+  // Report query attaches table + mini_chart
+  const rep = parseXonaIntent('আমার রিপোর্ট', snap);
+  assert.equal(rep.type, 'query');
+  assert.ok(rep.richBlocks?.some((b) => b.type === 'table'));
+  assert.ok(rep.richBlocks?.some((b) => b.type === 'mini_chart'));
+  assert.ok(rep.replyBn.includes('###'));
+
+  // Salary query attaches table + progress bar
+  const sal = parseXonaIntent('আমার বেতন কত?', snap);
+  assert.equal(sal.type, 'query');
+  assert.ok(sal.richBlocks?.some((b) => b.type === 'table'));
+  assert.ok(sal.richBlocks?.some((b) => b.type === 'progress'));
+
+  // Expense query attaches mini_chart + budget progress bar (75% of 2000)
+  const exp = parseXonaIntent('খরচ কত', snap);
+  assert.equal(exp.type, 'query');
+  assert.ok(exp.richBlocks?.some((b) => b.type === 'mini_chart'));
+  const budgetBar = exp.richBlocks?.find((b) => b.type === 'progress');
+  assert.ok(budgetBar && budgetBar.type === 'progress');
+  assert.equal(budgetBar.percent, 75);
+
+  // Attendance query attaches table + attendance rate progress bar
+  const att = parseXonaIntent('হাজিরা কয়দিন', snap);
+  assert.equal(att.type, 'query');
+  assert.ok(att.richBlocks?.some((b) => b.type === 'table'));
+  assert.ok(att.richBlocks?.some((b) => b.type === 'progress'));
+});

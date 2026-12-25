@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Award,
   Banknote,
@@ -18,6 +18,7 @@ import {
   HelpCircle,
   Layers,
   LogOut,
+  MessageSquare,
   Moon,
   PiggyBank,
   Plus,
@@ -46,6 +47,14 @@ import {
   maskProfileEmail,
 } from '../utils/profileV2';
 import type { EmploymentType, MoreSubView } from '../types';
+import { fetchXonaPublicClient } from '../utils/integrationsFirestoreClient';
+import {
+  XONA_ASSISTANT_NAME_BN,
+  XONA_VISIBILITY_EVENT,
+  getXonaHiddenStorageKey,
+  readXonaHiddenPreference,
+  writeXonaHiddenPreference,
+} from '../utils/xonaGuide';
 
 interface ProfileViewV2Props {
   onOpenSubView: (sub: MoreSubView) => void;
@@ -82,6 +91,64 @@ export const ProfileViewV2: React.FC<ProfileViewV2Props> = ({
 
   const isBn = lang === 'bn';
   const canonicalSalary = useMemo(() => getSalaryStructure(profile), [profile]);
+  const [xonaAdminEnabled, setXonaAdminEnabled] = useState(false);
+  const [xonaHidden, setXonaHidden] = useState<boolean>(() => readXonaHiddenPreference(user?.uid));
+
+  useEffect(() => {
+    setXonaHidden(readXonaHiddenPreference(user?.uid));
+    let cancelled = false;
+    const syncAdminConfig = async () => {
+      try {
+        const cfg = await fetchXonaPublicClient();
+        if (!cancelled) setXonaAdminEnabled(Boolean(cfg?.enabled));
+      } catch {
+        if (!cancelled) setXonaAdminEnabled(false);
+      }
+    };
+    void syncAdminConfig();
+
+    const onConfigUpdated = () => {
+      void syncAdminConfig();
+    };
+    const onVisibilityEvent = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ userId?: string; hidden?: boolean }>).detail;
+      if (!detail || detail.userId === (user?.uid || 'guest')) {
+        setXonaHidden(
+          typeof detail?.hidden === 'boolean' ? detail.hidden : readXonaHiddenPreference(user?.uid)
+        );
+      }
+    };
+    const onStorage = (evt: StorageEvent) => {
+      if (evt.key === getXonaHiddenStorageKey(user?.uid)) {
+        setXonaHidden(readXonaHiddenPreference(user?.uid));
+      }
+    };
+
+    window.addEventListener('shromik-xona-config-updated', onConfigUpdated);
+    window.addEventListener(XONA_VISIBILITY_EVENT, onVisibilityEvent);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('shromik-xona-config-updated', onConfigUpdated);
+      window.removeEventListener(XONA_VISIBILITY_EVENT, onVisibilityEvent);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [user?.uid]);
+
+  const handleToggleXonaVisibility = () => {
+    const nextHidden = !xonaHidden;
+    setXonaHidden(nextHidden);
+    writeXonaHiddenPreference(user?.uid, nextHidden);
+    onShowNotice(
+      nextHidden
+        ? isBn
+          ? 'জোনা পর্দার ডান পাশে ছোট ট্যাব হিসেবে লুকানো হয়েছে।'
+          : 'Xona minimized to the edge tab.'
+        : isBn
+        ? 'জোনা বাটন আবার চালু করা হয়েছে।'
+        : 'Xona button is visible again.'
+    );
+  };
 
   // Email masking state for Hero ID card & exported ID image
   const fullEmail = getRealAccountEmail(user?.email);
@@ -1003,22 +1070,24 @@ export const ProfileViewV2: React.FC<ProfileViewV2Props> = ({
         )}
       </section>
 
-      {/* 6. SETTINGS LIST (Mobile/tablet only — desktop header already has Language & Dark Mode) */}
+      {/* 6. SETTINGS LIST (Language & Dark Mode on mobile/tablet; জোনা দেখান toggle on ALL screens when admin enables Xona) */}
       <section
         data-testid="profile-settings-card"
-        className="lg:hidden rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-700 space-y-1"
+        className={`${
+          xonaAdminEnabled ? '' : 'lg:hidden'
+        } rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-700 space-y-1`}
       >
         <h3 className="text-[17px] font-bold text-[#064E3B] dark:text-emerald-300 pb-2">
           {isBn ? 'সেটিংস ও শর্টকাট' : 'Settings'}
         </h3>
 
         <div className="divide-y divide-[#D1FAE5]/70 dark:divide-slate-800">
-          {/* Language */}
+          {/* Language (mobile/tablet only) */}
           <button
             type="button"
             data-testid="profile-setting-lang"
             onClick={() => setLang(isBn ? 'en' : 'bn')}
-            className="w-full min-h-[52px] py-2.5 flex items-center justify-between gap-3 text-left cursor-pointer"
+            className="lg:hidden w-full min-h-[52px] py-2.5 flex items-center justify-between gap-3 text-left cursor-pointer"
           >
             <span className="flex items-center gap-3 text-[15px] font-semibold text-[#1F2937] dark:text-slate-100">
               <Globe className="w-5 h-5 text-[#059669] shrink-0" aria-hidden="true" />
@@ -1029,12 +1098,12 @@ export const ProfileViewV2: React.FC<ProfileViewV2Props> = ({
             </span>
           </button>
 
-          {/* Dark Mode */}
+          {/* Dark Mode (mobile/tablet only) */}
           <button
             type="button"
             data-testid="profile-setting-theme"
             onClick={toggleDarkMode}
-            className="w-full min-h-[52px] py-2.5 flex items-center justify-between gap-3 text-left cursor-pointer"
+            className="lg:hidden w-full min-h-[52px] py-2.5 flex items-center justify-between gap-3 text-left cursor-pointer"
           >
             <span className="flex items-center gap-3 text-[15px] font-semibold text-[#1F2937] dark:text-slate-100">
               {darkMode ? (
@@ -1048,6 +1117,45 @@ export const ProfileViewV2: React.FC<ProfileViewV2Props> = ({
               {darkMode ? (isBn ? 'চালু' : 'On') : isBn ? 'বন্ধ' : 'Off'}
             </span>
           </button>
+
+          {/* Show/Hide জোনা Toggle (always reachable on mobile + desktop when admin has Xona ON) */}
+          {xonaAdminEnabled && (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={!xonaHidden}
+              data-testid="profile-setting-xona-visibility"
+              onClick={handleToggleXonaVisibility}
+              className="w-full min-h-[56px] py-2.5 flex items-center justify-between gap-3 text-left cursor-pointer"
+            >
+              <span className="flex items-center gap-3 min-w-0">
+                <MessageSquare className="w-5 h-5 text-[#059669] shrink-0" aria-hidden="true" />
+                <span className="min-w-0">
+                  <span className="block text-[15px] font-semibold text-[#1F2937] dark:text-slate-100">
+                    {isBn ? `${XONA_ASSISTANT_NAME_BN} দেখান` : `Show ${XONA_ASSISTANT_NAME_BN}`}
+                  </span>
+                  <span className="block text-[12.5px] text-slate-500 dark:text-slate-400">
+                    {isBn
+                      ? xonaHidden
+                        ? 'এখন ডান পাশে ছোট ট্যাব হিসেবে লুকানো আছে'
+                        : 'পর্দায় ভাসমান জোনা বাটন চালু আছে'
+                      : xonaHidden
+                      ? 'Minimized to the right-edge tab'
+                      : 'Floating assistant button is visible'}
+                  </span>
+                </span>
+              </span>
+              <span
+                className={`px-3 py-1.5 rounded-full text-[13.5px] font-bold whitespace-nowrap shrink-0 transition-colors ${
+                  !xonaHidden
+                    ? 'bg-[#059669] text-white'
+                    : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
+                }`}
+              >
+                {!xonaHidden ? (isBn ? 'চালু' : 'ON') : isBn ? 'বন্ধ' : 'OFF'}
+              </span>
+            </button>
+          )}
         </div>
       </section>
       </div>

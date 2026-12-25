@@ -493,4 +493,72 @@ body::-webkit-scrollbar,
   }
 }
 
+/* Lightweight compositor-only animations for Xona call-like voice conversation mode */
+@keyframes xonaPulseRing {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.55;
+  }
+  70% {
+    transform: scale(1.28);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.28);
+    opacity: 0;
+  }
+}
 
+@keyframes xonaWaveBar {
+  0%, 100% {
+    transform: scaleY(0.28);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.xona-pulse-ring {
+  animation: xonaPulseRing 1.9s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.xona-pulse-ring-delay {
+  animation: xonaPulseRing 1.9s cubic-bezier(0.16, 1, 0.3, 1) 0.65s infinite;
+}
+
+.xona-wave-bar {
+  transform-origin: center;
+  animation: xonaWaveBar 820ms ease-in-out infinite;
+}
+
+@keyframes xonaDotBounce {
+  0%, 80%, 100% {
+    transform: translateY(0);
+    opacity: 0.45;
+  }
+  40% {
+    transform: translateY(-4px);
+    opacity: 1;
+  }
+}
+
+.xona-dot {
+  animation: xonaDotBounce 1.15s ease-in-out infinite;
+}
+
+.xona-dot-2 {
+  animation-delay: 0.16s;
+}
+
+.xona-dot-3 {
+  animation-delay: 0.32s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .xona-pulse-ring,
+  .xona-pulse-ring-delay,
+  .xona-wave-bar,
+  .xona-dot {
+    animation: none !important;
+  }
+}
