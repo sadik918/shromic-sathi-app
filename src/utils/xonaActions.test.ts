@@ -6,6 +6,8 @@ import {
   parseBazarItemList,
   parseExactMoneyOrNumber,
   parseXonaIntent,
+  parseXonaProposalDateCorrection,
+  recomputeXonaProposalForDate,
   type XonaDataSnapshot,
 } from './xonaActions';
 
@@ -698,6 +700,268 @@ test('Prompt 66: Friday/date/weekday NEVER invent 12 taka or phantom expense car
   assert.equal(noAmtFriExp.type, 'clarify');
   assert.equal(noAmtFriExp.clarification.pendingKind, 'expense');
 });
+
+test('Prompt 68: date edits recompute weekday, Friday, existing entry & future restriction with zero stale warnings', () => {
+  const snap = makeEmptySnapshot();
+  snap.todayISO = '2026-12-25'; // Friday
+  snap.overtime = [
+    {
+      id: 'ot_fri',
+      userId: 'u1',
+      date: '2026-12-25',
+      month: '2026-12',
+      startTime: '17:00',
+      endTime: '18:00',
+      breakMinutes: 0,
+      totalMinutes: 60,
+      approvedHours: 1,
+      basicSalarySnapshot: 6700,
+      divisorSnapshot: 208,
+      multiplierSnapshot: 2,
+      hourlyRateSnapshot: 64.42,
+      estimatedEarnings: 64.42,
+      notes: '১ ঘণ্টা',
+    },
+    {
+      id: 'ot_22',
+      userId: 'u1',
+      date: '2026-12-22',
+      month: '2026-12',
+      startTime: '17:00',
+      endTime: '20:00',
+      breakMinutes: 0,
+      totalMinutes: 180,
+      approvedHours: 3,
+      basicSalarySnapshot: 6700,
+      divisorSnapshot: 208,
+      multiplierSnapshot: 2,
+      hourlyRateSnapshot: 64.42,
+      estimatedEarnings: 193.27,
+      notes: '৩ ঘণ্টা',
+    },
+  ];
+  snap.attendance = [
+    {
+      id: 'att_24',
+      userId: 'u1',
+      date: '2026-12-24',
+      month: '2026-12',
+      status: 'present',
+      leaveCategory: 'none',
+      checkIn: '08:00',
+      checkOut: '17:00',
+      notes: '',
+    },
+  ];
+
+  // Start with Friday overtime card that has BOTH fridayChoiceNeeded AND existing-entry warnings
+  const start = parseXonaIntent('আজকে ২ ঘণ্টা ওভারটাইম', snap);
+  assert.equal(start.type, 'action');
+  assert.equal(start.proposal.fridayChoiceNeeded, true);
+  assert.equal(start.proposal.operation, 'update');
+  assert.ok(start.proposal.duplicateWarningBn?.includes('১ ঘণ্টা'));
+  assert.ok(start.proposal.oldValueSummaryBn?.includes('১ ঘণ্টা'));
+
+  // 1. Edit date to empty Thursday (2026-12-24): stale Friday & duplicate warnings MUST clear!
+  const movedThu = recomputeXonaProposalForDate(start.proposal, '2026-12-24', snap);
+  assert.equal(movedThu.date, '2026-12-24');
+  assert.equal(movedThu.hours, 2);
+  assert.equal(movedThu.fridayChoiceNeeded, false);
+  assert.equal(movedThu.operation, 'create');
+  assert.equal(movedThu.existingId, undefined);
+  assert.equal(movedThu.previousRecord, undefined);
+  assert.equal(movedThu.duplicateWarningBn, undefined);
+  assert.equal(movedThu.oldValueSummaryBn, undefined);
+  assert.equal(movedThu.isFutureRestricted, false);
+  assert.ok(formatProposalConfirmQuestion(movedThu, snap.todayISO, 'bn').includes('বৃহস্পতিবার'));
+
+  // 2. Edit date onto 2026-12-22 (has existing 3h OT): operation -> update, shows 3h old value
+  const movedTue = recomputeXonaProposalForDate(movedThu, '2026-12-22', snap);
+  assert.equal(movedTue.operation, 'update');
+  assert.equal(movedTue.existingId, 'ot_22');
+  assert.ok(movedTue.oldValueSummaryBn?.includes('৩ ঘণ্টা'));
+  assert.ok(movedTue.duplicateWarningBn?.includes('৩ ঘণ্টা'));
+  assert.equal(movedTue.fridayChoiceNeeded, false);
+
+  // 3. Edit date to a FUTURE date (2026-12-26): sets future warning & clears stale existing warning
+  const movedFuture = recomputeXonaProposalForDate(movedTue, '2026-12-26', snap);
+  assert.equal(movedFuture.date, '2026-12-26');
+  assert.equal(movedFuture.isFutureRestricted, true);
+  assert.equal(movedFuture.plannedFutureConfirmed, false);
+  assert.ok(movedFuture.futureWarningBn?.includes('ভবিষ্যতের তারিখে'));
+  assert.equal(movedFuture.duplicateWarningBn, undefined);
+  assert.equal(movedFuture.oldValueSummaryBn, undefined);
+  assert.equal(movedFuture.fridayChoiceNeeded, false);
+
+  // 4. Moving back from future to today (Friday) restores Friday choice & clears future warning
+  const movedBack = recomputeXonaProposalForDate(movedFuture, '2026-12-25', snap);
+  assert.equal(movedBack.isFutureRestricted, false);
+  assert.equal(movedBack.futureWarningBn, undefined);
+  assert.equal(movedBack.fridayChoiceNeeded, true);
+
+  // 5. Attendance date edit to future restricts cleanly, and moving onto existing date detects update
+  const attStart = parseXonaIntent('আজকে উপস্থিত', snap);
+  assert.equal(attStart.type, 'action');
+  const attThu = recomputeXonaProposalForDate(attStart.proposal, '2026-12-24', snap);
+  assert.equal(attThu.operation, 'update');
+  assert.equal(attThu.fridayChoiceNeeded, false);
+  assert.ok(attThu.oldValueSummaryBn?.includes('উপস্থিত'));
+
+  const attFuture = recomputeXonaProposalForDate(attThu, '2026-12-27', snap);
+  assert.equal(attFuture.isFutureRestricted, true);
+  assert.equal(attFuture.duplicateWarningBn, undefined);
+  assert.ok(attFuture.futureWarningBn?.includes('ভবিষ্যতের তারিখে'));
+});
+
+test('Prompt 68: chat date correction updates SAME card keeping hours/amount without re-asking', () => {
+  const snap = makeEmptySnapshot();
+  snap.todayISO = '2026-12-25'; // Friday
+
+  const otStart = parseXonaIntent('আজকে ২ ঘণ্টা ওভারটাইম', snap);
+  assert.equal(otStart.type, 'action');
+  assert.equal(otStart.proposal.fridayChoiceNeeded, true);
+
+  // Exact owner/Muse repro: "তারিখ ভুল, গতকাল ছিল"
+  const fixYesterday = parseXonaProposalDateCorrection('তারিখ ভুল, গতকাল ছিল', otStart.proposal, snap);
+  assert.ok(fixYesterday);
+  assert.equal(fixYesterday.correctedProposal.id, otStart.proposal.id);
+  assert.equal(fixYesterday.correctedProposal.date, '2026-12-24');
+  assert.equal(fixYesterday.correctedProposal.hours, 2);
+  assert.equal(fixYesterday.correctedProposal.fridayChoiceNeeded, false);
+  assert.ok(fixYesterday.replyBn.includes('২ ঘণ্টা'));
+  assert.ok(fixYesterday.replyBn.includes('গতকাল'));
+
+  // Chat date correction to explicit day & month keeps amount on expense card
+  const expStart = parseXonaIntent('বাজার ৩৫০ টাকা', snap);
+  assert.equal(expStart.type, 'action');
+  const fixDec23 = parseXonaProposalDateCorrection('না, ২৩ ডিসেম্বর ছিল', expStart.proposal, snap);
+  assert.ok(fixDec23);
+  assert.equal(fixDec23.correctedProposal.id, expStart.proposal.id);
+  assert.equal(fixDec23.correctedProposal.date, '2026-12-23');
+  assert.equal(fixDec23.correctedProposal.amount, 350);
+  assert.equal(fixDec23.correctedProposal.expenseCategory, 'food');
+
+  // Chat date correction to future sets future restriction while keeping 2 hours
+  const fixFuture = parseXonaProposalDateCorrection('তারিখ ভুল, আগামীকাল ছিল', otStart.proposal, snap);
+  assert.ok(fixFuture);
+  assert.equal(fixFuture.correctedProposal.date, '2026-12-26');
+  assert.equal(fixFuture.correctedProposal.hours, 2);
+  assert.equal(fixFuture.correctedProposal.isFutureRestricted, true);
+  assert.ok(fixFuture.correctedProposal.futureWarningBn);
+
+  // Unrelated new entry should NOT be hijacked as a date correction
+  const unrelatedNew = parseXonaProposalDateCorrection('গতকাল বাজার ৫০০ টাকা', otStart.proposal, snap);
+  assert.equal(unrelatedNew, null);
+});
+
+test('Prompt 71: typo-tolerant understanding handles 12+ misspellings, broken Banglish, missing spaces, mixed text & voice STT errors cleanly', () => {
+  const snap = makeEmptySnapshot();
+  snap.todayISO = '2026-12-24'; // Thursday (non-Friday so regular present/OT stay clean)
+  snap.profile.basicSalary = 12000;
+  snap.profile.grossSalary = 16000;
+
+  // 1. Misspelled Bangla overtime ("অভারটাইম ২ গন্টা")
+  const otTypoBn = parseXonaIntent('অভারটাইম ২ গন্টা', snap);
+  assert.equal(otTypoBn.type, 'action');
+  assert.equal(otTypoBn.proposal.kind, 'overtime');
+  assert.equal(otTypoBn.proposal.hours, 2);
+
+  // 2. Missing spaces + mixed Bangla/English/digits ("আজ২ঘন্টাওটি")
+  const otNoSpace = parseXonaIntent('আজ২ঘন্টাওটি', snap);
+  assert.equal(otNoSpace.type, 'action');
+  assert.equal(otNoSpace.proposal.kind, 'overtime');
+  assert.equal(otNoSpace.proposal.hours, 2);
+
+  // 3. Broken Banglish overtime ("ajk 3 gonta ovartim")
+  const otBrokenBanglish = parseXonaIntent('ajk 3 gonta ovartim', snap);
+  assert.equal(otBrokenBanglish.type, 'action');
+  assert.equal(otBrokenBanglish.proposal.kind, 'overtime');
+  assert.equal(otBrokenBanglish.proposal.hours, 3);
+
+  // 4. Misspelled English overtime ("Today 2.5 hours overtim")
+  const otEnTypo = parseXonaIntent('Today 2.5 hours overtim', snap);
+  assert.equal(otEnTypo.type, 'action');
+  assert.equal(otEnTypo.proposal.kind, 'overtime');
+  assert.equal(otEnTypo.proposal.hours, 2.5);
+
+  // 5. Attendance colloquial/STT "হাজির" ("আজকে হাজির") -> present confirm card
+  const attHajir = parseXonaIntent('আজকে হাজির', snap);
+  assert.equal(attHajir.type, 'action');
+  assert.equal(attHajir.proposal.kind, 'attendance');
+  assert.equal(attHajir.proposal.attendanceStatus, 'present');
+
+  // 6. Misspelled attendance ("আজ অনুপস্তিত" & "ajke presnt")
+  const attTypoBn = parseXonaIntent('আজ অনুপস্তিত', snap);
+  assert.equal(attTypoBn.type, 'action');
+  assert.equal(attTypoBn.proposal.kind, 'attendance');
+  assert.equal(attTypoBn.proposal.attendanceStatus, 'absent');
+
+  const attBanglish = parseXonaIntent('ajke presnt', snap);
+  assert.equal(attBanglish.type, 'action');
+  assert.equal(attBanglish.proposal.kind, 'attendance');
+  assert.equal(attBanglish.proposal.attendanceStatus, 'present');
+
+  // 7. Ambiguous attendance typo ("hazira" / "atendance") -> asks ONE short clarify question with chips (never "বুঝতে পারিনি")
+  const attClarify = parseXonaIntent('atendance', snap);
+  assert.equal(attClarify.type, 'clarify');
+  assert.equal(attClarify.clarification.pendingKind, 'attendance');
+  assert.ok((attClarify.clarification.quickRepliesBn?.length || 0) >= 2);
+
+  // 8. Misspelled salary received ("বেতণ পাইছি ১৫০০০ তাকা" & missing-space "betn15000 pelam")
+  const salTypoBn = parseXonaIntent('বেতণ পাইছি ১৫০০০ তাকা', snap);
+  assert.equal(salTypoBn.type, 'action');
+  assert.equal(salTypoBn.proposal.kind, 'income');
+  assert.equal(salTypoBn.proposal.isOtherIncome, false);
+  assert.equal(salTypoBn.proposal.amount, 15000);
+
+  const salNoSpace = parseXonaIntent('betn15000 pelam', snap);
+  assert.equal(salNoSpace.type, 'action');
+  assert.equal(salNoSpace.proposal.kind, 'income');
+  assert.equal(salNoSpace.proposal.amount, 15000);
+
+  // 9. Broken Banglish salary query ("amr beton kto?")
+  const salQuery = parseXonaIntent('amr beton kto?', snap);
+  assert.equal(salQuery.type, 'query');
+  assert.equal(salQuery.hasData, true);
+
+  // 10. Misspelled expense & bazar with missing space ("খরজ ১২০ তাকা", "বজার: চাল৩০০, ডাল১৫০", "khoroc250")
+  const expTypo = parseXonaIntent('খরজ ১২০ তাকা', snap);
+  assert.equal(expTypo.type, 'action');
+  assert.equal(expTypo.proposal.kind, 'expense');
+  assert.equal(expTypo.proposal.amount, 120);
+
+  const bazarNoSpace = parseXonaIntent('বজার: চাল৩০০, ডাল১৫০', snap);
+  assert.equal(bazarNoSpace.type, 'action');
+  assert.equal(bazarNoSpace.proposal.kind, 'expense');
+  assert.equal(bazarNoSpace.proposal.expenseCategory, 'food');
+  assert.equal(bazarNoSpace.proposal.items?.length, 2);
+  assert.equal(bazarNoSpace.proposal.amount, 450);
+
+  const khorocNoSpace = parseXonaIntent('khoroc250', snap);
+  assert.equal(khorocNoSpace.type, 'action');
+  assert.equal(khorocNoSpace.proposal.kind, 'expense');
+  assert.equal(khorocNoSpace.proposal.amount, 250);
+
+  // 11. Guide questions with misspelled Bangla/Banglish still route to 'none' (built-in guide), never fake entry
+  const guideTypo1 = parseXonaIntent('কিবাবে বেতণ হিশাব করে?', snap);
+  assert.equal(guideTypo1.type, 'none');
+  const guideTypo2 = parseXonaIntent('atendance tab kivab kaj korbo?', snap);
+  assert.equal(guideTypo2.type, 'none');
+
+  // 12. Voice STT multi-word errors & number safety ("হাজার" NEVER conflates with "হাজির"!)
+  const voiceStt = parseXonaIntent('দুই হাজার টাকা বাজার খরচ', snap);
+  assert.equal(voiceStt.type, 'action');
+  assert.equal(voiceStt.proposal.kind, 'expense');
+  assert.equal(voiceStt.proposal.amount, 2000);
+
+  // Bare ambiguous expense typo asks once with quick chips
+  const bareExpTypo = parseXonaIntent('খরজ', snap);
+  assert.equal(bareExpTypo.type, 'clarify');
+  assert.equal(bareExpTypo.clarification.pendingKind, 'expense');
+  assert.ok((bareExpTypo.clarification.quickRepliesBn?.length || 0) >= 3);
+});
+
+
 
 
 

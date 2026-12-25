@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   XONA_ASSISTANT_NAME_BN,
   XONA_DEFAULT_VOICE,
@@ -10,15 +12,21 @@ import {
   XONA_PRIMARY_MODEL,
   XONA_RETRYING_BN,
   XONA_WORKER_DOWN_REPLY_BN,
+  XONA_POLITE_UNKNOWN_BN,
   answerXonaFromInAppGuide,
   buildXonaCancelReply,
   buildXonaGreeting,
+  buildXonaNaturalConversationReply,
+  buildXonaPoliteUnknownReply,
   buildXonaSavedReply,
+  buildXonaTabContext,
+  buildXonaWorkerSystemPrompt,
   clampXonaVoiceRate,
   clearXonaQueue,
   detectXonaReplyLanguage,
   dismissXonaBnVoiceNote,
   enqueueXonaMessage,
+  evaluateCallModeSilenceStep,
   fetchWithXonaRetry,
   formatXonaGuideReply,
   getXonaHiddenStorageKey,
@@ -27,7 +35,10 @@ import {
   isXonaBnVoiceNoteDismissed,
   isXonaGuideQuestion,
   isXonaNavStubReply,
+  isXonaSmallTalkOrGreeting,
+  isXonaUnintelligibleInput,
   listAvailableXonaVoices,
+  normalizeBanglishForIntent,
   normalizeTextForXonaTts,
   pickXonaFemaleVoice,
   readXonaAdminDeviceVoice,
@@ -42,6 +53,7 @@ import {
   writeXonaAdminDeviceVoice,
   writeXonaHiddenPreference,
   writeXonaVoicePrefs,
+  type XonaConversationTurn,
 } from './xonaGuide.ts';
 import {
   buildXonaAdminStatus,
@@ -52,6 +64,7 @@ import {
   testXonaConnection,
   updateXonaAdminConfig,
 } from './xonaServer.ts';
+import { buildXonaUserDataSummary, parseXonaIntent } from './xonaActions.ts';
 
 test('Xona assistant name is জোনা and TTS normalizes pronunciation away from সোনা/Xona', () => {
   assert.equal(XONA_ASSISTANT_NAME_BN, 'জোনা');
@@ -678,6 +691,549 @@ test('Prompt 65: auto-retry (2x), flash->flash-lite fallback, offline guide, acc
     (globalThis as any).localStorage = origLocalStorage;
   }
 });
+
+test('Prompt 67: 5-turn Bangla conversation maintains context, handles empathy/smalltalk/incomplete input, Call Mode silence loop, and Worker forwards history + userSummary + systemPrompt', async () => {
+  // 1. 5-turn Bangla session conversation maintains name & topic memory
+  const history: XonaConversationTurn[] = [];
+  const turn1 = buildXonaNaturalConversationReply({
+    message: 'আমার নাম রফিক',
+    history,
+    activeTab: 'dashboard',
+    replyLang: 'bn',
+    seed: 1,
+  });
+  assert.equal(turn1?.handled, true);
+  assert.ok(turn1?.reply.includes('রফিক'));
+  history.push({ role: 'user', text: 'আমার নাম রফিক' });
+  history.push({ role: 'assistant', text: turn1!.reply });
+
+  const turn2 = buildXonaNaturalConversationReply({
+    message: 'আজ খুব ক্লান্ত, মেশিনে অনেক চাপ ছিল',
+    history,
+    activeTab: 'attendance',
+    replyLang: 'bn',
+    seed: 2,
+  });
+  assert.equal(turn2?.handled, true);
+  assert.equal(turn2?.category, 'empathy');
+  assert.ok(turn2?.reply.includes('রফিক'));
+  assert.ok((turn2?.quickReplies?.length || 0) >= 2);
+  history.push({ role: 'user', text: 'আজ খুব ক্লান্ত, মেশিনে অনেক চাপ ছিল' });
+  history.push({ role: 'assistant', text: turn2!.reply });
+
+  const turn3 = buildXonaNaturalConversationReply({
+    message: 'ভাত খেয়েছো?',
+    history,
+    activeTab: 'dashboard',
+    replyLang: 'bn',
+    seed: 3,
+  });
+  assert.equal(turn3?.handled, true);
+  assert.ok(turn3?.reply.includes('রফিক'));
+  history.push({ role: 'user', text: 'ভাত খেয়েছো?' });
+  history.push({ role: 'assistant', text: turn3!.reply });
+
+  const turn4 = buildXonaNaturalConversationReply({
+    message: 'আমার নাম কি মনে আছে?',
+    history,
+    activeTab: 'salary',
+    replyLang: 'bn',
+    seed: 4,
+  });
+  assert.equal(turn4?.handled, true);
+  assert.equal(turn4?.category, 'memory');
+  assert.ok(turn4?.reply.includes('রফিক'));
+  history.push({ role: 'user', text: 'আমার নাম কি মনে আছে?' });
+  history.push({ role: 'assistant', text: turn4!.reply });
+
+  const turn5 = buildXonaNaturalConversationReply({
+    message: 'আমি একটু আগে কি বললাম?',
+    history,
+    activeTab: 'salary',
+    replyLang: 'bn',
+    seed: 5,
+  });
+  assert.equal(turn5?.handled, true);
+  assert.equal(turn5?.category, 'memory');
+  assert.ok(turn5?.reply.includes('রফিক'));
+
+  // 2. Incomplete input asks one short friendly clarifying question (never dead end)
+  const inc = buildXonaNaturalConversationReply({
+    message: 'একটা জিনিস',
+    history,
+    activeTab: 'expenses',
+    replyLang: 'bn',
+  });
+  assert.equal(inc?.handled, true);
+  assert.equal(inc?.category, 'clarify');
+  assert.ok((inc?.quickReplies?.length || 0) >= 3);
+
+  // 3. Call Mode silence recovery loop nudges gently twice with "বলুন, শুনছি" then rests calmly
+  const s1 = evaluateCallModeSilenceStep({ currentStreak: 0, lang: 'bn' });
+  assert.equal(s1.action, 'nudge_and_listen');
+  assert.equal(s1.nextStreak, 1);
+  assert.equal(s1.promptText, 'বলুন, শুনছি');
+
+  const s2 = evaluateCallModeSilenceStep({ currentStreak: s1.nextStreak, lang: 'bn' });
+  assert.equal(s2.action, 'nudge_and_listen');
+  assert.equal(s2.nextStreak, 2);
+
+  const s3 = evaluateCallModeSilenceStep({ currentStreak: s2.nextStreak, lang: 'bn' });
+  assert.equal(s3.action, 'rest_idle');
+  assert.ok(s3.promptText.includes('মাইক'));
+
+  // 4. Privacy-safe user summary & Worker system prompt rules
+  const summary = buildXonaUserDataSummary({
+    todayISO: '2026-12-25',
+    currentMonthISO: '2026-12',
+    selectedMonth: '2026-12',
+    profile: {
+      userId: 'rafiq_u1',
+      fullName: 'রফিক ইসলাম',
+      photoUrl: '',
+      phone: '01700000000',
+      address: 'গাজীপুর',
+      emergencyContact: '',
+      factoryName: 'ABC Knit',
+      factoryBranch: '',
+      department: 'সুইং',
+      designation: 'অপারেটর',
+      employeeId: 'E-101',
+      employmentType: 'permanent',
+      joiningDate: '2025-01-01',
+      salaryGrade: '4',
+      basicSalary: 12000,
+      houseRentAllowance: 3000,
+      medicalAllowance: 750,
+      transportAllowance: 450,
+      foodAllowance: 1250,
+      attendanceBonus: 500,
+      grossSalary: 18500,
+      otWageBase: 'basic',
+      otDivisor: 208,
+      otMultiplier: 2,
+      effectiveFrom: '2025-01-01',
+      language: 'bn',
+      privacyConsent: true,
+    },
+    overtime: [
+      {
+        id: 'ot1',
+        userId: 'rafiq_u1',
+        date: '2026-12-24',
+        month: '2026-12',
+        startTime: '17:00',
+        endTime: '19:00',
+        breakMinutes: 0,
+        totalMinutes: 120,
+        approvedHours: 2,
+        basicSalarySnapshot: 12000,
+        divisorSnapshot: 208,
+        multiplierSnapshot: 2,
+        hourlyRateSnapshot: 115.38,
+        estimatedEarnings: 230.76,
+        notes: '২ ঘণ্টা ওভারটাইম',
+      },
+    ],
+    salaryRecords: [],
+    payments: [],
+    attendance: [
+      {
+        id: 'att1',
+        userId: 'rafiq_u1',
+        date: '2026-12-24',
+        month: '2026-12',
+        status: 'present',
+        leaveCategory: 'none',
+        checkIn: '08:00',
+        checkOut: '17:00',
+        notes: '',
+      },
+    ],
+    expenses: [
+      {
+        id: 'exp1',
+        userId: 'rafiq_u1',
+        date: '2026-12-24',
+        month: '2026-12',
+        category: 'food',
+        amount: 250,
+        description: 'চাল',
+      },
+    ],
+    loans: [],
+    reminders: [],
+    alarms: [],
+  });
+  assert.ok(summary.includes('Name=রফিক'));
+  assert.ok(summary.includes('Overtime: 2h'));
+  assert.ok(summary.includes('Expenses: 250 BDT'));
+  assert.ok(!summary.includes('01700000000')); // privacy-safe: never includes phone
+
+  const sysPrompt = buildXonaWorkerSystemPrompt({
+    lang: 'bn',
+    activeTab: 'salary',
+    userSummary: summary,
+  });
+  assert.ok(sysPrompt.includes('জোনা'));
+  assert.ok(sysPrompt.includes('NEVER invent'));
+  assert.ok(sysPrompt.includes('Name=রফিক'));
+
+  // 5. generateXonaReply sends history, userSummary, activeTab, and systemPrompt to Worker
+  const origFetch = globalThis.fetch;
+  let capturedBody: Record<string, unknown> | null = null;
+  try {
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      capturedBody = JSON.parse(String(init?.body || '{}'));
+      return new Response(
+        JSON.stringify({ reply: 'রফিক ভাই, আপনার কথা শুনে ভালো লাগলো!' }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const state = createXonaRuntimeState();
+    const res = await generateXonaReply(state, {
+      question: 'আগামী মাসে একটু টাকা জমাতে চাই, কোন পরামর্শ দেবেন?',
+      activeTab: 'expenses',
+      lang: 'bn',
+      userId: 'rafiq_u1',
+      skipLocalGuide: true,
+      history,
+      userSummary: summary,
+      systemPrompt: sysPrompt,
+    });
+    assert.equal(res.source, 'external_xona');
+    assert.ok(capturedBody !== null);
+    assert.equal((capturedBody as any).activeTab, 'expenses');
+    assert.equal((capturedBody as any).userSummary, summary);
+    assert.equal((capturedBody as any).systemPrompt, sysPrompt);
+    assert.equal((capturedBody as any).history.length, history.length);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('Prompt 69: Bangla & Banglish greetings/smalltalk answer locally instantly with 0 server calls and never hit Worker error', async () => {
+  const greetingsBn = [
+    'হাই',
+    'হ্যালো',
+    'হেলো',
+    'সালাম',
+    'সালাম আলাইকুম',
+    'আসসালামু আলাইকুম',
+    'কেমন আছ',
+    'কেমন আছো?',
+    'হাই জোনা, কেমন আছো?',
+    'ধন্যবাদ',
+    'ধন্যবাদ জোনা',
+    'assalamu alaikum',
+    'kemon acho',
+    'dhonnobad',
+  ];
+
+  const origFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  try {
+    globalThis.fetch = (async () => {
+      fetchCalls += 1;
+      return new Response('Service Unavailable', { status: 503 });
+    }) as typeof fetch;
+
+    const state = createXonaRuntimeState();
+    for (const phrase of greetingsBn) {
+      assert.equal(detectXonaReplyLanguage(phrase, 'bn'), 'bn');
+      assert.equal(isXonaSmallTalkOrGreeting(phrase), true);
+
+      const localConv = buildXonaNaturalConversationReply({
+        message: phrase,
+        history: [],
+        activeTab: 'salary',
+        replyLang: 'bn',
+      });
+      assert.equal(localConv?.handled, true);
+      assert.equal(localConv?.category, 'smalltalk');
+      assert.ok(hasBengaliScript(localConv?.reply || ''));
+
+      // Even if skipLocalGuide is true and server/Worker is completely down, generateXonaReply MUST answer locally!
+      const serverRes = await generateXonaReply(state, {
+        question: phrase,
+        activeTab: 'salary',
+        lang: 'bn',
+        skipLocalGuide: true,
+      });
+      assert.equal(serverRes.source, 'in_app_guide');
+      assert.equal(serverRes.isUnknown, false);
+      assert.ok(!/temporarily unavailable/i.test(serverRes.reply));
+      assert.ok(hasBengaliScript(serverRes.reply));
+    }
+    assert.equal(fetchCalls, 0);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // Non-repeating greeting variations across turns
+  const first = buildXonaNaturalConversationReply({
+    message: 'হাই',
+    history: [],
+    activeTab: 'dashboard',
+    replyLang: 'bn',
+    seed: 1,
+  });
+  const second = buildXonaNaturalConversationReply({
+    message: 'হাই',
+    history: [{ role: 'assistant', text: first?.reply || '' }],
+    activeTab: 'dashboard',
+    replyLang: 'bn',
+    seed: 1,
+  });
+  assert.ok(first?.reply && second?.reply);
+  assert.notEqual(first.reply, second.reply);
+
+  // Stale clarification state never hijacks greetings
+  const parsedGreeting = parseXonaIntent(
+    'সালাম জোনা',
+    {
+      todayISO: '2026-12-25',
+      currentMonthISO: '2026-12',
+      selectedMonth: '2026-12',
+      profile: {
+        userId: 'u1',
+        fullName: 'রফিক',
+        photoUrl: '',
+        phone: '',
+        address: '',
+        emergencyContact: '',
+        factoryName: '',
+        factoryBranch: '',
+        department: '',
+        designation: '',
+        employeeId: '',
+        employmentType: 'permanent',
+        joiningDate: '2025-01-01',
+        salaryGrade: '4',
+        basicSalary: 12000,
+        houseRentAllowance: 3000,
+        medicalAllowance: 750,
+        transportAllowance: 450,
+        foodAllowance: 1250,
+        attendanceBonus: 500,
+        grossSalary: 18500,
+        otWageBase: 'basic',
+        otDivisor: 208,
+        otMultiplier: 2,
+        effectiveFrom: '2025-01-01',
+        language: 'bn',
+        privacyConsent: true,
+      },
+      overtime: [],
+      salaryRecords: [],
+      payments: [],
+      attendance: [],
+      expenses: [],
+      loans: [],
+      reminders: [],
+      alarms: [],
+    },
+    {
+      questionBn: 'কত টাকা খরচ?',
+      questionEn: 'How much expense?',
+      pendingKind: 'expense',
+    }
+  );
+  assert.equal(parsedGreeting.type, 'none');
+});
+
+test('Prompt 69: Worker v3 receives tabContext, workerVersion=3, 5-turn history, and patient non-repeat systemPrompt', async () => {
+  const tabCtx = buildXonaTabContext('salary');
+  assert.equal(tabCtx.tabId, 'salary');
+  assert.ok(tabCtx.stepsBn.length >= 2);
+
+  const sysPrompt = buildXonaWorkerSystemPrompt({
+    lang: 'bn',
+    activeTab: 'salary',
+  });
+  assert.ok(sysPrompt.includes(tabCtx.stepsBn[0]));
+  assert.ok(/NEVER repeat/i.test(sysPrompt));
+
+  const fiveTurnHistory: XonaConversationTurn[] = [
+    { role: 'user', text: 'হাই জোনা' },
+    { role: 'assistant', text: 'হ্যালো! আমি জোনা, বলুন কী সাহায্য করবো?' },
+    { role: 'user', text: 'আমার নাম রফিক, আমি ৫ নম্বর লাইনে কাজ করি' },
+    { role: 'assistant', text: 'মনে রাখলাম রফিক!' },
+    { role: 'user', text: 'আগামী মাসে টাকা জমাতে চাই' },
+  ];
+
+  const origFetch = globalThis.fetch;
+  let capturedBody: Record<string, any> = {};
+  let hasCaptured = false;
+  try {
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      capturedBody = JSON.parse(String(init?.body || '{}'));
+      hasCaptured = true;
+      return new Response(
+        JSON.stringify({ reply: 'রফিক ভাই, প্রতি সপ্তাহে আলাদা সঞ্চয় লক্ষ্য ঠিক করতে পারেন।' }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const state = createXonaRuntimeState();
+    const res = await generateXonaReply(state, {
+      question: 'আগামী মাসে সঞ্চয়ের ভালো উপায় কী?',
+      activeTab: 'salary',
+      lang: 'bn',
+      skipLocalGuide: true,
+      history: fiveTurnHistory,
+      systemPrompt: sysPrompt,
+    });
+    assert.equal(res.source, 'external_xona');
+    assert.equal(hasCaptured, true);
+    assert.equal(capturedBody.workerVersion, 3);
+    assert.equal(capturedBody.tabContext?.tabId, 'salary');
+    assert.ok(Array.isArray(capturedBody.tabContext?.stepsBn));
+    assert.equal(capturedBody.history?.length, 5);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('Prompt 70: Xona UI bug audit — no mode tabs, chat default, 48px header call icon, call+chat below, and full 14-point audit', () => {
+  const widgetSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/XonaAssistantWidget.tsx'),
+    'utf8'
+  );
+  const actionCardSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/XonaActionCard.tsx'),
+    'utf8'
+  );
+  const tourOverlaySrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/XonaDemoTourOverlay.tsx'),
+    'utf8'
+  );
+
+  // 1. Mode switcher tab bar MUST be gone; default open = chat; header right = 48px call icon only
+  assert.ok(!widgetSrc.includes('xona-chat-mode-btn'));
+  assert.ok(!widgetSrc.includes('xona-call-mode-btn'));
+  assert.ok(!widgetSrc.includes('কল মোড (কথা)'));
+  assert.ok(widgetSrc.includes("useState<XonaViewMode>('chat')"));
+  assert.ok(widgetSrc.includes('data-testid="xona-call-toggle-btn"'));
+  assert.ok(widgetSrc.includes("? 'কল করুন'"));
+  assert.ok(widgetSrc.includes('w-12 h-12 rounded-full'));
+
+  // 2. Call view sits above live chat (never replaces xona-messages-list or xona-text-input)
+  const callViewIdx = widgetSrc.indexOf('data-testid="xona-call-view"');
+  const messagesListIdx = widgetSrc.indexOf('data-testid="xona-messages-list"');
+  const textInputIdx = widgetSrc.indexOf('data-testid="xona-text-input"');
+  assert.ok(callViewIdx > 0 && messagesListIdx > callViewIdx && textInputIdx > messagesListIdx);
+  assert.ok(widgetSrc.includes('data-testid="xona-call-end-btn"'));
+
+  // 3. Bug audit checks across widget, action card, and demo tour overlay
+  assert.ok(widgetSrc.includes('isXonaBnVoiceNoteDismissed()'));
+  assert.ok(widgetSrc.includes('shromik_sathi_xona_bn_voice_note_seen'));
+  assert.ok(widgetSrc.includes('data-testid="xona-hide-btn"'));
+  assert.ok(widgetSrc.includes('data-testid="xona-edge-tab"'));
+  assert.ok(widgetSrc.includes('data-testid="xona-stop-btn"'));
+  assert.ok(widgetSrc.includes('visualViewportHeight'));
+  assert.ok(widgetSrc.includes('activeTourRef.current'));
+  assert.ok(widgetSrc.includes('setIsOpen(false)') && widgetSrc.includes('handleCloseTour'));
+  assert.ok(widgetSrc.includes('dark:bg-slate-900'));
+  assert.ok(actionCardSrc.includes('recomputeXonaProposalForDate'));
+  assert.ok(actionCardSrc.includes('dark:bg-slate-800'));
+  assert.ok(tourOverlaySrc.includes('prefersReducedMotion'));
+  assert.ok(tourOverlaySrc.includes('dark:bg-slate-900'));
+
+  // 4. Runtime check: one-time voice note dismissal persists across calls
+  const store: Record<string, string> = {};
+  (globalThis as { localStorage?: unknown }).localStorage = {
+    getItem: (k: string) => (k in store ? store[k] : null),
+    setItem: (k: string, v: string) => {
+      store[k] = String(v);
+    },
+    removeItem: (k: string) => {
+      delete store[k];
+    },
+  };
+  assert.equal(isXonaBnVoiceNoteDismissed(), false);
+  dismissXonaBnVoiceNote();
+  assert.equal(isXonaBnVoiceNoteDismissed(), true);
+});
+
+test('Prompt 71: typo-tolerant guide, broken Banglish greeting/language mirror, unintelligible detection, and polite ask-once unknown reply with chips', () => {
+  // 1. Typo & missing-space normalizer + fuzzy guide matching
+  assert.ok(normalizeBanglishForIntent('আজ২ঘন্টাওটি').includes('২ ঘণ্টা ওটি'));
+  assert.equal(detectXonaReplyLanguage('amr beton kto?', 'en'), 'bn');
+  assert.equal(detectXonaReplyLanguage('ajk ovartim 2 gonta', 'en'), 'bn');
+  assert.equal(detectXonaReplyLanguage('How does atendance work?', 'bn'), 'en');
+
+  const g1 = answerXonaFromInAppGuide({
+    question: 'কিবাবে বেতণ হিশাব করে?',
+    activeTab: 'dashboard',
+    lang: 'bn',
+  });
+  assert.equal(g1.isUnknown, false);
+  assert.equal(g1.matchedTabId, 'salary');
+
+  const g2 = answerXonaFromInAppGuide({
+    question: 'atendance tab kivab kaj korbo?',
+    activeTab: 'dashboard',
+    lang: 'bn',
+  });
+  assert.equal(g2.isUnknown, false);
+  assert.equal(g2.matchedTabId, 'attendance');
+
+  const g3 = answerXonaFromInAppGuide({
+    question: 'ক্যাল্কুলেটর কীভাবে ব্যবহার করবো?',
+    activeTab: 'dashboard',
+    lang: 'bn',
+  });
+  assert.equal(g3.isUnknown, false);
+  assert.equal(g3.matchedTabId, 'calculator');
+
+  // 2. Broken Banglish / STT greetings answered locally without Worker
+  assert.equal(isXonaSmallTalkOrGreeting('hlo jona'), true);
+  assert.equal(isXonaSmallTalkOrGreeting('slm apu kmn aco'), true);
+  assert.equal(isXonaSmallTalkOrGreeting('thnx'), true);
+
+  // 3. Truly unintelligible inputs vs real free-chat questions
+  assert.equal(isXonaUnintelligibleInput('asdfgh'), true);
+  assert.equal(isXonaUnintelligibleInput('???'), true);
+  assert.equal(isXonaUnintelligibleInput('কখগঘঙ'), true);
+  assert.equal(isXonaUnintelligibleInput('আজকে আবহাওয়া কেমন থাকবে?'), false);
+  assert.equal(isXonaUnintelligibleInput('কীভাবে সেলাই মেশিনে কাজ করবো?'), false);
+
+  // 4. Polite unknown reply asks exact Bangla phrase ONCE with clickable chips, and varies on back-to-back turn
+  const firstAsk = buildXonaPoliteUnknownReply({
+    history: [],
+    activeTab: 'attendance',
+    replyLang: 'bn',
+  });
+  assert.equal(firstAsk.reply, XONA_POLITE_UNKNOWN_BN);
+  assert.equal(firstAsk.reply, 'দুঃখিত, ঠিক বুঝতে পারিনি — আরেকবার বলবেন?');
+  assert.equal(firstAsk.isRepeat, false);
+  assert.ok(firstAsk.quickReplies.length >= 3);
+
+  const secondAsk = buildXonaPoliteUnknownReply({
+    history: [
+      { role: 'user', text: 'asdfgh' },
+      { role: 'assistant', text: firstAsk.reply },
+    ],
+    activeTab: 'attendance',
+    replyLang: 'bn',
+  });
+  assert.equal(secondAsk.isRepeat, true);
+  assert.notEqual(secondAsk.reply, firstAsk.reply);
+  assert.ok(secondAsk.quickReplies.length >= 3);
+
+  // 5. Worker systemPrompt includes Prompt 71 typo tolerance & ask-once rule
+  const sys = buildXonaWorkerSystemPrompt({
+    lang: 'bn',
+    activeTab: 'dashboard',
+  });
+  assert.ok(sys.includes('ঠিক বুঝতে পারিনি'));
+});
+
+
+
+
 
 
 

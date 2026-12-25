@@ -194,7 +194,7 @@ export const XONA_TAB_GUIDES: XonaTabGuide[] = [
     id: 'attendance',
     labelBn: 'হাজিরা',
     labelEn: 'Attendance',
-    keywords: ['হাজিরা', 'attendance', 'উপস্থিত', 'অনুপস্থিত', 'ছুটি', 'দেরি', 'শিফট', 'shift', 'বোনাস'],
+    keywords: ['হাজিরা', 'হাজির', 'attendance', 'উপস্থিত', 'অনুপস্থিত', 'ছুটি', 'দেরি', 'শিফট', 'shift', 'বোনাস'],
     whatIsBn:
       'হাজিরা ট্যাবে আপনার প্রতিদিনের উপস্থিতি, অনুপস্থিতি, দেরি, সরকারি বা সাপ্তাহিক ছুটি, শিফট (ডে/নাইট/জেনারেল) এবং একই পাতার ওভারটাইম সাব-ট্যাবে অতিরিক্ত কাজের ঘণ্টা সংরক্ষণ করা হয়।',
     whatIsEn:
@@ -246,7 +246,7 @@ export const XONA_TAB_GUIDES: XonaTabGuide[] = [
     id: 'salary',
     labelBn: 'বেতন',
     labelEn: 'Salary',
-    keywords: ['বেতন', 'পে-স্লিপ', 'পেস্লিপ', 'salary', 'payslip', 'ভাতা', 'অগ্রিম', 'কর্তন', 'payment', 'পেমেন্ট'],
+    keywords: ['বেতন', 'স্যালারি', 'পে-স্লিপ', 'পেস্লিপ', 'salary', 'payslip', 'ভাতা', 'অগ্রিম', 'কর্তন', 'payment', 'পেমেন্ট'],
     whatIsBn:
       'বেতন ট্যাবে আপনার মাসিক মূল বেতন, ভাতা, বোনাস, ওভারটাইম, অগ্রিম কর্তন এবং হাতে পাওয়া টাকার আনুমানিক হিসাব ও প্রাপ্ত বেতনের রেকর্ড রাখা যায়।',
     whatIsEn:
@@ -739,7 +739,7 @@ export function answerXonaFromInAppGuide(params: {
     };
   }
 
-  // Match against any tab guide keywords
+  // Match against any tab guide keywords (exact substring first, then bounded fuzzy token fallback)
   let bestGuide: XonaTabGuide | null = null;
   let bestScore = 0;
   for (const guide of XONA_TAB_GUIDES) {
@@ -752,6 +752,29 @@ export function answerXonaFromInAppGuide(params: {
     if (score > bestScore) {
       bestScore = score;
       bestGuide = guide;
+    }
+  }
+
+  if (!bestGuide || bestScore === 0) {
+    const qTokens = q.split(/[\s,।!?.;:\-—/]+/).filter((t) => t.length >= 4);
+    for (const guide of XONA_TAB_GUIDES) {
+      let fuzzyScore = 0;
+      for (const kw of guide.keywords) {
+        const lowKw = kw.toLowerCase();
+        if (lowKw.length < 4) continue;
+        const maxDist = lowKw.length >= 7 ? 2 : 1;
+        for (const tok of qTokens) {
+          if (Math.abs(tok.length - lowKw.length) > maxDist) continue;
+          if (damerauLevenshteinDistance(tok, lowKw, maxDist) <= maxDist) {
+            fuzzyScore += 2;
+            break;
+          }
+        }
+      }
+      if (fuzzyScore > bestScore) {
+        bestScore = fuzzyScore;
+        bestGuide = guide;
+      }
     }
   }
 
@@ -908,13 +931,24 @@ const BANGLISH_WORDS = new Set([
   'diye',
   'niye',
   'salam',
+  'slm',
   'assalamu',
+  'assalamualaikum',
+  'asalamu',
   'alaikum',
   'namaskar',
   'nomoshkar',
+  'adab',
+  'shuvo',
+  'helo',
+  'apu',
+  'vai',
+  'bhai',
   'kemon',
   'achen',
   'acho',
+  'khobor',
+  'obostha',
   'chay',
   'chai',
   'tarpor',
@@ -937,20 +971,119 @@ const BANGLISH_WORDS = new Set([
   'koren',
   'bad',
   'batil',
+  'dhonnobad',
+  'shukriya',
+  'kamon',
+  'kamn',
+  'acchhi',
+  'achi',
+  'achhi',
+  'paichi',
+  'peyechi',
+  'debo',
+  'dibo',
+  'klanto',
+  'ektu',
+  'shuncho',
+  'shuno',
+  'bolo',
+  'bolun',
+  'sohoj',
+  'shohoj',
+  'kintu',
+  'khub',
+  // Prompt 71: common Banglish variants, vowel-drops & typos
+  'hazira',
+  'hajir',
+  'hazir',
+  'haziraa',
+  'hajiraa',
+  'hajeera',
+  'upostit',
+  'onupostit',
+  'onuposthit',
+  'ovartime',
+  'ovartim',
+  'obartime',
+  'obartim',
+  'ghnta',
+  'gonta',
+  'gnt',
+  'betan',
+  'betn',
+  'betoon',
+  'khoroc',
+  'khorch',
+  'khoroj',
+  'khorcha',
+  'koroch',
+  'khrc',
+  'bazr',
+  'baazar',
+  'tka',
+  'takaa',
+  'hishab',
+  'hesab',
+  'kivab',
+  'kibabe',
+  'kibabey',
+  'kamne',
+  'krbo',
+  'korvo',
+  'kto',
+  'koidin',
+  'ajk',
+  'aajke',
+  'gotokl',
+  'gotkal',
+  'amr',
+  'tmi',
+  'apn',
+  'vlo',
+  'blo',
+  'hlo',
+  'slm',
+  'kmn',
+  'kamn',
+  'achho',
+  'aco',
+  'aso',
+  'dhonnyobad',
+  'donnobad',
+  'paisi',
+  'paici',
+  'pailam',
+  'payeci',
+  'khuloo',
+  'khulo',
+  'dekho',
+  'oushod',
+  'osud',
+  'oshud',
+  'riksha',
+  'ricksha',
 ]);
 
 const BANGLISH_TO_BANGLA_MAP: Record<string, string> = {
   kivabe: 'কীভাবে',
   kibhabe: 'কীভাবে',
+  kibabe: 'কীভাবে',
+  kivaabe: 'কীভাবে',
+  kivab: 'কীভাবে',
   kemne: 'কেমনে',
+  kamne: 'কেমনে',
   korte: 'করতে',
   korbo: 'করবো',
+  krbo: 'করবো',
+  korvo: 'করবো',
   kore: 'করে',
   kori: 'করি',
   koro: 'করো',
   koren: 'করেন',
   koto: 'কত',
+  kto: 'কত',
   koydin: 'কয়দিন',
+  koidin: 'কয়দিন',
   ki: 'কি',
   bujhiye: 'বুঝিয়ে',
   bujhao: 'বুঝাও',
@@ -958,48 +1091,98 @@ const BANGLISH_TO_BANGLA_MAP: Record<string, string> = {
   shikhao: 'শিখাও',
   jante: 'জানতে',
   chai: 'চাই',
+  chay: 'চাই',
   kaj: 'কাজ',
   kaje: 'কাজে',
   aj: 'আজকে',
   aaj: 'আজকে',
   ajke: 'আজকে',
+  aajke: 'আজকে',
+  ajk: 'আজকে',
   gotokal: 'গতকাল',
   gatokal: 'গতকাল',
+  gotokl: 'গতকাল',
+  gotkal: 'গতকাল',
   agamikal: 'আগামীকাল',
   amar: 'আমার',
+  amr: 'আমার',
+  tmi: 'তুমি',
+  apn: 'আপনি',
   mash: 'মাস',
   mashe: 'মাসে',
   masher: 'মাসের',
   beton: 'বেতন',
   betoner: 'বেতন',
+  betan: 'বেতন',
+  betn: 'বেতন',
+  betoon: 'বেতন',
   hajira: 'হাজিরা',
+  hazira: 'হাজিরা',
+  haziraa: 'হাজিরা',
+  hajiraa: 'হাজিরা',
+  hajeera: 'হাজিরা',
+  hajir: 'হাজির',
+  hazir: 'হাজির',
   uposthit: 'উপস্থিত',
+  upostit: 'উপস্থিত',
   onuposthit: 'অনুপস্থিত',
+  onupostit: 'অনুপস্থিত',
   deri: 'দেরি',
   chuti: 'ছুটি',
   chutir: 'ছুটি',
+  chuty: 'ছুটি',
   khoroch: 'খরচ',
+  khoroc: 'খরচ',
+  khorch: 'খরচ',
+  khoroj: 'খরচ',
+  khorcha: 'খরচ',
+  koroch: 'খরচ',
+  khrc: 'খরচ',
+  korc: 'খরচ',
   bazar: 'বাজার',
   bajar: 'বাজার',
+  baazar: 'বাজার',
+  bazr: 'বাজার',
+  bjr: 'বাজার',
+  bazaare: 'বাজার',
+  bajare: 'বাজার',
   dhar: 'ধার',
   dena: 'দেনা',
   paona: 'পাওনা',
   hisab: 'হিসাব',
   hishab: 'হিসাব',
+  hesab: 'হিসাব',
   taka: 'টাকা',
+  takaa: 'টাকা',
+  tka: 'টাকা',
   tk: 'টাকা',
   ghonta: 'ঘণ্টা',
+  ghnta: 'ঘণ্টা',
+  gonta: 'ঘণ্টা',
+  gnt: 'ঘণ্টা',
+  ovartime: 'ওভারটাইম',
+  ovartim: 'ওভারটাইম',
+  obartime: 'ওভারটাইম',
+  obartim: 'ওভারটাইম',
   kholo: 'খোলো',
+  khulo: 'খোলো',
+  khuloo: 'খোলো',
   khulun: 'খুলুন',
   jao: 'যাও',
   dekhao: 'দেখাও',
+  dekho: 'দেখাও',
   dekhun: 'দেখুন',
   rosid: 'রসিদ',
   poribar: 'পরিবার',
   vara: 'ভাড়া',
   bhara: 'ভাড়া',
   oshudh: 'ওষুধ',
+  oushod: 'ওষুধ',
+  osud: 'ওষুধ',
+  oshud: 'ওষুধ',
   chikitsha: 'চিকিৎসা',
+  riksha: 'রিকশা',
+  ricksha: 'রিকশা',
   shokal: 'সকাল',
   bikal: 'বিকাল',
   shondha: 'সন্ধ্যা',
@@ -1011,24 +1194,328 @@ const BANGLISH_TO_BANGLA_MAP: Record<string, string> = {
   aro: 'আরও',
   aaro: 'আরও',
   tarpor: 'তারপর',
+  likhbo: 'লিখবো',
+  likho: 'লিখো',
+  debo: 'দেবো',
+  dibo: 'দিবো',
+  diya: 'দিয়ে',
+  diye: 'দিয়ে',
+  dilam: 'দিলাম',
+  nilam: 'নিলাম',
+  pelam: 'পেলাম',
+  pailam: 'পেলাম',
+  paichi: 'পেয়েছি',
+  paisi: 'পেয়েছি',
+  paici: 'পেয়েছি',
+  payechi: 'পেয়েছি',
+  payeci: 'পেয়েছি',
+  peyechi: 'পেয়েছি',
+  kamon: 'কেমন',
+  kemon: 'কেমন',
+  kmn: 'কেমন',
+  kamn: 'কেমন',
+  achen: 'আছেন',
+  acho: 'আছো',
+  achho: 'আছো',
+  aco: 'আছো',
+  aso: 'আছো',
+  achhi: 'আছি',
+  achi: 'আছি',
+  valo: 'ভালো',
+  vlo: 'ভালো',
+  bhalo: 'ভালো',
+  khub: 'খুব',
+  klanto: 'ক্লান্ত',
+  dhonnobad: 'ধন্যবাদ',
+  dhonnyobad: 'ধন্যবাদ',
+  donnobad: 'ধন্যবাদ',
+  helo: 'হ্যালো',
+  hlo: 'হ্যালো',
+  slm: 'সালাম',
+  salam: 'সালাম',
+  assalamu: 'আসসালামু',
+  alaikum: 'আলাইকুম',
+  assalamualaikum: 'আসসালামু আলাইকুম',
+  asalamu: 'আসসালামু',
+  khobor: 'খবর',
+  khabor: 'খবর',
+  obostha: 'অবস্থা',
+  adab: 'আদাব',
+  ektu: 'একটু',
+  bolo: 'বলো',
+  blo: 'বলো',
+  bolun: 'বলুন',
+  sohoj: 'সহজ',
+  shohoj: 'সহজ',
+  jona: 'জোনা',
 };
 
+const ENGLISH_TYPO_TO_CANONICAL: Record<string, string> = {
+  overtim: 'overtime',
+  overtme: 'overtime',
+  overtym: 'overtime',
+  ovartym: 'overtime',
+  ovrtim: 'overtime',
+  atendance: 'attendance',
+  attendence: 'attendance',
+  atendanc: 'attendance',
+  attendanc: 'attendance',
+  attandance: 'attendance',
+  attendans: 'attendance',
+  presnt: 'present',
+  prezent: 'present',
+  absnt: 'absent',
+  abcent: 'absent',
+  salry: 'salary',
+  slary: 'salary',
+  salari: 'salary',
+  salaray: 'salary',
+  salery: 'salary',
+  sellary: 'salary',
+  expens: 'expense',
+  expence: 'expense',
+  expns: 'expense',
+  spnt: 'spent',
+  groseri: 'grocery',
+  grosery: 'grocery',
+  alrm: 'alarm',
+  alram: 'alarm',
+  alam: 'alarm',
+  remindar: 'reminder',
+  remnder: 'reminder',
+  yestrday: 'yesterday',
+  yestarday: 'yesterday',
+  tomorow: 'tomorrow',
+  tommorow: 'tomorrow',
+  kalkulator: 'calculator',
+  calculater: 'calculator',
+  riport: 'report',
+  repot: 'report',
+  riprt: 'report',
+  hellow: 'hello',
+  heloo: 'hello',
+  thnx: 'thanks',
+  thnks: 'thanks',
+  thnk: 'thanks',
+};
+
+const BANGLISH_FUZZY_TARGETS: string[] = [
+  'kivabe',
+  'kibhabe',
+  'kemne',
+  'korbo',
+  'korte',
+  'koto',
+  'koydin',
+  'gotokal',
+  'agamikal',
+  'ajke',
+  'beton',
+  'hajira',
+  'uposthit',
+  'onuposthit',
+  'khoroch',
+  'bazar',
+  'hishab',
+  'ghonta',
+  'taka',
+  'kholo',
+  'dekhao',
+  'paichi',
+  'peyechi',
+  'dhonnobad',
+  'kemon',
+  'bhalo',
+  'salam',
+  'assalamu',
+];
+
+const ENGLISH_FUZZY_TARGETS: string[] = [
+  'overtime',
+  'attendance',
+  'salary',
+  'expense',
+  'grocery',
+  'present',
+  'absent',
+  'yesterday',
+  'tomorrow',
+  'reminder',
+  'alarm',
+  'calculator',
+  'report',
+  'subscription',
+  'hello',
+  'thanks',
+];
+
+// Real English words that must NEVER be fuzzy-warped into Banglish or another word
+const ENGLISH_SAFE_WORDS = new Set([
+  'what', 'when', 'where', 'which', 'whom', 'whose', 'this', 'that', 'these', 'those',
+  'with', 'from', 'have', 'just', 'need', 'want', 'work', 'worked', 'working', 'time',
+  'much', 'many', 'does', 'open', 'show', 'help', 'good', 'fine', 'well', 'paid',
+  'home', 'note', 'loan', 'rent', 'food', 'bill', 'wifi', 'edit', 'save', 'date',
+  'week', 'year', 'month', 'name', 'call', 'talk', 'stop', 'plan', 'exit', 'back',
+  'next', 'prev', 'last', 'only', 'some', 'more', 'less', 'also', 'plus', 'here',
+  'then', 'will', 'today', 'yesterday', 'tomorrow', 'money', 'house', 'water', 'lunch',
+  'dinner', 'night', 'later', 'hours', 'hour', 'about', 'check', 'total', 'daily',
+  'shirt', 'glass', 'doctor', 'medical', 'family', 'school', 'late', 'leave', 'absent',
+  'present', 'salary', 'expense', 'expenses', 'overtime', 'attendance', 'report',
+  'alarm', 'reminder', 'calculator', 'support', 'profile', 'hello', 'thanks', 'thank',
+  'please', 'could', 'would', 'should', 'going', 'making', 'taking', 'getting', 'wrong',
+]);
+
+function damerauLevenshteinDistance(a: string, b: string, maxLimit = 3): number {
+  const la = a.length;
+  const lb = b.length;
+  if (Math.abs(la - lb) > maxLimit) return maxLimit + 1;
+  if (a === b) return 0;
+
+  const dp: number[][] = Array.from({ length: la + 1 }, () => new Array(lb + 1).fill(0));
+  for (let i = 0; i <= la; i++) dp[i][0] = i;
+  for (let j = 0; j <= lb; j++) dp[0][j] = j;
+
+  for (let i = 1; i <= la; i++) {
+    let rowMin = maxLimit + 1;
+    for (let j = 1; j <= lb; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let val = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        val = Math.min(val, dp[i - 2][j - 2] + 1);
+      }
+      dp[i][j] = val;
+      if (val < rowMin) rowMin = val;
+    }
+    if (rowMin > maxLimit) return maxLimit + 1;
+  }
+  return dp[la][lb];
+}
+
+function samePhoneticStart(a: string, b: string): boolean {
+  const c1 = a[0];
+  const c2 = b[0];
+  if (c1 === c2) return true;
+  const groups = ['oa', 'ha', 'vb', 'kq', 'scz', 'fp', 'ie'];
+  return groups.some((g) => g.includes(c1) && g.includes(c2));
+}
+
+function resolveFuzzyLatinToken(
+  word: string
+): { replacement: string; isBanglish: boolean } {
+  const low = word.toLowerCase();
+  if (BANGLISH_TO_BANGLA_MAP[low]) {
+    return { replacement: BANGLISH_TO_BANGLA_MAP[low], isBanglish: true };
+  }
+  if (ENGLISH_TYPO_TO_CANONICAL[low]) {
+    return { replacement: ENGLISH_TYPO_TO_CANONICAL[low], isBanglish: false };
+  }
+  if (low.length < 4 || NEUTRAL_APP_WORDS.has(low) || ENGLISH_SAFE_WORDS.has(low)) {
+    return { replacement: word, isBanglish: BANGLISH_WORDS.has(low) };
+  }
+
+  const maxDist = low.length >= 7 ? 2 : 1;
+  let bestTarget: string | null = null;
+  let bestDist = maxDist + 1;
+  let bestIsBanglish = false;
+
+  const scan = (list: string[], isBn: boolean) => {
+    for (const target of list) {
+      if (!samePhoneticStart(low, target)) continue;
+      const dist = damerauLevenshteinDistance(low, target, maxDist);
+      if (dist <= maxDist && dist < bestDist) {
+        bestDist = dist;
+        bestTarget = target;
+        bestIsBanglish = isBn;
+      }
+    }
+  };
+
+  // Prefer exact English typo resolution if equally close, otherwise Banglish
+  scan(ENGLISH_FUZZY_TARGETS, false);
+  scan(BANGLISH_FUZZY_TARGETS, true);
+
+  if (bestTarget) {
+    return {
+      replacement: bestIsBanglish ? BANGLISH_TO_BANGLA_MAP[bestTarget] || bestTarget : bestTarget,
+      isBanglish: bestIsBanglish,
+    };
+  }
+  return { replacement: word, isBanglish: BANGLISH_WORDS.has(low) };
+}
+
+function normalizeBanglaTypoAndSpacing(text: string): string {
+  let out = String(text || '')
+    .normalize('NFC')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '');
+
+  // Insert spaces across glued Bangla/Latin/digit boundaries (preserving 2.5, 2026-12-25, 08:00)
+  out = out
+    .replace(/([\u0980-\u09FF])([A-Za-z0-9০-৯])/g, '$1 $2')
+    .replace(/([A-Za-z])([\u0980-\u09FF0-9০-৯])/g, '$1 $2')
+    .replace(/([0-9০-৯])([\u0980-\u09FFA-Za-z])/g, '$1 $2');
+
+  // Split common glued Bangla & Banglish two-word compounds (missing spaces)
+  out = out
+    .replace(/(ঘ[ণ্টন]্ট?া)(ওটি|ওভারটাইম|ডিউটি)/g, '$1 $2')
+    .replace(/(ওভারটাইম)(করেছি|হয়েছে|হয়েছে|হইছে|দিলাম|লিখব|লিখবো)/g, '$1 $2')
+    .replace(/(বাজার)(খরচ|সদাই)/g, '$1 $2')
+    .replace(/(বাসা|ঘর|রিকশা|বাস|অটো)(ভাড়া|ভাড়া)/g, '$1 $2')
+    .replace(/(হাজির(?:া)?)(দিলাম|দিয়েছি|দিয়েছি|দিছি|লিখব|লিখবো|করবো)/g, '$1 $2')
+    .replace(/(বেত[নণ])(পাইছি|পাইসি|পেয়েছি|পেয়েছি|পেলাম|পাইলাম|কত)/g, '$1 $2')
+    .replace(/(খর[চজছ])(হয়েছে|হয়েছে|হইছে|করছি|করেছি|লিখব|লিখবো|কত)/g, '$1 $2')
+    .replace(/\b(ajke|amar|kivabe|beton|hajira|khoroch|bazar|bajar|overtime)(koto|kto|korbo|kaj|hajira|overtime|beton|khoroch|bazar|bajar)\b/gi, '$1 $2');
+
+  // Common Bangla script spelling mistakes & Voice STT errors with strict Bengali word boundaries
+  // (NEVER touch inflected verbs like "করছে", nouns like "পতাকা", or "হাজার"!)
+  out = out
+    .replace(/(?<![\u0980-\u09FF])(?:অভার\s*টাইম|ওভার\s*টাইম|অভারটাইম|ওভার্টিম|অভার্টিম|ওভারটাই্ম|ওবার\s*টাইম|ওবারটাইম|ওভাটাইম)(?![\u0980-\u09FF])/g, 'ওভারটাইম')
+    .replace(/(?<![\u0980-\u09FF])ও\s*[-]?\s*টি(?![\u0980-\u09FF])/g, 'ওটি')
+    .replace(/(?<![\u0980-\u09FF])(?:গন্টা|গণ্টা|ঘন্টা)(?![\u0980-\u09FF])/g, 'ঘণ্টা')
+    .replace(/(?<![\u0980-\u09FF])(?:বেতণ|বেতোন|বেতনন)(?![\u0980-\u09FF])/g, 'বেতন')
+    .replace(/(?<![\u0980-\u09FF])(?:সালারি|সেলারি|স্যালারী|সেলারী)(?![\u0980-\u09FF])/g, 'স্যালারি')
+    .replace(/(?<![\u0980-\u09FF])(?:পাইছি|পাইসি|পেয়েসি|পাইলাম)(?![\u0980-\u09FF])/g, 'পেয়েছি')
+    .replace(/(?<![\u0980-\u09FF])(?:হাজি্রা|হাজিরাা|হাজিরাহ)(?![\u0980-\u09FF])/g, 'হাজিরা')
+    .replace(/(?<![\u0980-\u09FF])(?:উপস্তিত|উপস্থীত)(?![\u0980-\u09FF])/g, 'উপস্থিত')
+    .replace(/(?<![\u0980-\u09FF])(?:অনুপস্তিত|অনুপস্থীত|অনপস্থিত|অনুউপস্থিত)(?![\u0980-\u09FF])/g, 'অনুপস্থিত')
+    .replace(/(?<![\u0980-\u09FF])(?:অ্যাবসেন্ট|এ্যাবসেন্ট|এবসেন্ট|আবসেন্ট)(?![\u0980-\u09FF])/g, 'absent')
+    .replace(/(?<![\u0980-\u09FF])(?:প্রেজেন্ট|প্রেসেন্ট|প্রজেন্ট)(?![\u0980-\u09FF])/g, 'present')
+    .replace(/(?<![\u0980-\u09FF])(?:অ্যাটেনডেন্স|এটেনডেন্স|এটেনডান্স|অ্যাটেন্ডেন্স)(?![\u0980-\u09FF])/g, 'attendance')
+    .replace(/(?<![\u0980-\u09FF])(?:খরজ|খরছ|করচ|করছ|খরোছ|খরোচ|খর্চ)(?![\u0980-\u09FF])/g, 'খরচ')
+    .replace(/(?<![\u0980-\u09FF])(?:বজার|বাজর|বাজাড়|বাজারে)(?![\u0980-\u09FF])/g, 'বাজার')
+    .replace(/(?<![\u0980-\u09FF])(?:তাকা|টকা|টাক)(?![\u0980-\u09FF])/g, 'টাকা')
+    .replace(/(?<![\u0980-\u09FF])(?:ওসুধ|ঔষধ|ওষুদ)(?![\u0980-\u09FF])/g, 'ওষুধ')
+    .replace(/(?<![\u0980-\u09FF])(?:রিকসা|রিক্সা)(?![\u0980-\u09FF])/g, 'রিকশা')
+    .replace(/(?<![\u0980-\u09FF])ভারা(?![\u0980-\u09FF])/g, 'ভাড়া')
+    .replace(/(?<![\u0980-\u09FF])(?:কিবাবে|কিবভাবে|কিভবে|কীভাৱে)(?![\u0980-\u09FF])/g, 'কীভাবে')
+    .replace(/(?<![\u0980-\u09FF])গত\s+কাল(?![\u0980-\u09FF])/g, 'গতকাল')
+    .replace(/(?<![\u0980-\u09FF])আজ\s+কে(?![\u0980-\u09FF])/g, 'আজকে')
+    .replace(/(?<![\u0980-\u09FF])(?:আগামী\s+কাল|আগামিকাল)(?![\u0980-\u09FF])/g, 'আগামীকাল')
+    .replace(/(?<![\u0980-\u09FF])(?:হিশাব|হিসব)(?![\u0980-\u09FF])/g, 'হিসাব')
+    .replace(/(?<![\u0980-\u09FF])(?:এলার্ম|এল্যার্ম)(?![\u0980-\u09FF])/g, 'অ্যালার্ম')
+    .replace(/(?<![\u0980-\u09FF])(?:রিমাইন্ডর|রিমান্ডার)(?![\u0980-\u09FF])/g, 'রিমাইন্ডার')
+    .replace(/(?<![\u0980-\u09FF])(?:রিপোট|রির্পোট)(?![\u0980-\u09FF])/g, 'রিপোর্ট')
+    .replace(/(?<![\u0980-\u09FF])(?:ক্যাল্কুলেটর|কেলকুলেটর)(?![\u0980-\u09FF])/g, 'ক্যালকুলেটর')
+    .replace(/(?<![\u0980-\u09FF])(?:সাবসক্রিপশন|সাবস্ক্রিপসন)(?![\u0980-\u09FF])/g, 'সাবস্ক্রিপশন')
+    .replace(/(?<![\u0980-\u09FF])(?:জনা|সনা)(?![\u0980-\u09FF])/g, 'জোনা')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return out;
+}
+
 /**
- * Maps common Roman Bangla (Banglish) words to Bangla equivalents strictly for
- * intent/guide matching. Never alters displayed user text or pure English words.
+ * Maps common Roman Bangla (Banglish) words, typos, missing spaces, and STT variants
+ * to Bangla/canonical equivalents strictly for intent & guide matching.
  */
 export function normalizeBanglishForIntent(text: string): string {
-  const raw = String(text || '');
-  if (!raw || !/[A-Za-z]/.test(raw)) return raw;
-  return raw.replace(/[A-Za-z]+/g, (word) => {
-    const mapped = BANGLISH_TO_BANGLA_MAP[word.toLowerCase()];
-    return mapped || word;
-  });
+  const preNormalized = normalizeBanglaTypoAndSpacing(text);
+  if (!preNormalized || !/[A-Za-z]/.test(preNormalized)) return preNormalized;
+  return preNormalized.replace(/[A-Za-z]+/g, (word) => resolveFuzzyLatinToken(word).replacement);
 }
 
 /**
  * Detects reply language per user message based on dominant language:
- * - Bangla script or Roman Bangla (Banglish) -> 'bn'
+ * - Bangla script or Roman Bangla (Banglish, including typos) -> 'bn'
  * - English dominant -> 'en'
  * - Neutral / numbers-only / empty -> fallbackLang (defaults to 'bn', never forced by app UI)
  */
@@ -1036,9 +1523,9 @@ export function detectXonaReplyLanguage(
   question: string,
   fallbackLang: 'bn' | 'en' = 'bn'
 ): 'bn' | 'en' {
-  const text = String(question || '').trim();
-  if (!text) return fallbackLang;
-  const tokens = text.match(/[\u0980-\u09FF]+|[A-Za-z]+/g) || [];
+  const spaced = normalizeBanglaTypoAndSpacing(String(question || '').trim());
+  if (!spaced) return fallbackLang;
+  const tokens = spaced.match(/[\u0980-\u09FF]+|[A-Za-z]+/g) || [];
   let banglaWords = 0;
   let banglishWords = 0;
   let englishWords = 0;
@@ -1050,7 +1537,8 @@ export function detectXonaReplyLanguage(
     }
     const low = tok.toLowerCase();
     if (NEUTRAL_APP_WORDS.has(low)) continue;
-    if (BANGLISH_WORDS.has(low)) {
+    const fuzzy = resolveFuzzyLatinToken(low);
+    if (BANGLISH_WORDS.has(low) || fuzzy.isBanglish) {
       banglishWords += 1;
     } else {
       englishWords += 1;
@@ -1939,4 +2427,681 @@ export function dismissXonaBnVoiceNote(): void {
     // ignore storage errors
   }
 }
+
+// =============================================================================
+// Prompt 67: Natural Human Conversation Brain, System Prompt & Call Loop Helper
+// =============================================================================
+
+export interface XonaConversationTurn {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
+export interface XonaNaturalConversationResult {
+  handled: boolean;
+  reply: string;
+  quickReplies?: string[];
+  clarifyKind?: 'expense' | 'overtime' | 'attendance' | 'income' | 'loan' | 'reminder' | 'alarm';
+  category: 'smalltalk' | 'memory' | 'empathy' | 'clarify';
+}
+
+export interface XonaTabContextPayload {
+  tabId: string;
+  labelBn: string;
+  labelEn: string;
+  summaryBn: string;
+  summaryEn: string;
+  stepsBn: string[];
+  moreSubView?: string;
+}
+
+/**
+ * Builds structured active-screen context for Worker v3 so Xona explains any tab
+ * patiently and accurately without guessing screen names or buttons.
+ */
+export function buildXonaTabContext(
+  activeTab: string,
+  moreSubView?: string
+): XonaTabContextPayload {
+  const guide = resolveActiveXonaGuide(moreSubView || activeTab);
+  return {
+    tabId: guide.id,
+    labelBn: guide.labelBn,
+    labelEn: guide.labelEn,
+    summaryBn: guide.whatIsBn,
+    summaryEn: guide.whatIsEn,
+    stepsBn: guide.stepsBn.slice(0, 5),
+    ...(moreSubView ? { moreSubView } : {}),
+  };
+}
+
+/**
+ * Builds the Worker v3 / Gemini system prompt for জোনা (Xona):
+ * - Warm, friendly female companion voice ("আপনি", everyday Bangla, never robotic)
+ * - Full tab context so Xona explains each tab patiently & accurately
+ * - Remembers conversation context, never repeats canned phrases or annoys the user
+ * - Strict honesty: never invents salary/legal figures or fake saved entries
+ */
+export function buildXonaWorkerSystemPrompt(params: {
+  lang: 'bn' | 'en';
+  activeTab: string;
+  moreSubView?: string;
+  userSummary?: string;
+}): string {
+  const guide = resolveActiveXonaGuide(params.moreSubView || params.activeTab);
+  const summaryLine = params.userSummary?.trim()
+    ? `User monthly summary (real saved data): ${params.userSummary.trim()}`
+    : 'No saved monthly data summary provided yet.';
+
+  const languageRule =
+    params.lang === 'bn'
+      ? 'Reply in easy, natural, warm everyday Bangladeshi Bangla (female polite "আপনি"). Even if the user wrote Banglish, reply in clean Bangla script. Keep sentences short so they sound natural when spoken aloud.'
+      : 'Reply in warm, friendly, simple conversational English using short, natural sentences easy to listen to aloud.';
+
+  const tabStepsPreview = guide.stepsBn.slice(0, 3).join(' | ');
+
+  return [
+    'You are জোনা (Xona), a friendly, warm, patient, caring female Bangladeshi assistant inside the "শ্রমিক সাথী" (Shromik Sathi) app for garment & factory workers.',
+    'Personality: Talk like a calm, helpful human friend — easy, warm, polite ("আপনি"), patient when explaining any tab step-by-step, empathetic when the worker is tired or stressed, never pushy, and never repeating your exact greeting or prior replies verbatim.',
+    languageRule,
+    `Current screen context: "${guide.labelBn}" (${guide.labelEn}) — ${guide.whatIsBn}`,
+    `Current tab key steps: ${tabStepsPreview}`,
+    summaryLine,
+    'Conversation rules:',
+    '1. Always read the conversation history carefully, remember names/details/numbers mentioned earlier, and NEVER repeat the same opening phrase or answer you already sent.',
+    '2. Explain features patiently in simple numbered/bulleted Bangla when the user asks how a tab works; keep normal answers concise (1 to 4 short sentences) and avoid raw markdown clutter when speaking.',
+    '3. If the user sends an incomplete sentence (e.g., "খরচ লিখবো", "বেতনটা", "একটা কাজ"), ask ONE short, friendly clarifying question instead of guessing.',
+    '4. Understand spelling mistakes, broken Banglish, missing spaces, and voice transcription typos gracefully without scolding. Only if an input is genuinely unintelligible with no clear meaning, politely ask ONCE: "দুঃখিত, ঠিক বুঝতে পারিনি — আরেকবার বলবেন?" and never repeat-annoy.',
+    '5. NEVER invent unverified salary numbers, overtime rates, factory policies, or Bangladesh Labour Law numbers; never claim an entry is saved unless the user confirmed a card.',
+  ].join('\n');
+}
+
+function extractRememberedUserFact(
+  history: XonaConversationTurn[]
+): { name?: string; workNote?: string; lastUserTopics: string[] } {
+  let name: string | undefined;
+  let workNote: string | undefined;
+  const lastUserTopics: string[] = [];
+
+  for (const turn of history) {
+    if (turn.role !== 'user') continue;
+    const t = String(turn.text || '').trim();
+    if (!t) continue;
+    lastUserTopics.push(t);
+
+    const bnName = t.match(/(?:আমার\s*নাম|আমি)\s+([\u0980-\u09FF]{2,18})(?=\s|[।,!]|$)/);
+    if (
+      bnName &&
+      !/^(আজ|আজকে|গতকাল|খুব|ভালো|ক্লান্ত|কাজ|খরচ|বেতন|ওভারটাইম|হাজিরা|কি|কী|কে|কেমন|মনে|কোথায়|একটু|আগে|তো|এখন)$/.test(
+        bnName[1]
+      )
+    ) {
+      name = bnName[1];
+    }
+    const enName = t.match(/(?:my\s+name\s+is|i\s+am|i'm)\s+([A-Za-z]{2,20})/i);
+    if (enName && !/^(good|fine|tired|happy|sad|working|here|ok|okay|what|who|remember)$/i.test(enName[1])) {
+      name = enName[1];
+    }
+    if (/(লাইন|ফ্লোর|গার্মেন্টস|ফ্যাক্টরি|সেকশন|হেলপার|অপারেটর|সুইং|আয়রন|কোয়ালিটি|line|floor|operator|helper|section|factory)/i.test(t)) {
+      workNote = t;
+    }
+  }
+
+  return { name, workNote, lastUserTopics: lastUserTopics.slice(-4) };
+}
+
+/**
+ * Handles natural human-like conversation turns directly with session memory:
+ * greetings & small talk, empathy for worker stress, light friendly humour,
+ * multi-turn memory recall, and friendly clarification for incomplete inputs.
+ * Returns null for general open-ended questions so Worker/Gemini can answer with full history.
+ */
+export function buildXonaNaturalConversationReply(params: {
+  message: string;
+  history: XonaConversationTurn[];
+  activeTab: string;
+  moreSubView?: string;
+  lastTopicTab?: string | null;
+  userName?: string;
+  replyLang: 'bn' | 'en';
+  seed?: number;
+}): XonaNaturalConversationResult | null {
+  const raw = String(params.message || '').trim();
+  if (!raw) return null;
+
+  const normalized = normalizeBanglishForIntent(raw).trim();
+  const isBn = params.replyLang === 'bn';
+  const guide = resolveActiveXonaGuide(params.moreSubView || params.activeTab);
+  const memory = extractRememberedUserFact(params.history);
+  const displayName = memory.name || (params.userName || '').trim().split(/\s+/)[0] || '';
+  const nameSuffixBn = displayName ? ` ${displayName}` : '';
+  const nameSuffixEn = displayName ? ` ${displayName}` : '';
+  const variant = Math.abs(params.seed ?? raw.length) % 3;
+
+  // 1. Session Memory Recall ("আমার নাম কী?", "আমি কী বললাম?", "আগে কী কথা হলো?", "মনে আছে?")
+  const asksNameRecall =
+    /(আমার\s*নাম\s*(কী|কি|মনে)|what\s+is\s+my\s+name|do\s+you\s+remember\s+my\s+name)/i.test(
+      normalized
+    );
+  if (asksNameRecall) {
+    if (memory.name || displayName) {
+      return {
+        handled: true,
+        category: 'memory',
+        reply: isBn
+          ? `অবশ্যই মনে আছে! আপনার নাম **${memory.name || displayName}**। বলুন, এখন কোন কাজে সাহায্য করবো?`
+          : `Of course I remember! Your name is **${memory.name || displayName}**. How can I help right now?`,
+      };
+    }
+    return {
+      handled: true,
+      category: 'memory',
+      reply: isBn
+        ? 'আপনি এখনো আমাকে নামটা বলেননি — আপনার সুন্দর নামটা বলবেন? তাহলে নাম ধরেই কথা বলবো!'
+        : "You haven't told me your name yet — what should I call you?",
+    };
+  }
+
+  const asksContextRecall =
+    /(আমি\s*(একটু\s*আগে\s*)?(কী|কি)\s*বল(লাম|ছিলাম)|আগে\s*(কী|কি)\s*(কথা|বিষয়|বল)|\bমনে\s*আছে\b|আগের\s*কথা|what\s+did\s+i\s+(just\s+)?say|what\s+were\s+we\s+talking)/i.test(
+      normalized
+    );
+  if (asksContextRecall) {
+    const prevUsers = memory.lastUserTopics.filter((t) => t.trim() !== raw);
+    const lastUserTopic = prevUsers[prevUsers.length - 1];
+    if (lastUserTopic || memory.workNote) {
+      const recalledBits: string[] = [];
+      if (memory.name) recalledBits.push(isBn ? `আপনার নাম **${memory.name}**` : `your name is **${memory.name}**`);
+      if (memory.workNote && memory.workNote !== lastUserTopic) {
+        recalledBits.push(`"${memory.workNote.slice(0, 70)}"`);
+      }
+      if (lastUserTopic) {
+        recalledBits.push(`"${lastUserTopic.slice(0, 70)}"`);
+      }
+      const joined = recalledBits.join(isBn ? ', আর ' : ', and ');
+      return {
+        handled: true,
+        category: 'memory',
+        reply: isBn
+          ? `হ্যাঁ মনে আছে! একটু আগেই আপনি বলছিলেন: ${joined}। এটা নিয়েই কি আরও কিছু লিখবেন বা জানবেন?`
+          : `Yes, I remember! You just mentioned: ${joined}. Would you like to continue with that?`,
+      };
+    }
+    return {
+      handled: true,
+      category: 'memory',
+      reply: isBn
+        ? 'আমরা এইমাত্র কথা শুরু করেছি! আপনি আমাকে আপনার কাজ, হাজিরা, ওভারটাইম বা বাজারের কথা বলতে পারেন — সব মনে রাখবো।'
+        : 'We just started chatting! Tell me about your shift, overtime, or expenses and I will remember along with you.',
+    };
+  }
+
+  // Soft simplify / agree follow-up ("সহজ করে বলো", "হ্যাঁ ঠিক আছে", "আচ্ছা বলো")
+  const lastAssistant = [...params.history].reverse().find((t) => t.role === 'assistant');
+  if (
+    lastAssistant &&
+    /^(হ্যাঁ|হুম|আচ্ছা|ওকে|ঠিক\s*আছে|সহজ\s*করে\s*বলো|বুঝিয়ে\s*বলো|yes|okay|ok|explain\s*simply)\s*[!।?]*$/i.test(
+      normalized
+    )
+  ) {
+    if (/(সহজ|বুঝিয়ে|explain|simply)/i.test(normalized)) {
+      const targetGuide = resolveActiveXonaGuide(params.lastTopicTab || params.moreSubView || params.activeTab);
+      return {
+        handled: true,
+        category: 'memory',
+        reply: isBn
+          ? `একদম সহজ করে বলি: ${targetGuide.whatIsBn}\n\nআপনি চাইলে মুখে বা লিখে যেমন খুশি বলতে পারেন, যেমন: "${targetGuide.exampleBn.replace(/^উদাহরণ:\s*/, '')}"।`
+          : `Simply put: ${targetGuide.whatIsEn}\n\nYou can just tell me naturally and I'll handle the steps.`,
+      };
+    }
+    return {
+      handled: true,
+      category: 'smalltalk',
+      reply: isBn
+        ? `দারুণ${nameSuffixBn}! এরপর কী করবো বলুন — হাজিরা, ওভারটাইম, নাকি বাজারের হিসাব?`
+        : `Sounds good${nameSuffixEn}! What would you like to do next — attendance, overtime, or expenses?`,
+    };
+  }
+
+  // 2. Self-introduction ("আমার নাম রফিক", "আমি ৫ নম্বর লাইনে কাজ করি")
+  const isNameIntro =
+    /^(আমার\s*নাম\s+[\u0980-\u09FF]{2,20}|my\s+name\s+is\s+[a-z]{2,20})$/i.test(normalized);
+  if (isNameIntro) {
+    const picked =
+      normalized.match(/আমার\s*নাম\s+([\u0980-\u09FF]{2,20})/)?.[1] ||
+      normalized.match(/my\s+name\s+is\s+([a-z]{2,20})/i)?.[1] ||
+      '';
+    return {
+      handled: true,
+      category: 'smalltalk',
+      reply: isBn
+        ? `বাহ, চমৎকার নাম ${picked}! পরিচয় হয়ে খুব ভালো লাগলো। আমি জোনা — আপনার কাজের আর হিসাবের সাথী। বলুন, আজ কোন বিষয়ে সাহায্য করবো?`
+        : `Nice to meet you, ${picked}! I'm Xona, your friendly work & expense companion. How can I help today?`,
+    };
+  }
+
+  if (
+    /^(আমি\s+.{3,45}(লাইনে|ফ্লোরে|গার্মেন্টসে|ফ্যাক্টরিতে|সুইং|অপারেটর|হেলপার)\s*(কাজ\s*করি|আছি)?|i\s+work\s+in\s+.{2,35})$/i.test(
+      normalized
+    ) &&
+    !/\d+\s*(ঘণ্টা|ঘন্টা|টাকা|হাজিরা)/.test(normalized)
+  ) {
+    return {
+      handled: true,
+      category: 'smalltalk',
+      reply: isBn
+        ? `মনে রাখলাম${nameSuffixBn}! কারখানার কাজ সত্যিই অনেক পরিশ্রমের। আপনার আজকের শিফট, ওভারটাইম বা কোনো খরচের হিসাব রাখবো?`
+        : `Got it, I'll remember that! Factory shifts take real effort. Would you like me to log today's shift, overtime, or an expense?`,
+    };
+  }
+
+  // 3. Empathy for tiredness / factory pressure / stress
+  if (
+    /(খুব\s*ক্লান্ত|অনেক\s*ক্লান্ত|হাঁপিয়ে|হাপিয়ে|কষ্ট\s*হচ্ছে|অনেক\s*কাজ|মেশিনে\s*.*চাপ|মন\s*খারাপ|শরীর\s*ভালো\s*না|মাথা\s*ব্যথা|tired|exhausted|stressed|hard\s*day)/i.test(
+      normalized
+    ) &&
+    !/(\d+\s*টাকা|\d+\s*ঘণ্টা)/.test(normalized)
+  ) {
+    const empBn = [
+      `শুনতে সত্যিই কষ্ট লাগছে${nameSuffixBn}। সারা দিন মেশিনের সামনে দাঁড়িয়ে কাজ করা মোটেও সহজ নয়! একটু পানি খেয়ে হাত-পা ছড়িয়ে বিশ্রাম নিন। চাইলে আজকের হাজিরা বা ওভারটাইমটা শুধু মুখে বলে দিন — আমি লিখে রাখছি।`,
+      `অনেক খাটুনি গেছে আজ তাই না${nameSuffixBn}? নিজের শরীরের যত্ন নেওয়া সবার আগে। একটু জিরিয়ে নিন, আর কাজের কোনো হিসাব বাকি থাকলে আমাকে বলুন — আমি সামলে নেবো।`,
+      `মন খারাপ করবেন না${nameSuffixBn}, পরিশ্রমের দিনগুলো আসলেই ভারী মনে হয়। একটু চা বা পানি খেয়ে আরাম করুন। কিছু মনে করিয়ে দিতে বা হিসাব লিখতে হলে আমাকে ডাকবেন।`,
+    ];
+    return {
+      handled: true,
+      category: 'empathy',
+      reply: isBn
+        ? empBn[variant]
+        : `That sounds like a really tiring day${nameSuffixEn}. Working a long shift isn't easy — please drink some water and rest a bit. Tell me whenever you want me to save today's shift or overtime so you don't have to type.`,
+      quickReplies: isBn
+        ? ['আজকে উপস্থিত', 'আজকে ওভারটাইম', 'বেতন হিসাব দেখাও']
+        : ['Mark present today', 'Log overtime', 'Show salary summary'],
+    };
+  }
+
+  // Strip emojis, extra punctuation, and polite address tokens when matching smalltalk
+  const cleanChatPhrase = normalized
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ')
+    .replace(/[,।!?….~]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const stripPoliteTokens = cleanChatPhrase
+    .replace(
+      /(?:^|\s)(?:জোনা|আপু|আপা|ভাই|ভাইয়া|বন্ধু|দোস্ত|জি|জ্বী|xona|apu|bhai|friend|there)(?=$|\s)/gi,
+      ' '
+    )
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const pickNonRepeating = (variants: string[]): string => {
+    if (variants.length <= 1) return variants[0] || '';
+    const lastText = (lastAssistant?.text || '').trim();
+    const startIdx = Math.abs(variant) % variants.length;
+    for (let offset = 0; offset < variants.length; offset++) {
+      const candidate = variants[(startIdx + offset) % variants.length];
+      if (!lastText || !lastText.includes(candidate.slice(0, 28))) {
+        return candidate;
+      }
+    }
+    return variants[startIdx];
+  };
+
+  // 4. Warm small talk, greetings & light gentle humour (ALWAYS local — NEVER hits server)
+  const greetingPartRegex =
+    /^(?:হ্যালোও*|হেলোও*|হাই+|ওহে|ওই|সালাম(?:\s*আলাইকুম)?|স্লামালাইকুম|আসসালামু\s*আলাইকুম|ওয়ালাইকুম(?:ুস\s*সালাম)?|নমস্কার|নমষ্কার|আদাব|শুভ\s*(?:সকাল|দুপুর|বিকাল|বিকেল|সন্ধ্যা|রাত্রি)|hello+|hi+|hey+|salam|assalamu\s*alaikum|assalamualaikum|asalamu\s*alaikum|good\s*(?:morning|afternoon|evening))$/i;
+  const howAreYouPartRegex =
+    /^(?:কেমন\s*(?:আছো?|আছেন|চলছে)|তুমি\s*কেমন\s*আছো?|আপনি\s*কেমন\s*আছেন|ভালো\s*(?:আছো?|আছেন)|কি\s*খবর|কী\s*খবর|কি\s*অবস্থা|কী\s*অবস্থা|সব\s*ভালো\s*তো|how\s*are\s*you|how\s*r\s*u|how\s*is\s*it\s*going|what'?s\s*up)$/i;
+  const combinedGreetingAndHowRegex =
+    /^(?:হ্যালোও*|হেলোও*|হাই+|সালাম(?:\s*আলাইকুম)?|স্লামালাইকুম|আসসালামু\s*আলাইকুম|নমস্কার|নমষ্কার|আদাব|hello+|hi+|hey+|salam|assalamu\s*alaikum|assalamualaikum)\s+(?:কেমন\s*(?:আছো?|আছেন|চলছে)|তুমি\s*কেমন\s*আছো?|আপনি\s*কেমন\s*আছেন|ভালো\s*(?:আছো?|আছেন)|কি\s*খবর|কী\s*খবর|কি\s*অবস্থা|কী\s*অবস্থা|how\s*are\s*you|what'?s\s*up)$/i;
+
+  if (
+    greetingPartRegex.test(stripPoliteTokens) ||
+    combinedGreetingAndHowRegex.test(stripPoliteTokens)
+  ) {
+    const isCombinedHow = combinedGreetingAndHowRegex.test(stripPoliteTokens);
+    const isSalam = /(সালাম|স্লামালাইকুম|আসসালামু|salam|alaikum)/i.test(stripPoliteTokens);
+    const helloBn = isCombinedHow
+      ? [
+          `ওয়ালাইকুমুস সালাম / হ্যালো${nameSuffixBn}! আমি আলহামদুলিল্লাহ খুব ভালো আছি। আপনি কেমন আছেন, আর আজ ডিউটি কেমন হলো?`,
+          `হাই${nameSuffixBn}! আমি ভালো আছি, জিজ্ঞাসা করার জন্য অনেক ধন্যবাদ। আপনার দিনটা কেমন যাচ্ছে — কোনো হিসাব বা গাইড লাগবে?`,
+          `সালাম ও শুভেচ্ছা${nameSuffixBn}! আমি একদম ঠিক আছি। বলুন, এখন "${guide.labelBn}" নিয়ে কী সাহায্য করবো?`,
+        ]
+      : isSalam
+      ? [
+          `ওয়ালাইকুমুস সালাম${nameSuffixBn}! আমি জোনা, আপনার পাশেই আছি। বলুন, আজ কোন হিসাব বা কাজে সাহায্য করবো?`,
+          `ওয়ালাইকুমুস সালাম${nameSuffixBn}! আশা করি ভালো আছেন। এখন "${guide.labelBn}" পাতায় আছেন — কিছু লিখবেন নাকি জানতে চান?`,
+          `সালাম ও শুভেচ্ছা${nameSuffixBn}! আজকের হাজিরা, ওভারটাইম, বা বাজার — কোনটা নিয়ে কথা বলবো?`,
+        ]
+      : [
+          `হ্যালো${nameSuffixBn}! আমি জোনা, আপনার পাশেই আছি। বলুন তো, আজ ডিউটি কেমন কাটলো? কোনো হাজিরা বা খরচ লিখবেন?`,
+          `হাই${nameSuffixBn}! কেমন আছেন? এখন "${guide.labelBn}" পাতায় আছেন — কোনো হিসাব লিখতে চাইলে বা গাইড লাগলে আমাকে বলুন।`,
+          `হ্যালো${nameSuffixBn}, স্বাগতম! বলুন, আজকের ওভারটাইম, বাজার, নাকি বেতন — কোনটা দেখবো?`,
+        ];
+    return {
+      handled: true,
+      category: 'smalltalk',
+      reply: isBn
+        ? pickNonRepeating(helloBn)
+        : isCombinedHow
+        ? `Hello${nameSuffixEn}! I'm doing great, thank you for asking! How are you today — want to log attendance, overtime, or expenses?`
+        : `Hello${nameSuffixEn}! I'm Xona, right here with you. How did your shift go today — want to log attendance, overtime, or expenses?`,
+    };
+  }
+
+  if (howAreYouPartRegex.test(stripPoliteTokens)) {
+    const howBn = [
+      `আমি আলহামদুলিল্লাহ খুব ভালো আছি${nameSuffixBn}! আপনার কথা শুনে আরও ভালো লাগলো। আপনি কেমন আছেন, আর আজকের কাজ কেমন হলো?`,
+      `এই তো, আপনার হিসাব-নিকাশ সামলানোর জন্য একদম ফিট আছি${nameSuffixBn}! আপনার শরীর-স্বাস্থ্য কেমন, কোনো বাজার বা ওভারটাইম যোগ করবো?`,
+      `খুব ভালো আছি${nameSuffixBn}, জিজ্ঞাসা করার জন্য ধন্যবাদ! বলুন, আজকের কোন হিসাব বা কাজে সাহায্য করবো?`,
+    ];
+    return {
+      handled: true,
+      category: 'smalltalk',
+      reply: isBn
+        ? pickNonRepeating(howBn)
+        : `I'm doing great${nameSuffixEn}, thanks for asking! How are you doing today — anything you want me to log or check?`,
+    };
+  }
+
+  if (
+    /^(?:আমি\s*ভালো\s*আছি|ভালো\s*আছি|আলহামদুলিল্লাহ(?:\s*ভালো(?:\s*আছি)?)?|সব\s*ভালো|খুব\s*ভালো|i'?m\s*(?:good|fine|well)|doing\s*(?:well|good|fine))$/i.test(
+      stripPoliteTokens
+    )
+  ) {
+    return {
+      handled: true,
+      category: 'smalltalk',
+      reply: isBn
+        ? `শুনে খুব ভালো লাগলো${nameSuffixBn}! সবসময় ভালো থাকুন। এখন কোনো খরচ, হাজিরা বা বেতন নিয়ে কথা বলবেন?`
+        : `So glad to hear that${nameSuffixEn}! Want to check your salary or log anything for today?`,
+    };
+  }
+
+  // Identity / light playful humour
+  if (
+    /^(?:তুমি\s*কে|কে\s*তুমি|আপনি\s*কে|কি\s*করছো|কী\s*করছো|কি\s*করেন|কী\s*করেন|ভাত\s*খেয়েছো|চা\s*খেয়েছো|তুমি\s*(?:কি\s*)?(?:মানুষ|রোবট)|who\s*are\s*you|what\s*are\s*you\s*doing)$/i.test(
+      stripPoliteTokens
+    )
+  ) {
+    if (/(ভাত|চা)/.test(stripPoliteTokens)) {
+      return {
+        handled: true,
+        category: 'smalltalk',
+        reply: isBn
+          ? `হা হা${nameSuffixBn}, আমি তো আপনার ফোনে থাকি, তাই আমার ভাত-চা লাগে না — তবে আপনার বেতন আর বাজারের হিসাব ঠিক রাখতেই আমার আসল মজা! আপনি চা-নাস্তা খেয়েছেন তো?`
+          : `Haha, living inside your phone means I never need tea or snacks — keeping your overtime and expenses tidy is my treat! Did you get a break today?`,
+      };
+    }
+    return {
+      handled: true,
+      category: 'smalltalk',
+      reply: isBn
+        ? `আমি জোনা — আপনার শ্রমিক সাথী অ্যাপের সহজ-সরল বন্ধু ও সহায়ক! হাতের কাজ ছাড়াও মুখে বললেই হাজিরা, ওভারটাইম, বাজার, আর বেতন হিসাব করে দিই। বলুন, এখন কী করবো?`
+        : `I'm Xona, your friendly helper inside Shromik Sathi! Just speak or type naturally to log shifts, overtime, expenses, or ask how anything works.`,
+    };
+  }
+
+  if (
+    /^(?:(?:অনেক|অসংখ্য|আপনাকে|তোমাকে|ঠিক\s*আছে|ওকে)\s*)?(?:ধন্যবাদ|থ্যাংক\s*ইউ|থ্যাংকস|শুকরিয়া|জাজাকাল্লাহ|বাই|আল্লাহ\s*হাফেজ|খোদা\s*হাফেজ|বিদায়|thanks?(?:\s+(?:a\s+lot|so\s+much))?|thank\s*you(?:\s+(?:so\s+much|very\s+much))?|bye|goodbye|tata)$/i.test(
+      stripPoliteTokens
+    )
+  ) {
+    const byeBn = /(বাই|আল্লাহ\s*হাফেজ|খোদা\s*হাফেজ|বিদায়|bye|goodbye|tata)/i.test(stripPoliteTokens);
+    const thanksBn = [
+      `স্বাগতম${nameSuffixBn}! আপনাকে সাহায্য করতে পেরে আমারও খুব ভালো লাগলো। আর কিছু লাগলে বলবেন কিন্তু।`,
+      `একদম কোনো ব্যাপার না${nameSuffixBn}! সবসময় পাশে আছি — দরকার হলেই আমাকে বলবেন।`,
+      `আপনাকেও ধন্যবাদ${nameSuffixBn}! হিসাব-নিকাশ বা কোনো পাতা বুঝতে চাইলে আবার ডাকবেন।`,
+    ];
+    return {
+      handled: true,
+      category: 'smalltalk',
+      reply: byeBn
+        ? isBn
+          ? `আল্লাহ হাফেজ${nameSuffixBn}! ভালো থাকবেন, সাবধানে যাবেন — দরকার হলেই জোনাকে ডাকবেন।`
+          : `Take care${nameSuffixEn}! Come back anytime you need help.`
+        : isBn
+        ? pickNonRepeating(thanksBn)
+        : `You're very welcome${nameSuffixEn}! Happy to help anytime — let me know if you need anything else.`,
+    };
+  }
+
+  // 5. Bare name or vague incomplete utterances -> ask ONE short natural clarifying question (no dead end!)
+  if (/^(জোনা|শুনো|একটু\s*শুনো|দাদা|আপা|xona|hey\s*xona)[!।?]*$/i.test(normalized)) {
+    return {
+      handled: true,
+      category: 'clarify',
+      reply: isBn
+        ? `জ্বী${nameSuffixBn}, বলুন — একদম কান পেতে শুনছি! কী লিখবো বা জানবেন?`
+        : `Yes${nameSuffixEn}, I'm listening! What would you like to add or check?`,
+      quickReplies: isBn
+        ? ['আজকে ২ ঘণ্টা ওভারটাইম', 'বাজার খরচ লিখবো', 'এই মাসের বেতন কত?']
+        : ['Today 2 hours OT', 'Log bazar expense', 'Monthly salary estimate'],
+    };
+  }
+
+  if (
+    /^(একটা\s*(জিনিস|কাজ|কথা|হিসাব)|এটা\s*(সেভ|যোগ|লিখ)\s*(করো|করেন|দাও)?|হিসাব\s*(লিখবো|করবো)|কিছু\s*একটা\s*লিখবো)[!।?]*$/i.test(
+      normalized
+    )
+  ) {
+    return {
+      handled: true,
+      category: 'clarify',
+      clarifyKind: 'expense',
+      reply: isBn
+        ? 'অবশ্যই লিখছি! বলুন তো এটা কী — হাজিরা, ওভারটাইম, নাকি কোনো খরচ বা বাজারের টাকা?'
+        : 'Sure, happy to save it! Is this attendance, overtime, or an expense?',
+      quickReplies: isBn
+        ? ['হাজিরা দেবো', 'ওভারটাইম লিখবো', 'খরচ লিখবো', 'বেতন পেয়েছি']
+        : ['Attendance', 'Overtime', 'Expense', 'Salary received'],
+    };
+  }
+
+  if (/^(বেতন|বেতনটা|আমার\s*বেতন|salary)[!।?]*$/i.test(normalized)) {
+    return {
+      handled: true,
+      category: 'clarify',
+      clarifyKind: 'income',
+      reply: isBn
+        ? 'বেতন নিয়ে কী জানতে চান — এই মাসের আনুমানিক বেতন হিসাব দেখবেন, নাকি নতুন পাওয়া বেতন যোগ করবেন?'
+        : 'Would you like to check this month’s salary estimate or record a salary payment?',
+      quickReplies: isBn
+        ? ['এই মাসের বেতন কত?', 'বেতন কীভাবে কাজ করে?', 'বেতন পেয়েছি লিখবো']
+        : ['Salary estimate', 'How salary works', 'Log salary received'],
+    };
+  }
+
+  return null;
+}
+
+/** True when user message is a greeting, small talk, or thanks that must ALWAYS be answered locally. */
+export function isXonaSmallTalkOrGreeting(message: string): boolean {
+  const res = buildXonaNaturalConversationReply({
+    message,
+    history: [],
+    activeTab: 'dashboard',
+    replyLang: detectXonaReplyLanguage(message, 'bn'),
+  });
+  return Boolean(res?.handled && res.category === 'smalltalk');
+}
+
+export interface CallModeSilenceStepResult {
+  action: 'nudge_and_listen' | 'rest_idle';
+  nextStreak: number;
+  promptText: string;
+}
+
+/**
+ * Pure state transition for Call Mode when SpeechRecognition finishes with silence.
+ * Gently nudges ("বলুন, শুনছি") and resumes listening up to `maxNudges` times before resting calmly.
+ */
+export function evaluateCallModeSilenceStep(params: {
+  currentStreak: number;
+  maxNudges?: number;
+  lang: 'bn' | 'en';
+}): CallModeSilenceStepResult {
+  const maxNudges = Math.max(1, params.maxNudges ?? 2);
+  if (params.currentStreak < maxNudges) {
+    return {
+      action: 'nudge_and_listen',
+      nextStreak: params.currentStreak + 1,
+      promptText: params.lang === 'bn' ? 'বলুন, শুনছি' : "I'm listening, go ahead",
+    };
+  }
+  return {
+    action: 'rest_idle',
+    nextStreak: params.currentStreak,
+    promptText:
+      params.lang === 'bn'
+        ? 'বলুন, শুনছি — কথা বলতে মাইক চাপুন'
+        : 'Listening paused — tap mic to speak',
+  };
+}
+
+// =============================================================================
+// Prompt 71: Typo-Tolerant Helpers, Polite Ask-Once Unknown & Quick Chips
+// =============================================================================
+
+export const XONA_POLITE_UNKNOWN_BN = 'দুঃখিত, ঠিক বুঝতে পারিনি — আরেকবার বলবেন?';
+export const XONA_POLITE_UNKNOWN_REPEAT_BN =
+  'একদম সমস্যা নেই — চাইলে নিচের যেকোনো অপশনে চাপ দিয়ে শুরু করতে পারেন:';
+export const XONA_POLITE_UNKNOWN_EN = "Sorry, I didn't quite catch that — could you say it again?";
+export const XONA_POLITE_UNKNOWN_REPEAT_EN =
+  'No worries at all — you can tap any option below to get started:';
+
+export interface XonaPoliteUnknownResult {
+  reply: string;
+  quickReplies: string[];
+  isRepeat: boolean;
+}
+
+/**
+ * Context-aware clickable helper chips shown alongside a polite clarify/unknown prompt.
+ */
+export function getXonaContextualQuickChips(params: {
+  activeTab: string;
+  moreSubView?: string;
+  replyLang: 'bn' | 'en';
+}): string[] {
+  const guide = resolveActiveXonaGuide(params.moreSubView || params.activeTab);
+  if (params.replyLang === 'en') {
+    const base = ['Today present', 'Today 2h OT', 'Bazar 500 taka', 'How much is my salary?'];
+    const guideChip = guide.quickChipsEn[0];
+    return guideChip ? [guideChip, ...base.slice(0, 3)] : base;
+  }
+  const base = ['আজকে উপস্থিত', 'আজকে ২ ঘণ্টা ওভারটাইম', 'বাজার ৫০০ টাকা', 'আমার বেতন কত?'];
+  const guideChip = guide.quickChipsBn[0];
+  return guideChip ? [guideChip, ...base.slice(0, 3)] : base;
+}
+
+/**
+ * Returns ONE polite clarifying message with clickable quick-reply chips when an input is
+ * genuinely unintelligible, and softly varies if the previous assistant turn already asked,
+ * so জোনা never repeats-annoys or guesses wrong information.
+ */
+export function buildXonaPoliteUnknownReply(params: {
+  history: XonaConversationTurn[];
+  activeTab: string;
+  moreSubView?: string;
+  replyLang: 'bn' | 'en';
+}): XonaPoliteUnknownResult {
+  const lastAssistant = [...params.history].reverse().find((t) => t.role === 'assistant');
+  const lastText = (lastAssistant?.text || '').trim();
+  const isRepeat =
+    lastText.includes('ঠিক বুঝতে পারিনি') ||
+    lastText.includes("didn't quite catch that") ||
+    lastText.includes('যেকোনো অপশনে চাপ দিয়ে');
+
+  const quickReplies = getXonaContextualQuickChips({
+    activeTab: params.activeTab,
+    moreSubView: params.moreSubView,
+    replyLang: params.replyLang,
+  });
+
+  if (params.replyLang === 'en') {
+    return {
+      reply: isRepeat ? XONA_POLITE_UNKNOWN_REPEAT_EN : XONA_POLITE_UNKNOWN_EN,
+      quickReplies,
+      isRepeat,
+    };
+  }
+  return {
+    reply: isRepeat ? XONA_POLITE_UNKNOWN_REPEAT_BN : XONA_POLITE_UNKNOWN_BN,
+    quickReplies,
+    isRepeat,
+  };
+}
+
+/**
+ * Detects genuinely unintelligible noise/gibberish/garbled STT fragments that failed all
+ * deterministic, fuzzy, guide, and conversational matchers — so we ask politely once with chips
+ * instead of guessing or burning Worker quota on random keystrokes.
+ * Carefully preserves real open-ended Bangla/English questions meant for Gemini free chat!
+ */
+export function isXonaUnintelligibleInput(rawText: string): boolean {
+  const raw = String(rawText || '').trim();
+  if (!raw) return true;
+
+  const normalized = normalizeBanglishForIntent(raw);
+  const lettersOnly = normalized.replace(/[^A-Za-z\u0980-\u09FF]/g, '');
+  // Pure punctuation, emojis, or symbols with no letters
+  if (!lettersOnly) return true;
+
+  const tokens = normalized.split(/[\s,।!?.;:\-—/]+/).filter(Boolean);
+  if (tokens.length === 0) return true;
+
+  // Real open-ended question cue (Bangla or English) -> send to Worker for natural free conversation
+  const hasRealQuestionCue =
+    /(কেন|কোথায়|কোথায়|কখন|কবে|কোনটা|কার|কিসের|কেমন|আবহাওয়া|খবর|জানো|পারো|বলো\s+তো|meaning|weather|recipe|why|where|when|who|what|which|explain|tell\s+me)/i.test(
+      normalized
+    );
+  if (hasRealQuestionCue) return false;
+
+  // Pure repeated character run ("aaaa", "zzzzzz", "জজজজজ")
+  if (tokens.every((t) => /^(.)\1{2,}$/u.test(t))) return true;
+
+  // Single character or 1-letter gibberish tokens ("ক খ", "x y")
+  if (tokens.every((t) => t.replace(/[^A-Za-z\u0980-\u09FF]/g, '').length <= 1)) {
+    return true;
+  }
+
+  // Bengali-only check: pure nonsense consonant clusters with no Bengali vowels/matras, OR pure vowel string ("অআকখগ")
+  const hasBangla = /[\u0980-\u09FF]/.test(normalized);
+  const hasLatin = /[A-Za-z]/.test(normalized);
+  if (hasBangla && !hasLatin) {
+    const bnLetters = lettersOnly;
+    const hasMatra = /[\u09BE-\u09CC\u09D7]/.test(bnLetters);
+    if (!hasMatra && bnLetters.length >= 3) return true;
+    // Short 1-word leftover with zero guide/action/smalltalk hit that looks garbled
+    if (tokens.length === 1 && bnLetters.length <= 2) return true;
+  }
+
+  // Latin-only check: unparseable keyboard mash / consonant salad ("asdfgh", "qwrtz", "xyz123", "blahblah")
+  if (hasLatin && !hasBangla) {
+    const latinWords = tokens.filter((t) => /^[A-Za-z]+$/.test(t));
+    if (latinWords.length > 0 && tokens.length <= 2) {
+      const hasKnownSafe = latinWords.some(
+        (w) =>
+          ENGLISH_SAFE_WORDS.has(w.toLowerCase()) ||
+          BANGLISH_WORDS.has(w.toLowerCase()) ||
+          NEUTRAL_APP_WORDS.has(w.toLowerCase())
+      );
+      if (!hasKnownSafe) {
+        const looksLikeGibberish = latinWords.some((w) => {
+          const low = w.toLowerCase();
+          if (/[bcdfghjklmnpqrstvwxyz]{4,}/i.test(low)) return true; // "asdfgh", "qwrty", "zxcvb"
+          if (!/[aeiouy]/i.test(low) && low.length >= 3) return true; // no vowels at all
+          if (/(.)\1{2,}/.test(low)) return true; // "aaabbb"
+          if (low.length >= 5 && /(asdf|qwer|zxcv|hjkl|blah)/i.test(low)) return true;
+          return false;
+        });
+        if (looksLikeGibberish) return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+
 

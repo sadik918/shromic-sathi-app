@@ -22,9 +22,13 @@ import {
   XONA_WORKER_DOWN_REPLY_EN,
   XONA_WORKER_MODELS,
   answerXonaFromInAppGuide,
+  buildXonaNaturalConversationReply,
+  buildXonaTabContext,
+  buildXonaWorkerSystemPrompt,
   fetchWithXonaRetry,
   sanitizeXonaErrorForUser,
   type XonaAdminStatus,
+  type XonaConversationTurn,
   type XonaPublicConfig,
   type XonaVoiceProfileId,
 } from './xonaGuide.ts';
@@ -454,6 +458,9 @@ export async function generateXonaReply(
     skipLocalGuide?: boolean;
     retryDelaysMs?: readonly number[];
     timeoutMs?: number;
+    history?: XonaConversationTurn[];
+    userSummary?: string;
+    systemPrompt?: string;
   }
 ): Promise<{
   ok: true;
@@ -466,6 +473,33 @@ export async function generateXonaReply(
   retryableError?: boolean;
 }> {
   const inputType: XonaInputType = input.inputType === 'voice' ? 'voice' : 'chat';
+  const naturalSmallTalk = buildXonaNaturalConversationReply({
+    message: input.question,
+    history: Array.isArray(input.history) ? input.history : [],
+    activeTab: input.activeTab,
+    moreSubView: input.moreSubView,
+    replyLang: input.lang,
+  });
+  if (naturalSmallTalk?.handled && naturalSmallTalk.category === 'smalltalk') {
+    recordXonaUsageEvent(state, {
+      id: input.eventId,
+      userId: input.userId,
+      userEmail: input.userEmail,
+      inputType,
+      actionCategory: 'guide',
+      activeTab: input.activeTab,
+      result: 'success',
+    });
+    return {
+      ok: true,
+      reply: naturalSmallTalk.reply,
+      matchedTabId: null,
+      isUnknown: false,
+      source: 'in_app_guide',
+      retriedCount: 0,
+    };
+  }
+
   const local = answerXonaFromInAppGuide(input);
   if (!input.skipLocalGuide && !local.isUnknown) {
     recordXonaUsageEvent(state, {
@@ -521,6 +555,32 @@ export async function generateXonaReply(
       };
     }
 
+    const sanitizedHistory: XonaConversationTurn[] = Array.isArray(input.history)
+      ? input.history
+          .filter(
+            (t): t is XonaConversationTurn =>
+              Boolean(t) &&
+              (t.role === 'user' || t.role === 'assistant') &&
+              typeof t.text === 'string' &&
+              t.text.trim().length > 0
+          )
+          .slice(-12)
+          .map((t) => ({ role: t.role, text: t.text.trim().slice(0, 500) }))
+      : [];
+    const safeUserSummary =
+      typeof input.userSummary === 'string' ? input.userSummary.trim().slice(0, 500) : '';
+    const safeSystemPrompt =
+      typeof input.systemPrompt === 'string' && input.systemPrompt.trim()
+        ? input.systemPrompt.trim().slice(0, 2800)
+        : buildXonaWorkerSystemPrompt({
+            lang: input.lang,
+            activeTab: input.activeTab,
+            moreSubView: input.moreSubView,
+            userSummary: safeUserSummary,
+          }).slice(0, 2800);
+
+    const tabContext = buildXonaTabContext(input.activeTab, input.moreSubView);
+
     const fetchRes = await fetchWithXonaRetry({
       url: `${workerUrl}/xona/chat`,
       init: {
@@ -536,6 +596,13 @@ export async function generateXonaReply(
           lang: input.lang,
           model,
           fallbackModel: XONA_FALLBACK_MODEL,
+          workerVersion: 3,
+          activeTab: input.activeTab,
+          ...(input.moreSubView ? { moreSubView: input.moreSubView } : {}),
+          tabContext,
+          ...(sanitizedHistory.length > 0 ? { history: sanitizedHistory } : {}),
+          ...(safeUserSummary ? { userSummary: safeUserSummary } : {}),
+          systemPrompt: safeSystemPrompt,
         }),
       maxRetries: XONA_DEFAULT_MAX_RETRIES,
       retryDelaysMs: input.retryDelaysMs ?? XONA_DEFAULT_RETRY_DELAYS_MS,

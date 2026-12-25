@@ -33,6 +33,10 @@ import {
   updateXonaAdminConfig,
 } from './src/utils/xonaServer.ts';
 import {
+  buildXonaWorkerSystemPrompt,
+  type XonaConversationTurn,
+} from './src/utils/xonaGuide.ts';
+import {
   buildExtraIntegrationAdminStatus,
   buildIntegrationsHubOverview,
   buildPublicIntegrationsStatus,
@@ -426,6 +430,34 @@ async function startServer() {
     const inputType = body.inputType === 'voice' ? 'voice' : 'chat';
     const eventId = typeof body.eventId === 'string' ? body.eventId.slice(0, 80) : undefined;
     const skipLocalGuide = Boolean(body.skipLocalGuide);
+    const history: XonaConversationTurn[] = Array.isArray(body.history)
+      ? body.history
+          .filter(
+            (t: unknown): t is XonaConversationTurn =>
+              Boolean(t) &&
+              typeof t === 'object' &&
+              ((t as { role?: unknown }).role === 'user' ||
+                (t as { role?: unknown }).role === 'assistant') &&
+              typeof (t as { text?: unknown }).text === 'string' &&
+              String((t as { text: string }).text).trim().length > 0
+          )
+          .slice(-12)
+          .map((t: XonaConversationTurn) => ({
+            role: t.role,
+            text: t.text.trim().slice(0, 500),
+          }))
+      : [];
+    const userSummary =
+      typeof body.userSummary === 'string' ? body.userSummary.trim().slice(0, 500) : '';
+    const systemPrompt =
+      typeof body.systemPrompt === 'string' && body.systemPrompt.trim()
+        ? body.systemPrompt.trim().slice(0, 2800)
+        : buildXonaWorkerSystemPrompt({
+            lang,
+            activeTab,
+            moreSubView,
+            userSummary,
+          }).slice(0, 2800);
     const authUser = await verifyFirebaseBearerToken(req.headers.authorization).catch(() => null);
 
     const result = await generateXonaReply(xonaState, {
@@ -436,9 +468,53 @@ async function startServer() {
       inputType,
       eventId,
       skipLocalGuide,
+      history,
+      userSummary,
+      systemPrompt,
       userId: authUser?.uid || null,
       userEmail: authUser?.email || null,
     });
+
+    // Reliable server-side Gemini Interactions fallback if external Cloudflare Worker fails
+    if (result.source === 'worker_error') {
+      const ai = getGenAIClient();
+      if (ai) {
+        try {
+          const formattedHistory = history
+            .map((t) => `${t.role === 'user' ? 'User' : 'Xona'}: ${t.text}`)
+            .join('\n');
+          const promptInput = formattedHistory
+            ? `Recent conversation:\n${formattedHistory}\n\nUser now says: ${question}`
+            : question;
+          const interaction = await ai.interactions.create({
+            model: 'gemini-helium',
+            system_instruction: systemPrompt,
+            input: promptInput,
+            store: false,
+          });
+          const aiText =
+            typeof (interaction as { output_text?: unknown }).output_text === 'string'
+              ? String((interaction as { output_text?: string }).output_text || '').trim()
+              : '';
+          if (aiText) {
+            res.json({
+              ok: true,
+              reply: aiText,
+              matchedTabId: null,
+              isUnknown: false,
+              source: 'external_xona',
+              usedModel: 'gemini-helium',
+              retriedCount: result.retriedCount,
+              retryableError: false,
+            });
+            return;
+          }
+        } catch {
+          // Preserve worker_error result when Gemini server fallback is unavailable
+        }
+      }
+    }
+
     res.json(result);
   });
 

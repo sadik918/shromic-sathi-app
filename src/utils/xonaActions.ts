@@ -36,7 +36,12 @@ import {
   toEnglishDigits,
 } from './calculations';
 import { formatDateWithWeekday, getWeekdayName } from './i18n';
-import { isXonaGuideQuestion, normalizeBanglishForIntent, type XonaRichBlock } from './xonaGuide';
+import {
+  isXonaGuideQuestion,
+  isXonaSmallTalkOrGreeting,
+  normalizeBanglishForIntent,
+  type XonaRichBlock,
+} from './xonaGuide';
 
 export type XonaActionKind =
   | 'overtime'
@@ -109,6 +114,11 @@ export interface XonaActionProposal {
   duplicateWarningEn?: string;
   oldValueSummaryBn?: string;
   oldValueSummaryEn?: string;
+  // Future-date restriction & explicit planned opt-in (for overtime & attendance)
+  isFutureRestricted?: boolean;
+  plannedFutureConfirmed?: boolean;
+  futureWarningBn?: string;
+  futureWarningEn?: string;
   rawTranscript: string;
   // Exact snapshot for undo / update restoration
   previousRecord?: unknown;
@@ -567,14 +577,19 @@ function parseExpenseCategory(normalized: string): ExpenseCategory {
  * Returns [] unless at least 2 distinct valid items are found.
  */
 export function parseBazarItemList(rawText: string): XonaBazarItem[] {
-  const cleaned = toEnglishDigits(String(rawText || ''))
+  const spacedRaw = toEnglishDigits(String(rawText || ''))
+    .replace(/([\u0980-\u09FF])([0-9])/g, '$1 $2')
+    .replace(/([A-Za-z])([0-9])/g, '$1 $2')
+    .replace(/([0-9])([\u0980-\u09FFA-Za-z])/g, '$1 $2')
+    .replace(/(?:^|\s)(?:তাকা|টকা|টাক)(?=$|[\s,;\n|+])/gi, ' টাকা');
+  const cleaned = spacedRaw
     .replace(WEEKDAY_STRIP_REGEX, ' ')
     .replace(
       /\d{1,2}\s*(?:ই|শে|ঠা|লা|রা|তারিখ|তারিখে|tarikh)?\s*(?:জানুয়ারি|জানুয়ারি|ফেব্রুয়ারি|ফেব্রুয়ারি|মার্চ|এপ্রিল|মে|জুন|জুলাই|আগস্ট|সেপ্টেম্বর|অক্টোবর|নভেম্বর|ডিসেম্বর|january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug|september|sept|sep|october|oct|november|nov|december|dec)/gi,
       ' '
     )
     .replace(
-      /^\s*(?:আজকে|আজকের|আজ|গতকাল|today|yesterday)?\s*(?:বাজার(?:ের)?(?:\s*তালিকা|\s*লিস্ট|\s*list)?|bazar(?:\s*list)?|grocery(?:\s*list)?|expense|খরচ)\s*[:\-–]?\s*/i,
+      /^\s*(?:আজকে|আজকের|আজ|গতকাল|ajke|aj|gotokal|today|yesterday)?\s*(?:(?:বাজার|বজার)(?:ের|ে)?(?:\s*তালিকা|\s*লিস্ট|\s*list)?|ba*za*r(?:\s*list)?|bajar(?:\s*list)?|grocer[yi](?:\s*list)?|expense|খর[চজছ]|khoro[cjh]?)\s*[:\-–]?\s*/i,
       ''
     )
     .trim();
@@ -582,10 +597,10 @@ export function parseBazarItemList(rawText: string): XonaBazarItem[] {
 
   const items: XonaBazarItem[] = [];
   const itemPrefixStrip = /^(?:এবং|আর|and|plus|\+|,|\.|;|\||•|-)+\s*/i;
-  const currencySuffixStrip = /\s*(?:টাকা|টাকায়|টাকায়|taka|tk|bdt)\.?\s*$/i;
+  const currencySuffixStrip = /\s*(?:টাকা|টাকায়|টাকায়|taka|tka|tk|bdt)\.?\s*$/i;
 
   const pairRegex =
-    /([^0-9,;\n|+:]+?)\s+(\d+(?:\.\d{1,2})?)\s*(?:টাকা|টাকায়|টাকায়|taka|tk|bdt)?(?=$|[\s,;\n|+])/gi;
+    /([^0-9,;\n|+:]+?)\s+(\d+(?:\.\d{1,2})?)\s*(?:টাকা|টাকায়|টাকায়|taka|tka|tk|bdt)?(?=$|[\s,;\n|+])/gi;
   let match: RegExpExecArray | null;
   while ((match = pairRegex.exec(cleaned)) !== null) {
     const label = match[1]
@@ -740,7 +755,7 @@ function detectNavigationTarget(normalized: string): XonaNavigateTarget | null {
       target: { tab: 'overtime', labelBn: 'ওভারটাইম', labelEn: 'Overtime' },
     },
     {
-      test: /(হাজিরা|উপস্থিতি|attendance)/,
+      test: /(হাজিরা|হাজির|উপস্থিতি|attendance)/,
       target: { tab: 'attendance', labelBn: 'হাজিরা', labelEn: 'Attendance' },
     },
     {
@@ -1091,7 +1106,7 @@ function buildQueryResponse(
   }
 
   // 2. Attendance query
-  if (/(হাজিরা|উপস্থিত|অনুপস্থিত|ছুটি|দেরি|attendance|present|absent|leave)/.test(normalized)) {
+  if (/(হাজিরা|হাজির|উপস্থিত|অনুপস্থিত|ছুটি|দেরি|attendance|present|absent|leave)/.test(normalized)) {
     const monthAtt = snapshot.attendance.filter((a) => a.month === targetMonth);
     if (monthAtt.length === 0) {
       return {
@@ -1439,9 +1454,9 @@ export function parseXonaIntent(
 
   const normalized = normalizeBanglishForIntent(toEnglishDigits(text).toLowerCase().trim());
 
-  // RULE 1 (HIGHEST PRIORITY): GUIDE / HOW-TO questions ALWAYS route to built-in guide answers.
-  // NEVER treat a guide question as an entry, clarification, or auto-navigation!
-  if (isXonaGuideQuestion(normalized)) {
+  // RULE 1 (HIGHEST PRIORITY): GUIDE / HOW-TO questions and greetings/smalltalk
+  // ALWAYS route to built-in local answers (NEVER entry, clarification, or navigation).
+  if (isXonaGuideQuestion(normalized) || isXonaSmallTalkOrGreeting(text)) {
     return { type: 'none' };
   }
 
@@ -1945,10 +1960,10 @@ export function parseXonaIntent(
   }
 
   // 8. ATTENDANCE intent (ENTRY only if user states own fact or explicit attendance action — never bare questions)
-  if (/(হাজিরা|উপস্থিত|অনুপস্থিত|দেরি|ছুটি|সাপ্তাহিক\s*ছুটি|সরকারি\s*ছুটি|present|absent|late|leave)/.test(normalized)) {
+  if (/(হাজিরা|হাজির|উপস্থিত|অনুপস্থিত|দেরি|ছুটি|সাপ্তাহিক\s*ছুটি|সরকারি\s*ছুটি|attendance|present|absent|late|leave)/.test(normalized)) {
     // If phrase ends with '?' and has no concrete attendance status fact, treat as guide/ambiguous — never entry!
     const hasExplicitStatusFact =
-      /(অনুপস্থিত|absent|অ্যাবসেন্ট|দেরি|লেট|late|সরকারি\s*ছুটি|public\s*holiday|সাপ্তাহিক\s*ছুটি|weekly\s*holiday|ছুটি|leave|উপস্থিত|present|প্রেজেন্ট|ডিউটি\s*কর)/.test(
+      /(অনুপস্থিত|absent|অ্যাবসেন্ট|দেরি|লেট|late|সরকারি\s*ছুটি|public\s*holiday|সাপ্তাহিক\s*ছুটি|weekly\s*holiday|ছুটি|leave|উপস্থিত|present|প্রেজেন্ট|ডিউটি\s*কর|(?:আজ(?:কে)?|গতকাল|কাল|আমি)\s*হাজির(?![\u0980-\u09FF])|হাজির\s*(?:আছি|ছিলাম|হয়েছি|হয়েছি|দিলাম|দিয়েছি|দিয়েছি|দিছি))/.test(
         normalized
       );
     if (!hasExplicitStatusFact && (/\?/.test(normalized) || /(tab|ট্যাব|পেজ|page)/.test(normalized))) {
@@ -2005,7 +2020,13 @@ export function parseXonaIntent(
     else if (/সরকারি\s*ছুটি|public\s*holiday/.test(normalized)) status = 'public_holiday';
     else if (/সাপ্তাহিক\s*ছুটি|weekly\s*holiday/.test(normalized)) status = 'weekly_holiday';
     else if (/ছুটি|leave/.test(normalized)) status = 'approved_leave';
-    else if (/উপস্থিত|present|প্রেজেন্ট|ডিউটি\s*কর/.test(normalized)) status = 'present';
+    else if (
+      /উপস্থিত|present|প্রেজেন্ট|ডিউটি\s*কর|(?:আজ(?:কে)?|গতকাল|কাল|আমি)\s*হাজির(?![\u0980-\u09FF])|হাজির\s*(?:আছি|ছিলাম|হয়েছি|হয়েছি|দিলাম|দিয়েছি|দিয়েছি|দিছি)/.test(
+        normalized
+      )
+    ) {
+      status = 'present';
+    }
 
     const isFri = isFridayISO(dateInfo.dateISO);
     if (status === null) {
@@ -2085,6 +2106,8 @@ export function parseXonaIntent(
           pendingDate: dateInfo.dateISO,
           pendingDirection: direction,
           pendingPerson: person || 'অজানা ব্যক্তি',
+          quickRepliesBn: ['৫০০ টাকা', '১,০০০ টাকা', '২,০০০ টাকা'],
+          quickRepliesEn: ['500 BDT', '1,000 BDT', '2,000 BDT'],
         },
       };
     }
@@ -2125,7 +2148,11 @@ export function parseXonaIntent(
   }
 
   // 10. INCOME / SALARY RECEIVED intent
-  if (/(বেতন\s*পে|স্যালারি\s*পে|আয়\s*পে|আয়\s*পে|বোনাস\s*পে|টাকা\s*পে|জমা\s*হয়েছে|জমা\s*হয়েছে|salary\s*received|income\s*received|got\s*paid)/.test(normalized)) {
+  if (
+    /(?:(?:বেতন|স্যালারি|আয়|আয়|বোনাস|টাকা)\s*(?:পে|পাই|জমা)|(?:বেতন|স্যালারি|বোনাস)[^\n?]{0,24}(?:পেয়েছি|পেলাম|পাইছি|পাইলাম|received|got\s*paid)|জমা\s*হয়েছে|জমা\s*হয়েছে|salary\s*(?:received|got)|income\s*received|got\s*paid)/.test(
+      normalized
+    )
+  ) {
     const dateInfo = parseExplicitDateFromText(normalized, snapshot.todayISO, false);
     const amount = parseExactMoneyOrNumber(dateInfo.cleaned);
     if (amount === null || amount <= 0) {
@@ -2136,6 +2163,8 @@ export function parseXonaIntent(
           questionEn: 'How much money did you receive?',
           pendingKind: 'income',
           pendingDate: dateInfo.dateISO,
+          quickRepliesBn: ['১০,০০০ টাকা', '১৫,০০০ টাকা', '২০,০০০ টাকা'],
+          quickRepliesEn: ['10,000 BDT', '15,000 BDT', '20,000 BDT'],
         },
       };
     }
@@ -2229,6 +2258,8 @@ export function parseXonaIntent(
           pendingKind: 'expense',
           pendingDate: dateInfo.dateISO,
           pendingCategory: category,
+          quickRepliesBn: ['১০০ টাকা', '২০০ টাকা', '৫০০ টাকা', '১,০০০ টাকা'],
+          quickRepliesEn: ['100 BDT', '200 BDT', '500 BDT', '1,000 BDT'],
         },
       };
     }
@@ -2484,3 +2515,415 @@ export function formatSavedSummary(
       return `Note ${suffix}`;
   }
 }
+
+/**
+ * Builds a compact, privacy-safe summary of the worker's real saved data for the active month.
+ * Never includes phone numbers, NID, passwords, or private identifiers; never invents figures.
+ */
+export function buildXonaUserDataSummary(snapshot: XonaDataSnapshot): string {
+  const month = snapshot.selectedMonth || snapshot.currentMonthISO;
+  const firstName = (snapshot.profile?.fullName || '').trim().split(/\s+/)[0] || '';
+  const monthAtt = snapshot.attendance.filter((a) => a.month === month);
+  const att = summarizeAttendanceForMonth(monthAtt);
+  const otRecords = snapshot.overtime.filter((r) => r.month === month);
+  const otSum = summarizeOvertimeRecords(snapshot.overtime, month, snapshot.todayISO);
+  const monthExp = snapshot.expenses.filter((e) => e.month === month);
+  const totalExp = roundCurrency(
+    monthExp.reduce((s, e) => s + (Number(e.amount) || 0), 0)
+  );
+  const monthPayments = snapshot.payments.filter((p) => p.month === month);
+  const basic = Number(snapshot.profile?.basicSalary) || 0;
+  const gross = Number(snapshot.profile?.grossSalary) || 0;
+  const pendingReminders = snapshot.reminders.filter((r) => !r.isCompleted).length;
+  const activeAlarms = snapshot.alarms.filter((a) => a.isEnabled).length;
+  const loanSum = summarizeAllPersonalLoans(snapshot.loans, snapshot.todayISO);
+  const activeLoans = loanSum.lentActiveCount + loanSum.borrowedActiveCount;
+  const hasSal = basic > 0 || gross > 0;
+  const sal = hasSal
+    ? computeMonthlySalarySummary({
+        profile: snapshot.profile,
+        salaryRecord: snapshot.salaryRecords.find((s) => s.month === month) || null,
+        monthAttendance: monthAtt,
+        otSummary: { monthlyHours: otSum.monthlyHours, monthlyEarnings: otSum.monthlyEarnings },
+      })
+    : null;
+  const paySummary = sal
+    ? summarizeMonthlyPayments(sal.totals.estimatedNetPayable, monthPayments)
+    : null;
+
+  const parts: string[] = [];
+  if (firstName) parts.push(`Name=${firstName}`);
+  parts.push(`Month=${month}`);
+  parts.push(`Today=${snapshot.todayISO}`);
+  if (monthAtt.length > 0) {
+    parts.push(
+      `Attendance: present ${att.presentDays}d, late ${att.lateDays}d, absent ${att.absentDays}d, leave ${att.approvedLeaveDays}d`
+    );
+  } else {
+    parts.push('Attendance: 0 entries this month');
+  }
+  if (otRecords.length > 0) {
+    parts.push(`Overtime: ${otSum.monthlyHours}h (est ${otSum.monthlyEarnings} BDT)`);
+  } else {
+    parts.push('Overtime: 0h');
+  }
+  parts.push(`Expenses: ${totalExp} BDT (${monthExp.length} entries)`);
+  if (sal && paySummary) {
+    parts.push(
+      `EstNetSalary=${sal.totals.estimatedNetPayable} BDT, Received=${paySummary.totalReceived} BDT`
+    );
+  } else {
+    parts.push('SalarySettings=not set');
+  }
+  if (activeLoans > 0) {
+    parts.push(`ActiveLoans=${activeLoans}`);
+  }
+  if (pendingReminders > 0) {
+    parts.push(`PendingReminders=${pendingReminders}`);
+  }
+  if (activeAlarms > 0) {
+    parts.push(`ActiveAlarms=${activeAlarms}`);
+  }
+  return parts.join('; ').slice(0, 480);
+}
+
+/**
+ * Recomputes all date-dependent confirmation card metadata cleanly whenever a proposal's date
+ * (or attendance status) changes — whether via inline <input type="date"> edit or chat correction.
+ * Guarantees zero stale Friday chips, duplicate warnings, old-vs-new boxes, or operation flags.
+ */
+export function recomputeXonaProposalForDate(
+  proposal: XonaActionProposal,
+  newDateISO: string,
+  snapshot: XonaDataSnapshot
+): XonaActionProposal {
+  if (!newDateISO || !/^\d{4}-\d{2}-\d{2}$/.test(newDateISO)) {
+    return proposal;
+  }
+
+  const dateChanged = proposal.date !== newDateISO;
+  const isDelete = proposal.operation === 'delete';
+  const isFuture = isFutureDate(newDateISO, snapshot.todayISO);
+  const isFri = isFridayISO(newDateISO);
+
+  // Start clean: clear ALL date-derived metadata so stale warnings never linger
+  const next: XonaActionProposal = {
+    ...proposal,
+    date: newDateISO,
+    fridayChoiceNeeded: false,
+    duplicateWarningBn: undefined,
+    duplicateWarningEn: undefined,
+    oldValueSummaryBn: undefined,
+    oldValueSummaryEn: undefined,
+    existingId: undefined,
+    previousRecord: undefined,
+    isFutureRestricted: false,
+    plannedFutureConfirmed: dateChanged ? false : Boolean(proposal.plannedFutureConfirmed),
+    futureWarningBn: undefined,
+    futureWarningEn: undefined,
+  };
+
+  if (next.kind === 'overtime') {
+    const hrs = roundCurrency(next.hours || 0);
+    const profile = snapshot.profile;
+    const wageBase = profile.otWageBase === 'gross' ? profile.grossSalary : profile.basicSalary;
+    const customRate =
+      profile.otCalculationMode === 'manual' && Number(profile.otCustomHourlyRate) > 0
+        ? Number(profile.otCustomHourlyRate)
+        : undefined;
+    const est = calculateOvertimeEstimate(
+      wageBase,
+      profile.otDivisor || 208,
+      profile.otMultiplier || 2,
+      hrs,
+      customRate
+    );
+    next.hourlyRate = est.hourlyRate > 0 ? est.hourlyRate : getEffectiveHourlyOtRate(profile);
+    next.estimatedEarnings =
+      est.estimatedEarnings > 0 ? est.estimatedEarnings : roundCurrency((next.hourlyRate || 0) * hrs);
+
+    const existing = snapshot.overtime.find((o) => o.date === newDateISO);
+    next.operation = isDelete ? 'delete' : existing ? 'update' : 'create';
+    if (existing) {
+      next.existingId = existing.id;
+      next.previousRecord = { ...existing };
+      next.oldValueSummaryBn = `ওভারটাইম ${formatExactHours(existing.approvedHours, 'bn')} (${formatBDT(
+        existing.estimatedEarnings,
+        'bn'
+      )})`;
+      next.oldValueSummaryEn = `Overtime ${formatExactHours(existing.approvedHours, 'en')} (${formatBDT(
+        existing.estimatedEarnings,
+        'en'
+      )})`;
+      if (!isDelete) {
+        next.duplicateWarningBn = `এই তারিখে আগে থেকেই ${next.oldValueSummaryBn} আছে — সেভ করলে এটি আপডেট হবে।`;
+        next.duplicateWarningEn = `This date already has ${next.oldValueSummaryEn} — saving will update it.`;
+      }
+    }
+
+    if (dateChanged) {
+      next.notes = `${formatExactHours(hrs, 'bn')} ওভারটাইম`;
+    }
+
+    next.fridayChoiceNeeded = isFri && !isFuture && !isDelete;
+    if (isFuture && !isDelete) {
+      next.isFutureRestricted = true;
+      if (dateChanged) next.plannedFutureConfirmed = false;
+      next.futureWarningBn =
+        'ভবিষ্যতের তারিখে সাধারণত ওভারটাইম যোগ করা যায় না। তারিখ বদলান, অথবা আগাম/পরিকল্পিত হিসেবে যোগ করতে নিচে সম্মতি দিন।';
+      next.futureWarningEn =
+        'Overtime cannot normally be logged for a future date. Change the date or explicitly confirm adding it as planned.';
+    }
+    return next;
+  }
+
+  if (next.kind === 'attendance') {
+    const status = next.attendanceStatus || 'present';
+    const existing = snapshot.attendance.find((a) => a.date === newDateISO);
+    next.operation = isDelete ? 'delete' : existing ? 'update' : 'create';
+    if (existing) {
+      next.existingId = existing.id;
+      next.previousRecord = { ...existing };
+      const oldAttBn = `হাজিরা: ${getAttendanceStatusLabel(existing.status, 'bn')}`;
+      const oldAttEn = `Attendance: ${getAttendanceStatusLabel(existing.status, 'en')}`;
+      next.oldValueSummaryBn = oldAttBn;
+      next.oldValueSummaryEn = oldAttEn;
+      if (!isDelete) {
+        next.duplicateWarningBn = `এই তারিখে আগে থেকেই ${oldAttBn} আছে — বদলে নতুন মান সেভ হবে।`;
+        next.duplicateWarningEn = `Already recorded as ${oldAttEn} — saving will update it.`;
+      }
+    }
+
+    if (dateChanged && (!next.notes || next.notes === proposal.rawTranscript)) {
+      next.notes = getAttendanceStatusLabel(status, 'bn');
+    }
+
+    next.fridayChoiceNeeded = isFri && status === 'present' && !isFuture && !isDelete;
+    if (isFuture && !isDelete) {
+      next.isFutureRestricted = true;
+      if (dateChanged) next.plannedFutureConfirmed = false;
+      next.futureWarningBn =
+        'ভবিষ্যতের তারিখে সাধারণত হাজিরা দেওয়া যায় না। তারিখ বদলান, অথবা আগাম/পরিকল্পিত হিসেবে যোগ করতে নিচে সম্মতি দিন।';
+      next.futureWarningEn =
+        'Attendance cannot normally be marked for a future date. Change the date or explicitly confirm adding it as planned.';
+    }
+    return next;
+  }
+
+  if (next.kind === 'expense') {
+    next.operation = isDelete ? 'delete' : 'create';
+    const cat = next.expenseCategory || 'other';
+    const amt = roundCurrency(next.amount || 0);
+    const dup = snapshot.expenses.find(
+      (e) => e.date === newDateISO && e.category === cat && Math.abs(e.amount - amt) < 0.005
+    );
+    if (dup && !isDelete) {
+      next.duplicateWarningBn = `একই তারিখে ${getExpenseCategoryLabel(cat, 'bn')} ${formatBDT(
+        dup.amount,
+        'bn'
+      )} আগে থেকেই আছে।`;
+      next.duplicateWarningEn = `Duplicate ${getExpenseCategoryLabel(cat, 'en')} ${formatBDT(
+        dup.amount,
+        'en'
+      )} already exists on this date.`;
+    }
+    return next;
+  }
+
+  if (next.kind === 'income') {
+    next.operation = isDelete ? 'delete' : 'create';
+    const amt = roundCurrency(next.amount || 0);
+    const isOther = Boolean(next.isOtherIncome);
+    const dup = snapshot.payments.find(
+      (p) =>
+        p.paymentDate === newDateISO &&
+        Math.abs(p.amountReceived - amt) < 0.005 &&
+        isOtherIncomePayment(p) === isOther
+    );
+    if (dup && !isDelete) {
+      next.duplicateWarningBn = `একই তারিখে ${formatBDT(dup.amountReceived, 'bn')} আয় আগে থেকেই লেখা আছে।`;
+      next.duplicateWarningEn = `Income of ${formatBDT(dup.amountReceived, 'en')} already exists on this date.`;
+    }
+    return next;
+  }
+
+  if (next.kind === 'loan') {
+    next.operation = isDelete ? 'delete' : 'create';
+    const amt = roundCurrency(next.amount || 0);
+    const dir = next.loanDirection || 'borrowed';
+    const dup = snapshot.loans.find(
+      (l) =>
+        !l.isArchived &&
+        getLoanDirection(l) === dir &&
+        Math.abs(getLoanOriginalAmount(l) - amt) < 0.005 &&
+        l.transactionDate === newDateISO
+    );
+    if (dup && !isDelete) {
+      next.duplicateWarningBn = `একই তারিখে ${getLoanPersonName(dup)}-এর সাথে ${formatBDT(
+        getLoanOriginalAmount(dup),
+        'bn'
+      )} ধার আগে থেকেই আছে।`;
+      next.duplicateWarningEn = `A loan of ${formatBDT(getLoanOriginalAmount(dup), 'en')} with ${getLoanPersonName(
+        dup
+      )} already exists on this date.`;
+    }
+    return next;
+  }
+
+  return next;
+}
+
+export interface XonaDateCorrectionResult {
+  correctedProposal: XonaActionProposal;
+  replyBn: string;
+  replyEn: string;
+}
+
+/**
+ * Detects conversational date corrections while an active confirmation card is open
+ * (e.g. "তারিখ ভুল, গতকাল ছিল", "না, ২৩ ডিসেম্বর", "wrong date, yesterday"),
+ * updating the SAME confirmation card without losing hours, amount, or items.
+ */
+export function parseXonaProposalDateCorrection(
+  rawText: string,
+  activeProposal: XonaActionProposal,
+  snapshot: XonaDataSnapshot
+): XonaDateCorrectionResult | null {
+  if (!activeProposal || activeProposal.kind === 'alarm') return null;
+  const text = (rawText || '').trim();
+  if (!text) return null;
+
+  const normalized = normalizeBanglishForIntent(toEnglishDigits(text).toLowerCase().trim());
+
+  // Never hijack guide questions, navigation commands, or data report queries
+  if (isXonaGuideQuestion(normalized) || detectNavigationTarget(normalized)) return null;
+  if (/(কত|কয়দিন|কয়দিন|কতগুলো|রিপোর্ট|how\s*much|how\s*many|report)/.test(normalized)) {
+    return null;
+  }
+
+  // First try standard explicit date extraction (allowing future so recompute handles warning)
+  let dateInfo = parseExplicitDateFromText(normalized, snapshot.todayISO, true);
+
+  // Also support "তারিখ ২৩ ছিল" / "date 23" / "তারিখ বদলে ২৩ করো" (prefix before day number)
+  if (!dateInfo.isExplicit) {
+    const prefixDay = normalized.match(/(?:তারিখ(?:টা)?|date)[^\d]{0,12}(\d{1,2})\b/);
+    if (prefixDay) {
+      const dayVal = Number(prefixDay[1]);
+      if (dayVal >= 1 && dayVal <= 31) {
+        const candidate = `${snapshot.todayISO.slice(0, 7)}-${String(dayVal).padStart(2, '0')}`;
+        dateInfo = {
+          dateISO: candidate,
+          cleaned: normalized.replace(prefixDay[0], ' ').replace(/\s+/g, ' ').trim(),
+          isExplicit: true,
+        };
+      }
+    }
+  }
+
+  if (!dateInfo.isExplicit) {
+    // Even if user only says "তারিখ ভুল" / "wrong date" without giving a new date yet,
+    // keep the active card intact instead of losing it or re-asking hours!
+    const bareDateFixCue =
+      /^(?:না[,।]?\s*)?(?:তারিখ(?:টা)?\s*(?:ভুল|বদলাও|বদলে\s*দাও|পরিবর্তন\s*করো?|ঠিক\s*নেই)|wrong\s*date|change\s*(?:the\s*)?date|date\s*(?:is\s*)?wrong)[।!?\s]*$/i;
+    if (bareDateFixCue.test(normalized)) {
+      return {
+        correctedProposal: activeProposal,
+        replyBn: 'কোন তারিখে বদলাবো বলুন — যেমন "গতকাল", "আজ", বা "২৩ ডিসেম্বর"। আপনার আগের হিসাব ঠিক আছে!',
+        replyEn: 'Which date should I change it to (e.g. yesterday or 23 Dec)? Your numbers stay saved on the card below!',
+      };
+    }
+    return null;
+  }
+
+  const hasCorrectionCue =
+    /(ভুল|বদলে|বদলা|পরিবর্তন|সংশোধন|আসল|আসলে|ছিল|হবে|না\s*[,।]|wrong|change|edit|update|fix|correct|actually|instead|sorry|oops)/.test(
+      normalized
+    );
+
+  // Check if user introduced a DIFFERENT kind or DIFFERENT numeric amount/hours (that would be a NEW entry)
+  const residual = dateInfo.cleaned
+    .replace(
+      /(?:তারিখ(?:টা)?|ভুল|বদলে|বদলাও|বদলা|পরিবর্তন\s*করো?|সংশোধন\s*করো?|আসলে|আসল|ছিল|হবে|হয়েছে|হয়েছে|করো|করুন|দাও|নিন|না|ওটা|এটা|এইটা|ওটি|ওভারটাইম|হাজিরা|খরচ|বাজার|বেতন|আয়|আয়|ধার|রিমাইন্ডার|নোট|ঘণ্টা|ঘন্টা|টাকা|taka|tk|wrong|date|the|it|was|were|is|be|to|for|from|of|on|in|change|edit|update|fix|correct|actually|instead|make|set|sorry|oops|no|hours?|hrs?|overtime|attendance|expense|income|loan|reminder|note)/gi,
+      ' '
+    )
+    // Strip dangling Bangla case suffixes left after "গতকাল" + "ের" -> "ের", etc.
+    .replace(/(?:^|\s)(?:ের|তে|কে|টা|টি|র|ে)(?=$|\s)/g, ' ')
+    .replace(/[,।.!?:\-—]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Reject if a new different kind keyword appeared (e.g., overtime card open, user says "গতকাল বাজার ৫০০")
+  const mentionsExpense = /(বাজার|খরচ|রিকশা|ওষুধ|বাসা\s*ভাড়া|expense|bazar)/.test(normalized);
+  const mentionsOvertime = /(ওভারটাইম|ওটি|overtime|\bot\b)/.test(normalized);
+  const mentionsAttendance = /(উপস্থিত|অনুপস্থিত|দেরি|ছুটি|present|absent|late|leave)/.test(normalized);
+  if (activeProposal.kind === 'overtime' && (mentionsExpense || mentionsAttendance) && !hasCorrectionCue) {
+    return null;
+  }
+  if (activeProposal.kind === 'expense' && (mentionsOvertime || mentionsAttendance) && !hasCorrectionCue) {
+    return null;
+  }
+  if (activeProposal.kind === 'attendance' && (mentionsExpense || mentionsOvertime) && !hasCorrectionCue) {
+    return null;
+  }
+
+  // If residual contains a leftover number, only allow if it matches the existing card's hours/amount
+  const leftoverNum = parseExactMoneyOrNumber(residual);
+  if (leftoverNum !== null) {
+    const matchesExistingHours =
+      activeProposal.hours !== undefined && Math.abs(leftoverNum - activeProposal.hours) < 0.01;
+    const matchesExistingAmount =
+      activeProposal.amount !== undefined && Math.abs(leftoverNum - activeProposal.amount) < 0.01;
+    if (!matchesExistingHours && !matchesExistingAmount) {
+      return null;
+    }
+  } else if (residual.length > 0 && !hasCorrectionCue) {
+    // Non-empty non-correction text (e.g. a full unrelated sentence mentioning yesterday) -> don't hijack
+    return null;
+  }
+
+  const correctedProposal = recomputeXonaProposalForDate(
+    activeProposal,
+    dateInfo.dateISO,
+    snapshot
+  );
+
+  const dateLabelBn = formatXonaShortDate(correctedProposal.date, snapshot.todayISO, 'bn');
+  const dateLabelEn = formatXonaShortDate(correctedProposal.date, snapshot.todayISO, 'en');
+
+  const summaryTokenBn =
+    correctedProposal.kind === 'overtime'
+      ? `ওভারটাইম ${formatExactHours(correctedProposal.hours || 0, 'bn')}`
+      : correctedProposal.kind === 'attendance'
+      ? `হাজিরা (${getAttendanceStatusLabel(correctedProposal.attendanceStatus || 'present', 'bn')})`
+      : correctedProposal.kind === 'expense' ||
+        correctedProposal.kind === 'income' ||
+        correctedProposal.kind === 'loan'
+      ? formatBDT(correctedProposal.amount || 0, 'bn')
+      : correctedProposal.title || 'এন্ট্রি';
+
+  const summaryTokenEn =
+    correctedProposal.kind === 'overtime'
+      ? `Overtime ${formatExactHours(correctedProposal.hours || 0, 'en')}`
+      : correctedProposal.kind === 'attendance'
+      ? `Attendance (${getAttendanceStatusLabel(correctedProposal.attendanceStatus || 'present', 'en')})`
+      : correctedProposal.kind === 'expense' ||
+        correctedProposal.kind === 'income' ||
+        correctedProposal.kind === 'loan'
+      ? formatBDT(correctedProposal.amount || 0, 'en')
+      : correctedProposal.title || 'entry';
+
+  if (correctedProposal.isFutureRestricted) {
+    return {
+      correctedProposal,
+      replyBn: `তারিখ **${dateLabelBn}** করেছি, তবে ভবিষ্যতের তারিখে সাধারণত এটি যোগ করা যায় না। নিচের কার্ড থেকে তারিখ বদলাতে পারেন অথবা "পরিকল্পিত হিসেবে যোগ করবো" বেছে নিতে পারেন।`,
+      replyEn: `Updated the date to **${dateLabelEn}**, though future entries are restricted by default. Pick another date or confirm it as planned on the card below.`,
+    };
+  }
+
+  return {
+    correctedProposal,
+    replyBn: `ঠিক আছে! **${summaryTokenBn}** ঠিক রেখে তারিখ বদলে **${dateLabelBn}** করে দিয়েছি — নিচের আপডেট কার্ডটি দেখে নিশ্চিত করুন।`,
+    replyEn: `Got it! Kept **${summaryTokenEn}** and updated the date to **${dateLabelEn}** — please confirm on the updated card below.`,
+  };
+}
+

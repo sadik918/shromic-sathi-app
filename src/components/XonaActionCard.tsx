@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlarmClock,
   AlertTriangle,
@@ -42,7 +42,9 @@ import {
   getAttendanceStatusLabel,
   getExpenseCategoryLabel,
   getPaymentMethodLabel,
+  recomputeXonaProposalForDate,
   type XonaActionProposal,
+  type XonaDataSnapshot,
 } from '../utils/xonaActions';
 
 interface XonaActionCardProps {
@@ -50,6 +52,7 @@ interface XonaActionCardProps {
   todayISO: string;
   lang: Language;
   profile: WorkerProfile;
+  snapshot?: XonaDataSnapshot;
   isBusy?: boolean;
   onConfirm: (finalProposal: XonaActionProposal) => void;
   onCancel: () => void;
@@ -179,6 +182,7 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
   todayISO,
   lang,
   profile,
+  snapshot,
   isBusy = false,
   onConfirm,
   onCancel,
@@ -191,10 +195,39 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
     proposal.attendanceStatus === 'weekly_holiday' ? 'holiday' : 'work'
   );
 
+  const effectiveSnapshot = useMemo<XonaDataSnapshot>(
+    () =>
+      snapshot || {
+        todayISO,
+        currentMonthISO: todayISO.slice(0, 7),
+        selectedMonth: todayISO.slice(0, 7),
+        profile,
+        overtime: [],
+        salaryRecords: [],
+        payments: [],
+        attendance: [],
+        expenses: [],
+        loans: [],
+        reminders: [],
+        alarms: [],
+      },
+    [profile, snapshot, todayISO]
+  );
+
+  // Sync draft when proposal updates externally (e.g. chat date correction "তারিখ ভুল, গতকাল ছিল")
+  useEffect(() => {
+    setDraft(proposal);
+    setFridayChoice(proposal.attendanceStatus === 'weekly_holiday' ? 'holiday' : 'work');
+  }, [proposal]);
+
   const isDelete = draft.operation === 'delete';
   const isUpdate = draft.operation === 'update';
+  const isFutureBlocked = Boolean(
+    draft.isFutureRestricted && !draft.plannedFutureConfirmed && !isDelete
+  );
   const duplicateWarn = isBn ? draft.duplicateWarningBn : draft.duplicateWarningEn;
   const oldSummary = isBn ? draft.oldValueSummaryBn : draft.oldValueSummaryEn;
+  const futureWarn = isBn ? draft.futureWarningBn : draft.futureWarningEn;
   const dateWithWeekday = formatXonaShortDate(draft.date, todayISO, lang);
   const { title: kindTitle, subtitle: kindSubtitle, Icon: KindIcon } = getKindMeta(draft, isBn);
   const confirmText = formatProposalConfirmQuestion(draft, todayISO, lang);
@@ -226,6 +259,7 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
   };
 
   const handleConfirmClick = () => {
+    if (isFutureBlocked) return;
     if (draft.fridayChoiceNeeded && !isDelete) {
       if (fridayChoice === 'holiday') {
         if (onFridayHolidayChoice) {
@@ -262,6 +296,10 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
     ? isBn
       ? 'হ্যাঁ, মুছুন'
       : 'Yes, Delete'
+    : draft.isFutureRestricted && draft.plannedFutureConfirmed
+    ? isBn
+      ? 'হ্যাঁ, পরিকল্পিত যোগ করুন'
+      : 'Yes, Add Planned'
     : isUpdate
     ? isBn
       ? 'হ্যাঁ, বদলান'
@@ -556,6 +594,58 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
           </div>
         )}
 
+        {/* Future Overtime/Attendance Warning + Explicit Block or Planned Choice */}
+        {draft.isFutureRestricted && !isDelete && (
+          <div
+            data-testid="xona-future-warning"
+            className="rounded-[14px] p-3 bg-rose-50 dark:bg-rose-950/45 border border-rose-200 dark:border-rose-800/80 space-y-2.5"
+          >
+            <div className="flex items-start gap-2 text-[12.5px] font-bold text-rose-900 dark:text-rose-200 leading-snug">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+              <span className="min-w-0 break-words">
+                {futureWarn ||
+                  (isBn
+                    ? 'ভবিষ্যতের তারিখে সাধারণ হাজিরা/ওভারটাইম যোগ করা যায় না।'
+                    : 'Cannot normally save attendance/overtime for a future date.')}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                type="button"
+                data-testid="xona-future-use-today-btn"
+                onClick={() => {
+                  setDraft((prev) =>
+                    recomputeXonaProposalForDate(prev, todayISO, effectiveSnapshot)
+                  );
+                  setFridayChoice('work');
+                }}
+                className="min-h-[44px] px-3 rounded-[12px] bg-white dark:bg-slate-800 border border-rose-300 dark:border-rose-700 text-rose-900 dark:text-rose-100 text-[12.5px] font-extrabold cursor-pointer hover:bg-rose-100/60 dark:hover:bg-rose-900/40 transition-colors"
+              >
+                {isBn ? 'আজকের তারিখ দিন' : 'Use Today’s Date'}
+              </button>
+              <button
+                type="button"
+                data-testid="xona-future-planned-btn"
+                aria-pressed={Boolean(draft.plannedFutureConfirmed)}
+                onClick={() =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    plannedFutureConfirmed: !prev.plannedFutureConfirmed,
+                  }))
+                }
+                className={`min-h-[44px] px-3 rounded-[12px] text-[12.5px] font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+                  draft.plannedFutureConfirmed
+                    ? 'bg-[#064E3B] text-white border border-[#064E3B] ring-2 ring-[#059669]/35'
+                    : 'bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-800 dark:text-slate-100 hover:border-emerald-400'
+                }`}
+              >
+                {draft.plannedFutureConfirmed && <Check className="w-3.5 h-3.5 shrink-0" />}
+                <span>{isBn ? 'পরিকল্পিত হিসেবে যোগ করবো' : 'Add as Planned'}</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Small Note Line */}
         <p className="text-[11.5px] text-slate-500 dark:text-slate-400 text-center leading-snug break-words px-1">
           {smallNoteText}
@@ -574,9 +664,16 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
                 </span>
                 <input
                   type="date"
+                  data-testid="xona-edit-date-input"
                   value={draft.date}
-                  max={draft.kind === 'reminder' || draft.kind === 'note' ? undefined : todayISO}
-                  onChange={(e) => setDraft((prev) => ({ ...prev, date: e.target.value }))}
+                  onChange={(e) => {
+                    const nextDate = e.target.value;
+                    if (!nextDate) return;
+                    setDraft((prev) =>
+                      recomputeXonaProposalForDate(prev, nextDate, effectiveSnapshot)
+                    );
+                    setFridayChoice('work');
+                  }}
                   className="w-full min-h-[48px] px-3 rounded-[12px] border border-slate-300 dark:border-slate-600 bg-[#FFFBF2] dark:bg-slate-900 text-slate-900 dark:text-white"
                 />
               </label>
@@ -610,12 +707,17 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
                 </span>
                 <select
                   value={draft.attendanceStatus || 'present'}
-                  onChange={(e) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      attendanceStatus: e.target.value as AttendanceStatus,
-                    }))
-                  }
+                  onChange={(e) => {
+                    const nextStatus = e.target.value as AttendanceStatus;
+                    setDraft((prev) =>
+                      recomputeXonaProposalForDate(
+                        { ...prev, attendanceStatus: nextStatus },
+                        prev.date,
+                        effectiveSnapshot
+                      )
+                    );
+                    setFridayChoice(nextStatus === 'weekly_holiday' ? 'holiday' : 'work');
+                  }}
                   className="w-full min-h-[48px] px-3 rounded-[12px] border border-slate-300 dark:border-slate-600 bg-[#FFFBF2] dark:bg-slate-900 text-slate-900 dark:text-white"
                 >
                   {ATTENDANCE_STATUSES.map((st) => (
@@ -637,12 +739,16 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
                   step="0.01"
                   min="0.01"
                   value={draft.amount ?? ''}
-                  onChange={(e) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      amount: roundCurrency(Math.max(0, Number(e.target.value) || 0)),
-                    }))
-                  }
+                  onChange={(e) => {
+                    const amt = roundCurrency(Math.max(0, Number(e.target.value) || 0));
+                    setDraft((prev) =>
+                      recomputeXonaProposalForDate(
+                        { ...prev, amount: amt },
+                        prev.date,
+                        effectiveSnapshot
+                      )
+                    );
+                  }}
                   className="w-full min-h-[48px] px-3 rounded-[12px] border border-slate-300 dark:border-slate-600 bg-[#FFFBF2] dark:bg-slate-900 text-slate-900 dark:text-white tabular-nums"
                 />
               </label>
@@ -655,12 +761,16 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
                 </span>
                 <select
                   value={draft.expenseCategory || 'other'}
-                  onChange={(e) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      expenseCategory: e.target.value as ExpenseCategory,
-                    }))
-                  }
+                  onChange={(e) => {
+                    const cat = e.target.value as ExpenseCategory;
+                    setDraft((prev) =>
+                      recomputeXonaProposalForDate(
+                        { ...prev, expenseCategory: cat },
+                        prev.date,
+                        effectiveSnapshot
+                      )
+                    );
+                  }}
                   className="w-full min-h-[48px] px-3 rounded-[12px] border border-slate-300 dark:border-slate-600 bg-[#FFFBF2] dark:bg-slate-900 text-slate-900 dark:text-white"
                 >
                   {EXPENSE_CATEGORIES.map((cat) => (
@@ -780,9 +890,9 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
           <button
             type="button"
             data-testid="xona-confirm-yes-btn"
-            disabled={isBusy}
+            disabled={isBusy || isFutureBlocked}
             onClick={handleConfirmClick}
-            className={`w-full min-h-[48px] px-4 rounded-[14px] text-white font-extrabold text-[15px] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 transition-all active:scale-[0.98] whitespace-nowrap ${
+            className={`w-full min-h-[48px] px-4 rounded-[14px] text-white font-extrabold text-[15px] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-all active:scale-[0.98] whitespace-nowrap ${
               isDelete
                 ? 'bg-gradient-to-r from-rose-700 to-rose-600 hover:from-rose-800 hover:to-rose-700 shadow-[0_8px_18px_-8px_rgba(190,18,60,0.5)]'
                 : 'bg-gradient-to-r from-[#064E3B] via-[#047857] to-[#059669] hover:from-[#064E3B] hover:to-[#047857] shadow-[0_8px_18px_-8px_rgba(6,78,59,0.55)]'
