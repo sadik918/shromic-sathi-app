@@ -257,3 +257,30 @@ test('Prompt 56: guide answers return grounded Bangla step-by-step text, match q
   );
 });
 
+test('Prompt 57: attendance guide includes what it is, date pick, statuses, overtime sub-tab, save, Friday rule, and example', () => {
+  const ans = answerXonaFromInAppGuide({
+    question: 'হাজিরা tab-এ কীভাবে কাজ করবো?',
+    activeTab: 'dashboard',
+    lang: 'bn',
+  });
+  assert.equal(ans.isUnknown, false);
+  assert.equal(ans.matchedTabId, 'attendance');
+  assert.ok(ans.reply.includes('তারিখ বাছাই'));
+  assert.ok(ans.reply.includes('উপস্থিত'));
+  assert.ok(ans.reply.includes('অনুপস্থিত'));
+  assert.ok(ans.reply.includes('ছুটি'));
+  assert.ok(ans.reply.includes('ওভারটাইম'));
+  assert.ok(ans.reply.includes('সংরক্ষণ'));
+  assert.ok(ans.reply.includes('শুক্রবার'));
+  assert.ok(ans.reply.includes('উদাহরণ'));
+
+  // Exact Prompt 57 trigger phrases
+  for (const phrase of ['কীভাবে', 'কিভাবে', 'কী করে', 'বুঝিয়ে বলো', 'শেখাও', 'how to use']) {
+    assert.equal(isXonaGuideQuestion(phrase), true, `Expected guide trigger: ${phrase}`);
+  }
+  // Data queries with ? must NOT be swallowed as guide questions
+  assert.equal(isXonaGuideQuestion('আমার বেতন কত?'), false);
+  assert.equal(isXonaGuideQuestion('হাজিরা কয়দিন?'), false);
+});
+
+

@@ -36,6 +36,7 @@ import {
   toEnglishDigits,
 } from './calculations';
 import { formatDateWithWeekday, getWeekdayName } from './i18n';
+import { isXonaGuideQuestion } from './xonaGuide';
 
 export type XonaActionKind =
   | 'overtime'
@@ -613,11 +614,7 @@ function extractLoanPerson(text: string): string {
 
 function detectNavigationTarget(normalized: string): XonaNavigateTarget | null {
   // Never mistake a guide/how-to question (e.g. "হাজিরা tab-এ কীভাবে কাজ করবো?") for navigation
-  if (
-    /(কীভাবে|কিভাবে|কেমনে|কী\s*করব|কি\s*করব|কী\s*কাজ|কি\s*কাজ|কাজ\s*করব|ব্যবহার|বুঝাও|শিখাও|জানতে\s*চাই|ব্যাখ্যা|কী\s*হয়|কি\s*হয়|কী\s*হয়|কি\s*হয়|how\s*to|how\s*do|how\s*can|how\s*does|what\s*(?:is|does|can)|explain|tutorial|guide|\?)/.test(
-      normalized
-    )
-  ) {
+  if (isXonaGuideQuestion(normalized)) {
     return null;
   }
 
@@ -793,9 +790,15 @@ function buildQueryResponse(
   normalized: string,
   snapshot: XonaDataSnapshot
 ): XonaIntentResult | null {
-  const isQuery = /(কত|কয়দিন|কয়দিন|কতগুলো|কতটা|হিসাব\s*বল|কত\s*টাকা|কত\s*ঘণ্টা|কত\s*ঘন্টা|how\s*much|how\s*many|total\s*|balance)/.test(
+  // 0. Report query ("আমার রিপোর্ট", "রিপোর্ট কত", "মাসিক রিপোর্ট", "my report")
+  const isReportQuery = /(আমার\s*রিপোর্ট|রিপোর্ট\s*কত|মাসিক\s*রিপোর্ট|রিপোর্ট\s*দেখাও|এই\s*মাসের\s*রিপোর্ট|my\s*report|monthly\s*report)/.test(
     normalized
   );
+  const isQuery =
+    isReportQuery ||
+    /(কত|কয়দিন|কয়দিন|কতগুলো|কতটা|হিসাব\s*বল|কত\s*টাকা|কত\s*ঘণ্টা|কত\s*ঘন্টা|how\s*much|how\s*many|total\s*|balance)/.test(
+      normalized
+    );
   if (!isQuery) return null;
 
   const isTodayScope = /(আজকে|আজকের|আজ\b|today)/.test(normalized);
@@ -807,6 +810,64 @@ function buildQueryResponse(
     0,
     4
   )}`;
+
+  if (isReportQuery) {
+    const monthAtt = snapshot.attendance.filter((a) => a.month === targetMonth);
+    const monthOt = snapshot.overtime.filter((r) => r.month === targetMonth);
+    const monthExp = snapshot.expenses.filter((e) => e.month === targetMonth);
+    const monthSal = snapshot.salaryRecords.find((s) => s.month === targetMonth) || null;
+    const monthPay = snapshot.payments.filter((p) => p.month === targetMonth);
+    const hasSalaryBase =
+      Number(snapshot.profile.basicSalary) > 0 ||
+      Number(snapshot.profile.grossSalary) > 0 ||
+      Boolean(monthSal) ||
+      monthPay.length > 0;
+
+    if (monthAtt.length === 0 && monthOt.length === 0 && monthExp.length === 0 && !hasSalaryBase) {
+      return {
+        type: 'query',
+        hasData: false,
+        replyBn: `${monthLabelBn} মাসের রিপোর্টের জন্য এখনো কোনো তথ্য নেই।`,
+        replyEn: `No report data found for ${monthLabelEn} yet.`,
+        navigate: { tab: 'more', sub: 'reports', labelBn: 'রিপোর্ট', labelEn: 'Reports' },
+      };
+    }
+
+    const att = summarizeAttendanceForMonth(monthAtt);
+    const otSum = summarizeOvertimeRecords(snapshot.overtime, targetMonth, snapshot.todayISO);
+    const totalExp = roundCurrency(monthExp.reduce((acc, e) => acc + (Number(e.amount) || 0), 0));
+    const salSummary = hasSalaryBase
+      ? computeMonthlySalarySummary({
+          profile: snapshot.profile,
+          salaryRecord: monthSal,
+          monthAttendance: monthAtt,
+          otSummary: { monthlyHours: otSum.monthlyHours, monthlyEarnings: otSum.monthlyEarnings },
+        })
+      : null;
+
+    const salPartBn = salSummary
+      ? `, আনুমানিক প্রাপ্য ${formatBDT(salSummary.totals.estimatedNetPayable, 'bn')}`
+      : '';
+    const salPartEn = salSummary
+      ? `, Est. net ${formatBDT(salSummary.totals.estimatedNetPayable, 'en')}`
+      : '';
+
+    return {
+      type: 'query',
+      hasData: true,
+      replyBn: `${monthLabelBn} মাসের রিপোর্ট: উপস্থিত ${toBengaliDigits(
+        att.presentDays
+      )} দিন, ওভারটাইম ${formatExactHours(otSum.monthlyHours, 'bn')}${salPartBn}, মোট খরচ ${formatBDT(
+        totalExp,
+        'bn'
+      )}।`,
+      replyEn: `${monthLabelEn} report: Present ${att.presentDays}d, Overtime ${formatExactHours(
+        otSum.monthlyHours,
+        'en'
+      )}${salPartEn}, Expenses ${formatBDT(totalExp, 'en')}.`,
+      navigate: { tab: 'more', sub: 'reports', labelBn: 'রিপোর্ট', labelEn: 'Reports' },
+    };
+  }
 
   // 1. Overtime query
   if (/(ওভারটাইম|ওটি|overtime|\bot\b)/.test(normalized)) {
@@ -1101,6 +1162,12 @@ export function parseXonaIntent(
   if (!text) return { type: 'none' };
 
   const normalized = toEnglishDigits(text).toLowerCase().trim();
+
+  // RULE 1 (HIGHEST PRIORITY): GUIDE / HOW-TO questions ALWAYS route to built-in guide answers.
+  // NEVER treat a guide question as an entry, clarification, or auto-navigation!
+  if (isXonaGuideQuestion(normalized)) {
+    return { type: 'none' };
+  }
 
   // 0. If there was a pending clarification question and the user answered concisely
   if (pendingClarification?.pendingKind) {
@@ -1575,8 +1642,16 @@ export function parseXonaIntent(
     };
   }
 
-  // 8. ATTENDANCE intent
+  // 8. ATTENDANCE intent (ENTRY only if user states own fact or explicit attendance action — never bare questions)
   if (/(হাজিরা|উপস্থিত|অনুপস্থিত|দেরি|ছুটি|সাপ্তাহিক\s*ছুটি|সরকারি\s*ছুটি|present|absent|late|leave)/.test(normalized)) {
+    // If phrase ends with '?' and has no concrete attendance status fact, treat as guide/ambiguous — never entry!
+    const hasExplicitStatusFact =
+      /(অনুপস্থিত|absent|অ্যাবসেন্ট|দেরি|লেট|late|সরকারি\s*ছুটি|public\s*holiday|সাপ্তাহিক\s*ছুটি|weekly\s*holiday|ছুটি|leave|উপস্থিত|present|প্রেজেন্ট|ডিউটি\s*কর)/.test(
+        normalized
+      );
+    if (!hasExplicitStatusFact && (/\?/.test(normalized) || /(tab|ট্যাব|পেজ|page)/.test(normalized))) {
+      return { type: 'none' };
+    }
     const dateInfo = parseExplicitDateFromText(normalized, snapshot.todayISO, false);
     if (dateInfo.isFutureRejected) {
       return {

@@ -153,21 +153,25 @@ export const XONA_TAB_GUIDES: XonaTabGuide[] = [
     labelEn: 'Attendance',
     keywords: ['হাজিরা', 'attendance', 'উপস্থিত', 'অনুপস্থিত', 'ছুটি', 'দেরি', 'শিফট', 'shift', 'বোনাস'],
     whatIsBn:
-      'হাজিরা ট্যাবে আপনার প্রতিদিনের উপস্থিতি, অনুপস্থিতি, দেরি, সরকারি বা সাপ্তাহিক ছুটি এবং শিফট (ডে/নাইট/জেনারেল) সংরক্ষণ করা হয়।',
+      'হাজিরা ট্যাবে আপনার প্রতিদিনের উপস্থিতি, অনুপস্থিতি, দেরি, সরকারি বা সাপ্তাহিক ছুটি, শিফট (ডে/নাইট/জেনারেল) এবং একই পাতার ওভারটাইম সাব-ট্যাবে অতিরিক্ত কাজের ঘণ্টা সংরক্ষণ করা হয়।',
     whatIsEn:
-      'Attendance tracks your daily present, absent, late, holiday, approved leave, and shift status.',
+      'Attendance tracks your daily present, absent, late, holiday, approved leave, shift status, and extra hours in the Overtime sub-tab.',
     stepsBn: [
-      'ক্যালেন্ডার বা তালিকা থেকে নির্দিষ্ট তারিখ বেছে নিন।',
-      'উপস্থিত, অনুপস্থিত, দেরি বা ছুটির সঠিক অবস্থা নির্বাচন করে "সংরক্ষণ করুন" চাপুন।',
-      'কোনো দিনের তথ্য বদলাতে সেই তারিখে আবার ট্যাপ করে এডিট ও সেভ করুন; প্রোফাইলের নিয়ম অনুযায়ী হাজিরা বোনাস হিসাব হবে।',
+      'ক্যালেন্ডার বা তালিকা থেকে নির্দিষ্ট তারিখ বাছাই করুন।',
+      'উপস্থিত, অনুপস্থিত, দেরি বা ছুটির সঠিক অবস্থা নির্বাচন করুন।',
+      'অতিরিক্ত কাজ করলে উপরের "ওভারটাইম" সাব-ট্যাবে গিয়ে ওটি ঘণ্টা লিখুন।',
+      'শেষে "সংরক্ষণ করুন" বাটনে চাপ দিন — কোনো দিনের তথ্য বদলাতে সেই তারিখে আবার ট্যাপ করে এডিট ও সেভ করুন।',
+      'শুক্রবার নিয়ম: শুক্রবার সাধারণত সাপ্তাহিক ছুটি; সেদিন ডিউটি করলে "উপস্থিত" বা ওভারটাইম হিসেবে নিজের সিদ্ধান্তে লিখুন (অ্যাপ কখনো ব্লক করে না)।',
     ],
     stepsEn: [
       'Pick a date from the calendar or list.',
-      'Select present, absent, late, holiday, or approved leave and tap Save.',
-      'To edit a day, tap that date again, update it, and save; attendance bonus follows your profile rules.',
+      'Select present, absent, late, holiday, or approved leave.',
+      'If you worked extra hours, open the Overtime sub-tab and enter your OT hours.',
+      'Tap Save — to edit a day later, tap that date again, update, and save.',
+      'Friday rule: Fridays are usually Weekly Holiday, or you can mark Present/OT if you worked (never blocked).',
     ],
-    exampleBn: 'উদাহরণ: শুক্রবার সাপ্তাহিক ছুটি হিসেবে চিহ্নিত করুন, আর অফিস থেকে ছুটি পেলে "অনুমোদিত ছুটি" বেছে সংরক্ষণ করুন।',
-    exampleEn: 'Example: Mark your weekly day off as Weekly Holiday and approved days off as Approved Leave.',
+    exampleBn: 'উদাহরণ: সাধারণ দিনে "উপস্থিত" দিয়ে সেভ করুন; আর শুক্রবার ছুটি থাকলে "সাপ্তাহিক ছুটি", কাজ করলে "উপস্থিত" বা ওভারটাইম সাব-ট্যাবে ঘণ্টা লিখুন।',
+    exampleEn: 'Example: Mark regular workdays Present and save; on Friday mark Weekly Holiday if off, or Present/OT if you worked.',
     quickChipsBn: ['এই tab-এ কী করবো?', 'ছুটি কীভাবে যোগ করবো?', 'হাজিরা বোনাস কীভাবে দেখবো?'],
     quickChipsEn: ['What can I do on this tab?', 'How do I mark leave?', 'How does attendance bonus work?'],
   },
@@ -720,10 +724,11 @@ export function detectXonaReplyLanguage(
   return fallbackLang;
 }
 
-/** True when a user is asking a how-to / guide question (never auto-navigate on these). */
+/** True when a user is asking a how-to / guide question (ALWAYS answered as guide — never entry, never navigate). */
 export function isXonaGuideQuestion(question: string): boolean {
   const q = String(question || '').trim().toLowerCase();
-  return /(কীভাবে|কিভাবে|কেমনে|কী\s*করব|কি\s*করব|কী\s*কাজ|কি\s*কাজ|কাজ\s*করব|ব্যবহার|বুঝাও|শিখাও|জানতে\s*চাই|ব্যাখ্যা|কী\s*হয়|কি\s*হয়|কী\s*হয়|কি\s*হয়|how\s*to|how\s*do|how\s*can|how\s*does|what\s*(?:is|does|can)|explain|tutorial|guide|\?)/.test(
+  if (!q) return false;
+  return /(কীভাবে|কিভাবে|কী\s*করে|কি\s*করে|কেমনে|বুঝিয়ে|বুঝিয়ে|বুঝাও|শেখাও|শিখাও|কী\s*করব|কি\s*করব|কী\s*কাজ|কি\s*কাজ|কাজ\s*করব|ব্যবহার|জানতে\s*চাই|ব্যাখ্যা|গাইড|কী\s*হয়|কি\s*হয়|কী\s*হয়|কি\s*হয়|সম্পর্কে|(?:tab|ট্যাব|পেজ|page)\s*(?:কী|কি)|how\s*to|how\s*do|how\s*can|how\s*does|what\s*(?:is|does|can)|explain|tutorial|guide)/.test(
     q
   );
 }

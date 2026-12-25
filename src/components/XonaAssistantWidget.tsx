@@ -39,6 +39,7 @@ import {
   answerXonaFromInAppGuide,
   detectXonaReplyLanguage,
   formatXonaGuideReply,
+  isXonaGuideQuestion,
   isXonaNavStubReply,
   normalizeTextForXonaTts,
   pickXonaFemaleVoice,
@@ -62,7 +63,7 @@ import { classifyXonaActionCategory, getDhakaDateAndMonth } from '../utils/xonaA
 import { logXonaUsageEventClient } from '../utils/xonaAnalyticsClient';
 import { auth } from '../firebase';
 
-const XONA_GUIDE_CACHE_KEY = 'shromik_sathi_xona_guide_cache_v2';
+const XONA_GUIDE_CACHE_KEY = 'shromik_sathi_xona_guide_cache_v3';
 const XONA_MAX_CACHE_ENTRIES = 60;
 
 function normalizeCacheQuestion(q: string): string {
@@ -895,9 +896,76 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       const replyLang = detectXonaReplyLanguage(question, lang);
       const isReplyBn = replyLang === 'bn';
 
-      // 1. First run deterministic voice/text action, query, explicit navigation & safety parser
+      // RULE 1 (HIGHEST PRIORITY): GUIDE / HOW-TO questions ALWAYS return built-in guide answers (cached).
+      // NEVER treat as entry, NEVER auto-navigate, and clear any stale pending confirm/clarify state.
+      const isGuideIntent = isXonaGuideQuestion(question);
+      if (isGuideIntent) {
+        setPendingClarification(null);
+        setPendingProposal(null);
+        const guideAns = answerXonaFromInAppGuide({
+          question,
+          activeTab,
+          moreSubView,
+          lang: replyLang,
+        });
+        const guideNavTarget = !guideAns.isUnknown
+          ? resolveGuideNavTarget(guideAns.matchedTabId)
+          : undefined;
+        const guideCacheKey = `${replyLang}::${currentGuide.id}::${normalizeCacheQuestion(question)}`;
+        const cachedGuide = readXonaGuideCache(guideCacheKey);
+
+        if (cachedGuide) {
+          void logXonaUsageEventClient({
+            inputType,
+            actionCategory: 'guide',
+            activeTab: currentGuide.id,
+            result: 'success',
+            isDemoMode: data.isDemoMode,
+          });
+          const cachedMsg: XonaChatMessage = {
+            id: `xona_cache_${Date.now()}`,
+            role: 'assistant',
+            text: cachedGuide,
+            timestamp: new Date().toISOString(),
+            tabId: currentGuide.id,
+            replyLang,
+            navTarget: guideNavTarget,
+          };
+          setMessages((prev) => [...prev, cachedMsg]);
+          if (autoSpeak) speakText(cachedMsg.id, cachedMsg.text);
+          return;
+        }
+
+        if (!guideAns.isUnknown) {
+          writeXonaGuideCache(guideCacheKey, guideAns.reply);
+          void logXonaUsageEventClient({
+            inputType,
+            actionCategory: 'guide',
+            activeTab: currentGuide.id,
+            result: 'success',
+            isDemoMode: data.isDemoMode,
+          });
+          const guideMsg: XonaChatMessage = {
+            id: `xona_guide_${Date.now()}`,
+            role: 'assistant',
+            text: guideAns.reply,
+            timestamp: new Date().toISOString(),
+            tabId: currentGuide.id,
+            replyLang,
+            navTarget: guideNavTarget,
+          };
+          setMessages((prev) => [...prev, guideMsg]);
+          if (autoSpeak) speakText(guideMsg.id, guideMsg.text);
+          return;
+        }
+        // If no built-in/cached guide matches, fall through to Worker below.
+      }
+
+      // 2. Run deterministic entry, explicit navigation, report/data query & safety parser
       const snapshot = buildDataSnapshot();
-      const parsed = parseXonaIntent(question, snapshot, pendingClarification);
+      const parsed = isGuideIntent
+        ? ({ type: 'none' } as const)
+        : parseXonaIntent(question, snapshot, pendingClarification);
 
       if (parsed.type === 'navigate') {
         setPendingClarification(null);
@@ -1074,6 +1142,30 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         };
         setMessages((prev) => [...prev, cachedMsg]);
         if (autoSpeak) speakText(cachedMsg.id, cachedMsg.text);
+        return;
+      }
+
+      // 3b. If built-in help content answers this tab/FAQ cleanly, serve & cache it immediately (Worker only when no built-in/cached guide exists)
+      if (!localGuide.isUnknown) {
+        writeXonaGuideCache(cacheKey, localGuide.reply);
+        void logXonaUsageEventClient({
+          inputType,
+          actionCategory: 'guide',
+          activeTab: currentGuide.id,
+          result: 'success',
+          isDemoMode: data.isDemoMode,
+        });
+        const guideMsg: XonaChatMessage = {
+          id: `xona_guide_${Date.now()}`,
+          role: 'assistant',
+          text: localGuide.reply,
+          timestamp: new Date().toISOString(),
+          tabId: currentGuide.id,
+          replyLang,
+          navTarget: optionalNavTarget,
+        };
+        setMessages((prev) => [...prev, guideMsg]);
+        if (autoSpeak) speakText(guideMsg.id, guideMsg.text);
         return;
       }
 

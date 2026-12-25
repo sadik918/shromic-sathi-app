@@ -381,3 +381,77 @@ test('Prompt 56: how-to guide questions NEVER auto-navigate, explicit open/go ve
   assert.equal(otAction.proposal.hours, 2);
 });
 
+test('Prompt 57: exact Friday guide example NEVER triggers attendance entry/clarify; entry facts, navigate, and report queries follow strict order', () => {
+  const fridaySnap = makeEmptySnapshot();
+  fridaySnap.todayISO = '2026-12-25'; // Friday!
+
+  // 1. GUIDE first — NEVER entry, NEVER Friday clarify, NEVER navigate!
+  const guideExamples = [
+    'হাজিরা tab-এ কীভাবে কাজ করবো?',
+    'বেতন tab-এ কীভাবে কাজ করবো?',
+    'হিসাব tab-এ কীভাবে কাজ করবো?',
+    'ওভারটাইম কী করে ব্যবহার করবো',
+    'হাজিরা সম্পর্কে বুঝিয়ে বলো',
+    'বেতন আমাকে শেখাও',
+    'how to use attendance tab',
+    'হাজিরা tab?',
+  ];
+  for (const q of guideExamples) {
+    const res = parseXonaIntent(q, fridaySnap);
+    assert.equal(
+      res.type,
+      'none',
+      `Guide question must return none from action parser (routed to built-in guide): "${q}" got ${res.type}`
+    );
+  }
+
+  // Even if a stale attendance clarification was pending, a new guide question wins!
+  const staleClarify = {
+    questionBn: 'উপস্থিত নাকি ছুটি?',
+    questionEn: 'Present or leave?',
+    pendingKind: 'attendance' as const,
+    pendingDate: '2026-12-25',
+  };
+  assert.equal(parseXonaIntent('হাজিরা tab-এ কীভাবে কাজ করবো?', fridaySnap, staleClarify).type, 'none');
+
+  // 2. ENTRY only on stated facts -> confirm card (proposal)
+  const attEntry = parseXonaIntent('আজ উপস্থিত', fridaySnap);
+  assert.equal(attEntry.type, 'action');
+  assert.equal(attEntry.proposal.kind, 'attendance');
+  assert.equal(attEntry.proposal.attendanceStatus, 'present');
+
+  const otEntry = parseXonaIntent('ওভারটাইম ২ ঘণ্টা হইছে', fridaySnap);
+  assert.equal(otEntry.type, 'action');
+  assert.equal(otEntry.proposal.kind, 'overtime');
+  assert.equal(otEntry.proposal.hours, 2);
+
+  const expEntry = parseXonaIntent('বাজার খরচ ৫০০', fridaySnap);
+  assert.equal(expEntry.type, 'action');
+  assert.equal(expEntry.proposal.kind, 'expense');
+  assert.equal(expEntry.proposal.amount, 500);
+
+  // 3. NAVIGATE only explicit খোলো/যাও/open
+  assert.equal(parseXonaIntent('বেতন tab খোলো', fridaySnap).type, 'navigate');
+  assert.equal(parseXonaIntent('হাজিরা যাও', fridaySnap).type, 'navigate');
+  assert.equal(parseXonaIntent('open expenses', fridaySnap).type, 'navigate');
+
+  // 4. REPORT / data query (including trailing ?) returns real data or honest empty message
+  const trulyEmptySnap: XonaDataSnapshot = {
+    ...fridaySnap,
+    profile: { ...fridaySnap.profile, basicSalary: 0, grossSalary: 0 },
+  };
+  const emptyReport = parseXonaIntent('আমার রিপোর্ট', trulyEmptySnap);
+  assert.equal(emptyReport.type, 'query');
+  assert.equal(emptyReport.hasData, false);
+  assert.ok(emptyReport.replyBn.includes('তথ্য নেই'));
+
+  const populatedReport = parseXonaIntent('আমার রিপোর্ট', fridaySnap);
+  assert.equal(populatedReport.type, 'query');
+  assert.equal(populatedReport.hasData, true);
+  assert.ok(populatedReport.replyBn.includes('মাসের রিপোর্ট'));
+
+  const qSalWithMark = parseXonaIntent('আমার বেতন কত?', fridaySnap);
+  assert.equal(qSalWithMark.type, 'query');
+});
+
+
