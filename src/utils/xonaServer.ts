@@ -6,17 +6,39 @@
 import crypto from 'crypto';
 import {
   XONA_ASSISTANT_NAME_BN,
+  XONA_DAILY_LIMIT_REPLY_BN,
+  XONA_DAILY_LIMIT_REPLY_EN,
   XONA_DEFAULT_VOICE,
-  XONA_TAB_GUIDES,
+  XONA_DEFAULT_WORKER_URL,
+  XONA_DAILY_WORKER_LIMIT,
   XONA_UNKNOWN_REPLY_BN,
   XONA_UNKNOWN_REPLY_EN,
   XONA_VOICE_OPTIONS,
+  XONA_WORKER_DOWN_REPLY_BN,
+  XONA_WORKER_DOWN_REPLY_EN,
   answerXonaFromInAppGuide,
   type XonaAdminStatus,
   type XonaPublicConfig,
   type XonaVoiceProfileId,
 } from './xonaGuide.ts';
 import { isSafeHttpsGatewayUrl, maskSecret } from './payverify.ts';
+import {
+  classifyXonaActionCategory,
+  computeXonaAnalyticsSummary,
+  getDhakaDateAndMonth,
+  isValidXonaActionCategory,
+  isValidXonaFilter,
+  isValidXonaInputType,
+  isValidXonaOutcome,
+  maskUserIdentifier,
+  normalizeXonaTabId,
+  type XonaActionCategory,
+  type XonaAnalyticsFilter,
+  type XonaAnalyticsSummary,
+  type XonaInputType,
+  type XonaOutcome,
+  type XonaUsageEventRecord,
+} from './xonaAnalytics.ts';
 
 export interface XonaAuditEntry {
   id: string;
@@ -45,14 +67,15 @@ interface XonaSecretConfig {
 export interface XonaRuntimeState {
   config: XonaSecretConfig;
   auditLogs: XonaAuditEntry[];
+  usageEvents: XonaUsageEventRecord[];
+  dailyWorkerCounts: Record<string, number>;
 }
 
 function initXonaStateFromEnv(): XonaSecretConfig {
-  const apiBaseUrlRaw = (process.env.XONA_API_BASE_URL || '').trim();
+  const apiBaseUrlRaw = (process.env.XONA_API_BASE_URL || XONA_DEFAULT_WORKER_URL).trim();
   const connectionKey = (process.env.XONA_CONNECTION_KEY || '').trim();
   const enabledEnv =
-    String(process.env.XONA_ENABLED || 'false').trim().toLowerCase() === 'true' &&
-    Boolean(connectionKey);
+    String(process.env.XONA_ENABLED || 'false').trim().toLowerCase() === 'true';
   const envVoice = (process.env.XONA_VOICE_PROFILE || '').trim() as XonaVoiceProfileId;
   const validVoice = XONA_VOICE_OPTIONS.some((v) => v.id === envVoice)
     ? envVoice
@@ -62,14 +85,16 @@ function initXonaStateFromEnv(): XonaSecretConfig {
     enabled: enabledEnv,
     assistantNameBn: XONA_ASSISTANT_NAME_BN,
     voiceProfile: validVoice,
-    apiBaseUrl: isSafeHttpsGatewayUrl(apiBaseUrlRaw) ? apiBaseUrlRaw.replace(/\/+$/, '') : '',
+    apiBaseUrl: isSafeHttpsGatewayUrl(apiBaseUrlRaw)
+      ? apiBaseUrlRaw.replace(/\/+$/, '')
+      : XONA_DEFAULT_WORKER_URL,
     connectionKey,
     lastTestStatus: 'untested',
     lastTestMessageBn: 'এখনো সংযোগ পরীক্ষা করা হয়নি।',
     lastTestMessageEn: 'Connection has not been tested yet.',
     lastTestedAt: null,
     updatedAt: null,
-    sourceEnvPresent: Boolean(connectionKey),
+    sourceEnvPresent: Boolean(process.env.XONA_API_BASE_URL || connectionKey),
   };
 }
 
@@ -77,6 +102,8 @@ export function createXonaRuntimeState(): XonaRuntimeState {
   return {
     config: initXonaStateFromEnv(),
     auditLogs: [],
+    usageEvents: [],
+    dailyWorkerCounts: {},
   };
 }
 
@@ -100,24 +127,109 @@ function pushAudit(
   }
 }
 
+export function recordXonaUsageEvent(
+  state: XonaRuntimeState,
+  input: {
+    id?: string;
+    userId?: string | null;
+    userEmail?: string | null;
+    inputType: unknown;
+    actionCategory: unknown;
+    activeTab?: string | null;
+    result: unknown;
+    createdAtMs?: number;
+  }
+): XonaUsageEventRecord | null {
+  if (
+    !isValidXonaInputType(input.inputType) ||
+    !isValidXonaActionCategory(input.actionCategory) ||
+    !isValidXonaOutcome(input.result)
+  ) {
+    return null;
+  }
+
+  const nowMs =
+    typeof input.createdAtMs === 'number' && Number.isFinite(input.createdAtMs)
+      ? input.createdAtMs
+      : Date.now();
+  const { dateISO, monthISO } = getDhakaDateAndMonth(nowMs);
+  const cleanId =
+    typeof input.id === 'string' && /^[a-zA-Z0-9_\-]{3,80}$/.test(input.id.trim())
+      ? input.id.trim()
+      : `xev_${nowMs.toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+
+  // Deduplicate if same eventId already logged
+  if (state.usageEvents.some((ev) => ev.id === cleanId)) {
+    return state.usageEvents.find((ev) => ev.id === cleanId) || null;
+  }
+
+  const cleanUid =
+    typeof input.userId === 'string' && input.userId.trim()
+      ? input.userId.trim().slice(0, 128)
+      : 'guest';
+  const userMasked = maskUserIdentifier(input.userEmail || cleanUid);
+
+  const rec: XonaUsageEventRecord = {
+    id: cleanId,
+    userId: cleanUid,
+    userMasked,
+    inputType: input.inputType as XonaInputType,
+    actionCategory: input.actionCategory as XonaActionCategory,
+    activeTab: normalizeXonaTabId(input.activeTab),
+    result: input.result as XonaOutcome,
+    dateISO,
+    monthISO,
+    createdAtMs: nowMs,
+  };
+
+  state.usageEvents.unshift(rec);
+  if (state.usageEvents.length > 500) {
+    state.usageEvents.length = 500;
+  }
+  return rec;
+}
+
+export function buildXonaAnalyticsResponse(
+  state: XonaRuntimeState,
+  rawFilter?: unknown,
+  nowMs: number = Date.now()
+): { ok: true; summary: XonaAnalyticsSummary; events: XonaUsageEventRecord[] } {
+  const filter: XonaAnalyticsFilter = isValidXonaFilter(rawFilter) ? rawFilter : '30d';
+  return {
+    ok: true,
+    summary: computeXonaAnalyticsSummary(state.usageEvents, filter, nowMs),
+    events: state.usageEvents.slice(0, 400),
+  };
+}
+
 export function buildXonaPublicConfig(state: XonaRuntimeState): XonaPublicConfig {
+  const workerUrl =
+    state.config.apiBaseUrl && isSafeHttpsGatewayUrl(state.config.apiBaseUrl)
+      ? state.config.apiBaseUrl
+      : XONA_DEFAULT_WORKER_URL;
   return {
     enabled: state.config.enabled,
     assistantNameBn: XONA_ASSISTANT_NAME_BN,
     voiceProfile: state.config.voiceProfile,
-    hasExternalAi: Boolean(state.config.apiBaseUrl && state.config.connectionKey),
+    hasExternalAi: Boolean(workerUrl),
+    workerUrl,
     updatedAt: state.config.updatedAt,
   };
 }
 
 export function buildXonaAdminStatus(state: XonaRuntimeState): XonaAdminStatus {
+  const workerUrl =
+    state.config.apiBaseUrl && isSafeHttpsGatewayUrl(state.config.apiBaseUrl)
+      ? state.config.apiBaseUrl
+      : '';
+  const hasCreds = Boolean(workerUrl || state.config.connectionKey);
   return {
     enabled: state.config.enabled,
     assistantNameBn: XONA_ASSISTANT_NAME_BN,
     voiceProfile: state.config.voiceProfile,
     apiBaseUrl: state.config.apiBaseUrl,
-    hasConnectionKey: Boolean(state.config.connectionKey),
-    connectionKeyMasked: maskSecret(state.config.connectionKey),
+    hasConnectionKey: hasCreds,
+    connectionKeyMasked: state.config.connectionKey ? maskSecret(state.config.connectionKey) : '',
     lastTestStatus: state.config.lastTestStatus,
     lastTestMessageBn: state.config.lastTestMessageBn,
     lastTestMessageEn: state.config.lastTestMessageEn,
@@ -203,28 +315,13 @@ export async function testXonaConnection(
   const cfg = state.config;
   cfg.lastTestedAt = new Date().toISOString();
 
-  if (!cfg.connectionKey) {
+  const targetUrl = (cfg.apiBaseUrl || '').trim().replace(/\/+$/, '');
+  if (!targetUrl || !isSafeHttpsGatewayUrl(targetUrl)) {
     cfg.lastTestStatus = 'failed';
     cfg.lastTestMessageBn =
-      'বাহ্যিক AI Connection Key এখনো সেট করা হয়নি। তবে বিল্ট-ইন অ্যাপ গাইড এখনই কাজ করছে।';
+      'পরীক্ষা ব্যর্থ: সঠিক public https:// Worker URL প্রদান করুন।';
     cfg.lastTestMessageEn =
-      'External Xona connection key is not set yet. Built-in in-app guide remains active.';
-    pushAudit(state, {
-      action: 'connection_tested',
-      actorUid,
-      outcome: 'error',
-      summaryBn: cfg.lastTestMessageBn,
-      summaryEn: cfg.lastTestMessageEn,
-    });
-    return buildXonaAdminStatus(state);
-  }
-
-  if (!cfg.apiBaseUrl || !isSafeHttpsGatewayUrl(cfg.apiBaseUrl)) {
-    cfg.lastTestStatus = 'failed';
-    cfg.lastTestMessageBn =
-      'পরীক্ষা ব্যর্থ: Xona API Base URL (https://) প্রদান করুন।';
-    cfg.lastTestMessageEn =
-      'Test failed: Provide a valid https:// Xona API Base URL.';
+      'Test failed: Provide a valid public https:// Worker URL.';
     pushAudit(state, {
       action: 'connection_tested',
       actorUid,
@@ -236,18 +333,22 @@ export async function testXonaConnection(
   }
 
   try {
-    const resp = await fetch(`${cfg.apiBaseUrl}/health`, {
+    const resp = await fetch(`${targetUrl}/health`, {
       method: 'GET',
-      headers: {
-        Authorization: `Bearer ${cfg.connectionKey}`,
-        Accept: 'application/json',
-      },
-      signal: AbortSignal.timeout(7000),
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(8000),
     });
-    if (resp.ok) {
+    const ct = (resp.headers.get('content-type') || '').toLowerCase();
+    const healthData = ct.includes('application/json')
+      ? ((await resp.json().catch(() => null)) as { ok?: boolean; service?: string; gemini?: boolean } | null)
+      : null;
+
+    if (resp.ok && (!healthData || healthData.ok !== false)) {
       cfg.lastTestStatus = 'ok';
-      cfg.lastTestMessageBn = `জোনা বাহ্যিক সংযোগ সফল হয়েছে (HTTP ${resp.status})।`;
-      cfg.lastTestMessageEn = `Xona external connection succeeded (HTTP ${resp.status}).`;
+      const aiNoteBn = healthData?.gemini === true ? ' (Gemini সক্রিয়)' : '';
+      const aiNoteEn = healthData?.gemini === true ? ' (Gemini ready)' : '';
+      cfg.lastTestMessageBn = `জোনা Worker সংযোগ সফল হয়েছে (HTTP ${resp.status})${aiNoteBn}।`;
+      cfg.lastTestMessageEn = `Xona Worker connected (HTTP ${resp.status})${aiNoteEn}.`;
       pushAudit(state, {
         action: 'connection_tested',
         actorUid,
@@ -257,8 +358,8 @@ export async function testXonaConnection(
       });
     } else {
       cfg.lastTestStatus = 'failed';
-      cfg.lastTestMessageBn = `Xona সার্ভার HTTP ${resp.status} উত্তর দিয়েছে। কী ও URL যাচাই করুন।`;
-      cfg.lastTestMessageEn = `Xona server returned HTTP ${resp.status}. Verify key and URL.`;
+      cfg.lastTestMessageBn = `Worker HTTP ${resp.status} উত্তর দিয়েছে। URL ও Worker অবস্থা যাচাই করুন।`;
+      cfg.lastTestMessageEn = `Worker returned HTTP ${resp.status}. Verify the Worker URL and status.`;
       pushAudit(state, {
         action: 'connection_tested',
         actorUid,
@@ -270,8 +371,8 @@ export async function testXonaConnection(
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Network error';
     cfg.lastTestStatus = 'failed';
-    cfg.lastTestMessageBn = 'Xona সার্ভারে সংযোগ করা যায়নি। ইন্টারনেট বা Base URL যাচাই করুন।';
-    cfg.lastTestMessageEn = `Unable to reach Xona server: ${msg.slice(0, 120)}`;
+    cfg.lastTestMessageBn = 'Worker সার্ভারে সংযোগ করা যায়নি। ইন্টারনেট বা Worker URL যাচাই করুন।';
+    cfg.lastTestMessageEn = `Unable to reach Xona Worker: ${msg.slice(0, 120)}`;
     pushAudit(state, {
       action: 'connection_tested',
       actorUid,
@@ -286,10 +387,12 @@ export async function testXonaConnection(
 
 /**
  * Generates a grounded reply from Xona (জোনা):
- * 1. First checks app's own deterministic grounded guide (never invents salary/law numbers).
- * 2. If unknown AND an external Xona HTTPS endpoint + key are configured, forwards ONLY
- *    the grounded app help context with strict no-invention instructions.
- * 3. Otherwise returns the honest fallback + real helpline (16357 / 999).
+ * 1. If forceWorker is false, checks app's own deterministic grounded guide first
+ *    (so common questions do not hit the Cloudflare Worker unnecessarily).
+ * 2. Enforces per-user daily Worker call limit (Asia/Dhaka date).
+ * 3. Sends POST ${workerUrl}/xona/chat { message } -> { reply } (NO API key in app!).
+ * 4. If Worker is down or returns an error, returns an honest Bangla retry message
+ *    (or grounded fallback) so the app never breaks.
  */
 export async function generateXonaReply(
   state: XonaRuntimeState,
@@ -298,16 +401,35 @@ export async function generateXonaReply(
     activeTab: string;
     moreSubView?: string;
     lang: 'bn' | 'en';
+    inputType?: XonaInputType;
+    eventId?: string;
+    userId?: string | null;
+    userEmail?: string | null;
+    skipLocalGuide?: boolean;
   }
 ): Promise<{
   ok: true;
   reply: string;
   matchedTabId: string | null;
   isUnknown: boolean;
-  source: 'in_app_guide' | 'external_xona' | 'honest_fallback';
+  source: 'in_app_guide' | 'external_xona' | 'honest_fallback' | 'daily_limit' | 'worker_error';
 }> {
+  const inputType: XonaInputType = input.inputType === 'voice' ? 'voice' : 'chat';
   const local = answerXonaFromInAppGuide(input);
-  if (!local.isUnknown) {
+  if (!input.skipLocalGuide && !local.isUnknown) {
+    recordXonaUsageEvent(state, {
+      id: input.eventId,
+      userId: input.userId,
+      userEmail: input.userEmail,
+      inputType,
+      actionCategory: classifyXonaActionCategory({
+        activeTab: input.activeTab,
+        hintText: input.question,
+        isUnknown: false,
+      }),
+      activeTab: input.activeTab,
+      result: 'success',
+    });
     pushAudit(state, {
       action: 'chat_answered',
       actorUid: 'worker_guide',
@@ -318,45 +440,71 @@ export async function generateXonaReply(
     return { ok: true, ...local, source: 'in_app_guide' };
   }
 
-  const cfg = state.config;
-  if (cfg.apiBaseUrl && cfg.connectionKey && isSafeHttpsGatewayUrl(cfg.apiBaseUrl)) {
-    try {
-      const helpCorpus = XONA_TAB_GUIDES.map(
-        (g) =>
-          `[${g.labelBn} / ${g.labelEn}] ${input.lang === 'bn' ? g.whatIsBn : g.whatIsEn} ${
-            (input.lang === 'bn' ? g.stepsBn : g.stepsEn).join(' ')
-          }`
-      ).join('\n');
+  const workerUrl =
+    state.config.apiBaseUrl && isSafeHttpsGatewayUrl(state.config.apiBaseUrl)
+      ? state.config.apiBaseUrl.replace(/\/+$/, '')
+      : '';
 
-      const resp = await fetch(`${cfg.apiBaseUrl}/chat`, {
+  if (workerUrl) {
+    // Per-user daily Worker call limit (Asia/Dhaka date)
+    const { dateISO } = getDhakaDateAndMonth();
+    const userKey = `${dateISO}::${(input.userId || 'guest').slice(0, 64)}`;
+    const usedToday = state.dailyWorkerCounts[userKey] || 0;
+    if (usedToday >= XONA_DAILY_WORKER_LIMIT) {
+      recordXonaUsageEvent(state, {
+        id: input.eventId,
+        userId: input.userId,
+        userEmail: input.userEmail,
+        inputType,
+        actionCategory: 'unknown',
+        activeTab: input.activeTab,
+        result: 'failed',
+      });
+      return {
+        ok: true,
+        reply: input.lang === 'bn' ? XONA_DAILY_LIMIT_REPLY_BN : XONA_DAILY_LIMIT_REPLY_EN,
+        matchedTabId: null,
+        isUnknown: false,
+        source: 'daily_limit',
+      };
+    }
+
+    try {
+      const resp = await fetch(`${workerUrl}/xona/chat`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${cfg.connectionKey}`,
+          Accept: 'application/json',
         },
         body: JSON.stringify({
-          assistantName: XONA_ASSISTANT_NAME_BN,
-          pronunciation: 'জোনা (never সোনা)',
-          lang: input.lang,
-          activeTab: input.activeTab,
-          moreSubView: input.moreSubView || '',
-          question: input.question.slice(0, 600),
-          systemRule:
-            'Answer strictly using ONLY the provided Shromik Sathi help guide. Never invent salary numbers, bonuses, or legal figures. If unknown, reply honestly and direct the user to Support or helpline 16357 / 999.',
-          helpContext: helpCorpus,
+          message: input.question.slice(0, 600),
         }),
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(12000),
       });
 
       if (resp.ok) {
         const data = (await resp.json().catch(() => ({}))) as { reply?: string };
         if (typeof data.reply === 'string' && data.reply.trim()) {
+          state.dailyWorkerCounts[userKey] = usedToday + 1;
+          recordXonaUsageEvent(state, {
+            id: input.eventId,
+            userId: input.userId,
+            userEmail: input.userEmail,
+            inputType,
+            actionCategory: classifyXonaActionCategory({
+              activeTab: input.activeTab,
+              hintText: input.question,
+              isUnknown: false,
+            }),
+            activeTab: input.activeTab,
+            result: 'success',
+          });
           pushAudit(state, {
             action: 'chat_answered',
             actorUid: 'worker_external',
             outcome: 'ok',
-            summaryBn: `জোনা বাহ্যিক সংযোগ থেকে উত্তর দিয়েছে (ট্যাব: ${input.activeTab})।`,
-            summaryEn: `Xona answered via external endpoint (tab: ${input.activeTab}).`,
+            summaryBn: `জোনা Worker থেকে উত্তর দিয়েছে (ট্যাব: ${input.activeTab})।`,
+            summaryEn: `Xona answered via Cloudflare Worker (tab: ${input.activeTab}).`,
           });
           return {
             ok: true,
@@ -367,11 +515,64 @@ export async function generateXonaReply(
           };
         }
       }
+
+      // Worker returned HTTP error (e.g. 502) — honest retry message, never break app
+      recordXonaUsageEvent(state, {
+        id: input.eventId,
+        userId: input.userId,
+        userEmail: input.userEmail,
+        inputType,
+        actionCategory: classifyXonaActionCategory({
+          activeTab: input.activeTab,
+          hintText: input.question,
+          isUnknown: true,
+        }),
+        activeTab: input.activeTab,
+        result: 'failed',
+      });
+      pushAudit(state, {
+        action: 'chat_answered',
+        actorUid: 'worker_external',
+        outcome: 'error',
+        summaryBn: `জোনা Worker HTTP ${resp.status} উত্তর দিয়েছে (ট্যাব: ${input.activeTab})।`,
+        summaryEn: `Xona Worker returned HTTP ${resp.status} (tab: ${input.activeTab}).`,
+      });
+      return {
+        ok: true,
+        reply: input.lang === 'bn' ? XONA_WORKER_DOWN_REPLY_BN : XONA_WORKER_DOWN_REPLY_EN,
+        matchedTabId: null,
+        isUnknown: true,
+        source: 'worker_error',
+      };
     } catch {
-      // Honest fallback below
+      recordXonaUsageEvent(state, {
+        id: input.eventId,
+        userId: input.userId,
+        userEmail: input.userEmail,
+        inputType,
+        actionCategory: 'unknown',
+        activeTab: input.activeTab,
+        result: 'failed',
+      });
+      return {
+        ok: true,
+        reply: input.lang === 'bn' ? XONA_WORKER_DOWN_REPLY_BN : XONA_WORKER_DOWN_REPLY_EN,
+        matchedTabId: null,
+        isUnknown: true,
+        source: 'worker_error',
+      };
     }
   }
 
+  recordXonaUsageEvent(state, {
+    id: input.eventId,
+    userId: input.userId,
+    userEmail: input.userEmail,
+    inputType,
+    actionCategory: 'unknown',
+    activeTab: input.activeTab,
+    result: 'unknown',
+  });
   pushAudit(state, {
     action: 'chat_answered',
     actorUid: 'worker_fallback',

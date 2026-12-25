@@ -339,7 +339,7 @@ export function buildIntegrationsHubOverview(params: {
     })),
   };
 
-  const xonaHasCreds = Boolean(xona.config.connectionKey);
+  const xonaHasCreds = Boolean(xona.config.apiBaseUrl || xona.config.connectionKey);
   const xonaSessions = xona.auditLogs.filter((a) => a.action === 'chat_answered').length;
   const xonaCard: IntegrationHubCardSummary = {
     id: 'xona',
@@ -348,6 +348,7 @@ export function buildIntegrationsHubOverview(params: {
     badge: resolveIntegrationBadge({
       enabled: xona.config.enabled,
       hasCredentials: xonaHasCreds,
+      lastTestStatus: xona.config.lastTestStatus,
     }),
     lastTestStatus: xona.config.lastTestStatus,
     lastTestMessageBn: xona.config.lastTestMessageBn,
@@ -480,7 +481,7 @@ export function buildPublicIntegrationsStatus(params: {
     },
     xona: {
       enabled: params.xona.config.enabled,
-      configured: Boolean(params.xona.config.connectionKey),
+      configured: Boolean(params.xona.config.apiBaseUrl || params.xona.config.connectionKey),
     },
     xadik_ai: {
       enabled: params.hub.extra.xadik_ai.enabled,

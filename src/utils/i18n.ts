@@ -111,9 +111,9 @@ const WEEKDAY_FULL_EN = [
  */
 export function getWeekdayName(dateStr: string, lang: Language = 'bn'): string {
   if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return '';
-  const dt = new Date(`${dateStr}T00:00:00`);
+  const dt = new Date(`${dateStr}T12:00:00Z`);
   if (Number.isNaN(dt.getTime())) return '';
-  const idx = dt.getDay();
+  const idx = dt.getUTCDay();
   return lang === 'bn' ? WEEKDAY_FULL_BN[idx] || '' : WEEKDAY_FULL_EN[idx] || '';
 }
 
@@ -272,8 +272,8 @@ export function buildUniqueSortedMonthOptions(params: {
   const set = new Set<string>();
   const count = Math.max(1, recentCount);
   for (let i = 0; i < count; i += 1) {
-    const d = new Date(baseYear, baseMonth - 1 - i, 1);
-    set.add(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+    const d = new Date(Date.UTC(baseYear, baseMonth - 1 - i, 1));
+    set.add(`${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`);
   }
   const normSelected = normalizeMonthISO(selectedMonth);
   if (normSelected) set.add(normSelected);

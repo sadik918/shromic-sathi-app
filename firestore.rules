@@ -43,27 +43,57 @@ service cloud.firestore {
         )
       );
     }
+    function isAllowlistedOwner() {
+      return isSignedIn() && isNotDemoAccount() &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string &&
+        (
+          request.auth.token.email == 'sadikulislam45974@gmail.com' ||
+          request.auth.token.email.lower() == 'sadikulislam45974@gmail.com'
+        );
+    }
+    function isGoogleSignIn() {
+      return isSignedIn() &&
+        'firebase' in request.auth.token &&
+        'sign_in_provider' in request.auth.token.firebase &&
+        request.auth.token.firebase.sign_in_provider == 'google.com';
+    }
+    function isSuperAdminRoleData(data) {
+      return ('super_admin' in data && data.super_admin == true) ||
+        ('superAdmin' in data && data.superAdmin == true) ||
+        ('role' in data && data.role is string && data.role in ['super_admin', 'superAdmin', 'SUPER_ADMIN']);
+    }
     function isOwner(userId) {
       return isVerified() && isNotDemoAccount() && request.auth.uid == userId;
     }
     function isAdmin() {
-      return isVerified() && isNotDemoAccount() && (
-        ('admin' in request.auth.token && request.auth.token.admin == true) ||
-        (
-          'email' in request.auth.token &&
-          request.auth.token.email is string &&
-          (
-            request.auth.token.email == 'sadikulislam45974@gmail.com' ||
-            request.auth.token.email.lower() == 'sadikulislam45974@gmail.com'
-          ) &&
-          'email_verified' in request.auth.token &&
-          request.auth.token.email_verified == true
-        ) ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      return isNotDemoAccount() && (
+        isAllowlistedOwner() ||
+        ((isVerified() || isGoogleSignIn()) && (
+          ('admin' in request.auth.token && request.auth.token.admin == true) ||
+          isSuperAdminRoleData(request.auth.token) ||
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        ))
       );
     }
     function isSuperAdmin() {
-      return isAdmin();
+      return isNotDemoAccount() && (
+        isAllowlistedOwner() ||
+        ((isVerified() || isGoogleSignIn()) && (
+          isSuperAdminRoleData(request.auth.token) ||
+          (
+            exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+            (
+              !('role' in get(/databases/$(database)/documents/admins/$(request.auth.uid)).data) ||
+              isSuperAdminRoleData(get(/databases/$(database)/documents/admins/$(request.auth.uid)).data)
+            )
+          ) ||
+          (
+            exists(/databases/$(database)/documents/userDirectory/$(request.auth.uid)) &&
+            isSuperAdminRoleData(get(/databases/$(database)/documents/userDirectory/$(request.auth.uid)).data)
+          )
+        ))
+      );
     }
     function hasParentProfile(userId) {
       return get(/databases/$(database)/documents/users/$(userId)).data.userId == request.auth.uid;
@@ -604,10 +634,101 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidIntegrationId(id) {
+      return id is string && id in ['payverify', 'xona', 'xadik_ai', 'sendx_bd'];
+    }
+
+    function isValidPrivateIntegration(data) {
+      return data.keys().hasAll([
+          'integrationId', 'enabled', 'lastTestStatus', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'integrationId', 'enabled', 'apiBaseUrl', 'apiKey', 'storeId', 'webhookSecret',
+          'secondaryValue', 'assistantNameBn', 'voiceProfile', 'methodsJson',
+          'lastTestStatus', 'lastTestMessageBn', 'lastTestMessageEn', 'lastTestedAt',
+          'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidIntegrationId(data.integrationId) &&
+        data.enabled is bool &&
+        (!('apiBaseUrl' in data) || (data.apiBaseUrl is string && data.apiBaseUrl.size() <= 300)) &&
+        (!('apiKey' in data) || (data.apiKey is string && data.apiKey.size() <= 400)) &&
+        (!('storeId' in data) || (data.storeId is string && data.storeId.size() <= 200)) &&
+        (!('webhookSecret' in data) || (data.webhookSecret is string && data.webhookSecret.size() <= 300)) &&
+        (!('secondaryValue' in data) || (data.secondaryValue is string && data.secondaryValue.size() <= 120)) &&
+        (!('assistantNameBn' in data) || (data.assistantNameBn is string && data.assistantNameBn.size() <= 60)) &&
+        (!('voiceProfile' in data) || (data.voiceProfile is string && data.voiceProfile.size() <= 60)) &&
+        (!('methodsJson' in data) || (data.methodsJson is string && data.methodsJson.size() <= 15000)) &&
+        data.lastTestStatus is string && data.lastTestStatus in ['untested', 'ok', 'failed'] &&
+        (!('lastTestMessageBn' in data) || (data.lastTestMessageBn is string && data.lastTestMessageBn.size() <= 400)) &&
+        (!('lastTestMessageEn' in data) || (data.lastTestMessageEn is string && data.lastTestMessageEn.size() <= 400)) &&
+        (!('lastTestedAt' in data) || data.lastTestedAt == null || (data.lastTestedAt is string && data.lastTestedAt.size() <= 60)) &&
+        data.updatedByUid is string && data.updatedByUid == request.auth.uid &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPublicIntegration(data) {
+      return data.keys().hasAll([
+          'integrationId', 'enabled', 'lastTestStatus', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'integrationId', 'enabled', 'hasCredentials', 'hasExternalAi', 'hasAnyRealMethod',
+          'assistantNameBn', 'voiceProfile', 'workerUrl', 'methodsJson', 'lastTestStatus', 'updatedAt'
+        ]) &&
+        isValidIntegrationId(data.integrationId) &&
+        data.enabled is bool &&
+        (!('hasCredentials' in data) || data.hasCredentials is bool) &&
+        (!('hasExternalAi' in data) || data.hasExternalAi is bool) &&
+        (!('hasAnyRealMethod' in data) || data.hasAnyRealMethod is bool) &&
+        (!('assistantNameBn' in data) || (data.assistantNameBn is string && data.assistantNameBn.size() <= 60)) &&
+        (!('voiceProfile' in data) || (data.voiceProfile is string && data.voiceProfile.size() <= 60)) &&
+        (!('workerUrl' in data) || (data.workerUrl is string && data.workerUrl.size() <= 200 && data.workerUrl.matches('^https://.*'))) &&
+        (!('methodsJson' in data) || (data.methodsJson is string && data.methodsJson.size() <= 15000)) &&
+        data.lastTestStatus is string && data.lastTestStatus in ['untested', 'ok', 'failed'] &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidXonaUsageLog(data) {
+      return data.keys().hasAll([
+          'userId', 'userMasked', 'inputType', 'actionCategory',
+          'activeTab', 'result', 'dateISO', 'monthISO', 'createdAtMs', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId', 'userMasked', 'inputType', 'actionCategory',
+          'activeTab', 'result', 'dateISO', 'monthISO', 'createdAtMs', 'createdAt'
+        ]) &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.userMasked is string && data.userMasked.size() >= 1 && data.userMasked.size() <= 48 &&
+        data.inputType is string && data.inputType in ['voice', 'chat'] &&
+        data.actionCategory is string && data.actionCategory in [
+          'overtime', 'attendance', 'expense', 'bazar_list', 'report',
+          'guide', 'navigation', 'income', 'loan', 'reminder', 'alarm', 'note', 'unknown'
+        ] &&
+        data.activeTab is string && data.activeTab.size() >= 1 && data.activeTab.size() <= 32 &&
+        data.result is string && data.result in ['success', 'failed', 'unknown'] &&
+        data.dateISO is string && data.dateISO.size() == 10 && data.dateISO.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.monthISO is string && data.monthISO.size() == 7 && data.monthISO.matches('^[0-9]{4}-[0-9]{2}$') &&
+        data.createdAtMs is number && data.createdAtMs > 0 &&
+        data.createdAt is timestamp;
+    }
+
     // 4. Collection Rules
     match /admins/{adminId} {
-      allow get: if isOwner(adminId) && isValidId(adminId);
-      allow list, create, update, delete: if false;
+      allow get: if isValidId(adminId) && (isOwner(adminId) || (isAllowlistedOwner() && request.auth.uid == adminId));
+      allow list, delete: if false;
+      allow create, update: if isAllowlistedOwner() && isValidId(adminId) && request.auth.uid == adminId &&
+        incoming().keys().hasAll(['uid', 'email', 'role', 'updatedAt']) &&
+        incoming().keys().hasOnly(['uid', 'email', 'role', 'superAdmin', 'super_admin', 'displayName', 'selfHealed', 'updatedAt', 'createdAt']) &&
+        incoming().uid == request.auth.uid &&
+        incoming().email is string && incoming().email.size() <= 160 &&
+        incoming().email.lower() == 'sadikulislam45974@gmail.com' &&
+        incoming().role == 'super_admin' &&
+        (!('superAdmin' in incoming()) || incoming().superAdmin == true) &&
+        (!('super_admin' in incoming()) || incoming().super_admin == true) &&
+        (!('displayName' in incoming()) || (incoming().displayName is string && incoming().displayName.size() <= 120)) &&
+        (!('selfHealed' in incoming()) || incoming().selfHealed is bool) &&
+        (!('createdAt' in incoming()) || incoming().createdAt is timestamp) &&
+        incoming().updatedAt == request.time;
     }
 
     match /users/{userId} {
@@ -1004,7 +1125,8 @@ service cloud.firestore {
             ]) &&
             (
               !('role' in incoming().diff(existing()).affectedKeys()) ||
-              (userId != request.auth.uid && isSuperAdmin())
+              (userId != request.auth.uid && isSuperAdmin()) ||
+              (userId == request.auth.uid && isAllowlistedOwner() && incoming().role == 'super_admin')
             )
           )
         );
@@ -1059,9 +1181,47 @@ service cloud.firestore {
       allow create, update, delete: if isAdmin() && isValidId(configId);
     }
 
-    // Private Server/Worker-Only Integration Credentials (Clients strictly denied reading or writing)
+    // Super-Admin-Only Integration Settings & Credentials (Strictly denied to normal users & moderators)
     match /privateIntegrations/{integrationId} {
-      allow read, write: if false;
+      allow get, list: if isSuperAdmin();
+      allow create: if isSuperAdmin() && isValidIntegrationId(integrationId) &&
+        isValidPrivateIntegration(incoming()) &&
+        incoming().integrationId == integrationId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidPrivateIntegration(incoming()) && isSuperAdmin() && isValidIntegrationId(integrationId) &&
+        incoming().integrationId == existing().integrationId &&
+        (!('createdAt' in existing()) || !(existing().createdAt is timestamp) || incoming().createdAt == existing().createdAt) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'enabled', 'apiBaseUrl', 'apiKey', 'storeId', 'webhookSecret',
+          'secondaryValue', 'assistantNameBn', 'voiceProfile', 'methodsJson',
+          'lastTestStatus', 'lastTestMessageBn', 'lastTestMessageEn', 'lastTestedAt',
+          'updatedByUid', 'createdAt', 'updatedAt'
+        ]);
+      allow delete: if isSuperAdmin() && isValidIntegrationId(integrationId);
+    }
+
+    // Public Non-Secret Integration Flags (Zero keys or secrets permitted)
+    match /publicIntegrations/{integrationId} {
+      allow get: if isValidIntegrationId(integrationId);
+      allow list: if false;
+      allow create, update: if isSuperAdmin() && isValidIntegrationId(integrationId) &&
+        isValidPublicIntegration(incoming()) &&
+        incoming().integrationId == integrationId &&
+        incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin() && isValidIntegrationId(integrationId);
+    }
+
+    // Xona Usage Analytics Logs (Append-only aggregate metadata — zero amounts/transcripts/emails)
+    match /xonaUsageLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isVerified() && isNotDemoAccount() &&
+        isValidId(logId) &&
+        isValidXonaUsageLog(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
     }
 
     // User Subscriptions (Owner can only submit upgrade request; Admin manages plan grants)

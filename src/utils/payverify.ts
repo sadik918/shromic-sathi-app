@@ -51,7 +51,7 @@ export interface PayVerifyAdminStatus {
   lastTestMessageEn: string;
   lastTestedAt: string | null;
   updatedAt: string | null;
-  persistenceMode: 'env_and_runtime' | 'runtime_memory';
+  persistenceMode: 'env_and_runtime' | 'runtime_memory' | 'firestore';
 }
 
 export interface PayVerifyPaymentSession {

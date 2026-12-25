@@ -604,7 +604,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       <section
         data-testid="home-earned-salary-hero-card"
         style={{ animationDelay: '0ms' }}
-        className="wow-fade-rise relative overflow-hidden rounded-[24px] p-[18px] sm:p-6 bg-gradient-to-br from-[#064E3B] via-[#047857] to-[#059669] text-white shadow-[0_14px_34px_-12px_rgba(6,78,59,0.55)] flex flex-col justify-center"
+        className="wow-fade-rise relative overflow-hidden rounded-[22px] sm:rounded-[24px] p-4 sm:p-6 bg-gradient-to-br from-[#064E3B] via-[#047857] to-[#059669] text-white shadow-[0_14px_34px_-12px_rgba(6,78,59,0.55)] flex flex-col justify-center"
       >
         {/* Soft Mint Glow */}
         <div
@@ -639,18 +639,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </p>
             <p
               data-testid="home-hero-summary-line"
-              className="text-sm font-semibold text-emerald-100 tabular-nums pt-0.5 flex items-center gap-1.5 flex-wrap"
+              className="text-xs min-[380px]:text-sm font-semibold text-emerald-100 tabular-nums pt-0.5 flex items-center gap-1 sm:gap-1.5 flex-nowrap overflow-hidden"
             >
-              <span>
+              <span className="whitespace-nowrap truncate">
                 {lang === 'bn'
                   ? `উপস্থিত ${formatNumber(earnedSalaryBreakdown.attendedDaysCount, 'bn')} দিন`
                   : `${earnedSalaryBreakdown.attendedDaysCount} days present`}
               </span>
-              <span aria-hidden="true">•</span>
-              <span>
+              <span aria-hidden="true" className="shrink-0">•</span>
+              <span className="whitespace-nowrap truncate">
                 {lang === 'bn'
                   ? `ওভারটাইম ${formatNumber(effectiveOvertimeHours, 'bn', 1)} ঘণ্টা`
-                  : `${formatNumber(effectiveOvertimeHours, 'en', 1)} hrs overtime`}
+                  : `${formatNumber(effectiveOvertimeHours, 'en', 1)} hrs OT`}
               </span>
             </p>
           </div>
@@ -698,7 +698,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
 
           {/* Right Side: Salary-day countdown ring OR clean set-date prompt */}
-          <div className="shrink-0">
+          <div className="w-full sm:w-auto shrink-0">
             {salaryCountdown.hasSavedPayDay ? (
               <button
                 type="button"
@@ -776,18 +776,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         style={{ animationDelay: '60ms' }}
         className="wow-fade-rise rounded-[24px] p-[18px] sm:p-5 bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_6px_24px_-10px_rgba(6,78,59,0.08)] flex flex-col justify-between space-y-3"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0 shrink-0">
             <span className="w-9 h-9 rounded-2xl bg-[#D1FAE5]/60 dark:bg-emerald-950/70 text-[#064E3B] dark:text-emerald-400 flex items-center justify-center shrink-0">
               <Clock className="w-4 h-4" />
             </span>
-            <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
+            <h2 className="text-[15px] sm:text-base font-extrabold text-slate-900 dark:text-white whitespace-nowrap">
               {lang === 'bn' ? 'আজকের আয়' : "Today's Earning"}
             </h2>
           </div>
           <span
             data-testid="home-today-weekday-date"
-            className="text-sm font-semibold text-slate-700 dark:text-slate-300 tabular-nums"
+            className="text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-300 tabular-nums whitespace-nowrap truncate min-w-0 text-right"
           >
             {formatDateWithWeekday(todayISO, lang)}
           </span>
@@ -795,16 +795,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
         {todayLive.hasTodayEntry ? (
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2.5 flex-wrap">
+            <div className="space-y-1 min-w-0">
+              <div className="flex items-center gap-2 min-w-0">
                 <span
                   data-testid="home-today-earning-amount"
-                  className="text-2xl font-black text-[#064E3B] dark:text-emerald-400 tabular-nums"
+                  className="text-2xl font-black text-[#064E3B] dark:text-emerald-400 tabular-nums whitespace-nowrap shrink-0"
                 >
                   {formatBDT(todayLive.todayTotalEarned, lang)}
                 </span>
                 {todayLive.todayStatus && (
-                  <span className="px-2.5 py-1 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-[#D1FAE5] dark:border-emerald-800/80 text-xs font-bold text-[#064E3B] dark:text-emerald-300">
+                  <span className="px-2.5 py-1 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-[#D1FAE5] dark:border-emerald-800/80 text-xs font-bold text-[#064E3B] dark:text-emerald-300 whitespace-nowrap shrink-0">
                     {HOME_STATUS_LABELS[todayLive.todayStatus][lang]}
                   </span>
                 )}
@@ -985,15 +985,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 />
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 text-sm font-medium text-slate-700 dark:text-slate-300 tabular-nums">
-                <span>
+              <div className="flex items-center justify-between gap-2 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-300 tabular-nums min-w-0">
+                <span className="whitespace-nowrap shrink-0">
                   {lang === 'bn'
                     ? `${toBengaliDigits(attBonusEval.activeDaysCount)} / ${toBengaliDigits(
                         bonusRequiredDays
                       )} দিন পূর্ণ`
                     : `${attBonusEval.activeDaysCount} / ${bonusRequiredDays} days`}
                 </span>
-                <span>
+                <span className="text-right truncate min-w-0">
                   {bonusRisk.status === 'lost'
                     ? lang === 'bn'
                       ? bonusRisk.reasonBn || 'নির্ধারিত সীমা অতিক্রম করেছে'
@@ -1025,15 +1025,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         data-testid="home-quick-actions"
         style={{ animationDelay: '180ms' }}
         aria-label={lang === 'bn' ? 'দ্রুত কাজ' : 'Quick Actions'}
-        className="wow-fade-rise ss-kpi-grid"
+        className="wow-fade-rise grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3"
       >
         <button
           type="button"
           data-testid="quick-action-salary"
           onClick={() => onNavigateTab('salary')}
-          className="min-h-[52px] px-3.5 py-3 rounded-[20px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_4px_16px_-8px_rgba(6,78,59,0.08)] hover:border-[#059669] text-sm font-bold text-[#064E3B] dark:text-emerald-300 flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
+          className="min-h-[52px] px-2.5 sm:px-3.5 py-3 rounded-[20px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_4px_16px_-8px_rgba(6,78,59,0.08)] hover:border-[#059669] text-[13px] sm:text-sm font-bold text-[#064E3B] dark:text-emerald-300 flex items-center justify-center gap-1.5 sm:gap-2 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap min-w-0"
         >
-          <Banknote className="w-5 h-5 text-[#059669] shrink-0" />
+          <Banknote className="w-[18px] h-[18px] sm:w-5 sm:h-5 text-[#059669] shrink-0" />
           <span className="truncate">{lang === 'bn' ? 'বেতন দেখুন' : 'Salary'}</span>
         </button>
 
@@ -1041,9 +1041,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           type="button"
           data-testid="quick-action-overtime"
           onClick={() => onNavigateTab('overtime')}
-          className="min-h-[52px] px-3.5 py-3 rounded-[20px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_4px_16px_-8px_rgba(6,78,59,0.08)] hover:border-[#059669] text-sm font-bold text-[#064E3B] dark:text-emerald-300 flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer"
+          className="min-h-[52px] px-2.5 sm:px-3.5 py-3 rounded-[20px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_4px_16px_-8px_rgba(6,78,59,0.08)] hover:border-[#059669] text-[13px] sm:text-sm font-bold text-[#064E3B] dark:text-emerald-300 flex items-center justify-center gap-1.5 sm:gap-2 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap min-w-0"
         >
-          <Clock className="w-5 h-5 text-[#059669] shrink-0" />
+          <Clock className="w-[18px] h-[18px] sm:w-5 sm:h-5 text-[#059669] shrink-0" />
           <span className="truncate">{lang === 'bn' ? 'ওভারটাইম যোগ' : 'Add Overtime'}</span>
         </button>
 
@@ -1051,9 +1051,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           type="button"
           data-testid="quick-action-expense"
           onClick={() => onNavigateTab('expenses')}
-          className="min-h-[52px] px-3.5 py-3 rounded-[20px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_4px_16px_-8px_rgba(6,78,59,0.08)] hover:border-[#059669] text-sm font-bold text-[#064E3B] dark:text-emerald-300 flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer"
+          className="min-h-[52px] px-2.5 sm:px-3.5 py-3 rounded-[20px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_4px_16px_-8px_rgba(6,78,59,0.08)] hover:border-[#059669] text-[13px] sm:text-sm font-bold text-[#064E3B] dark:text-emerald-300 flex items-center justify-center gap-1.5 sm:gap-2 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap min-w-0"
         >
-          <Wallet className="w-5 h-5 text-[#059669] shrink-0" />
+          <Wallet className="w-[18px] h-[18px] sm:w-5 sm:h-5 text-[#059669] shrink-0" />
           <span className="truncate">{lang === 'bn' ? 'খরচ যোগ' : 'Add Expense'}</span>
         </button>
 
@@ -1061,9 +1061,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           type="button"
           data-testid="quick-action-voice"
           onClick={onOpenVoiceModal}
-          className="min-h-[52px] px-3.5 py-3 rounded-[20px] bg-gradient-to-r from-[#064E3B] to-[#059669] text-white shadow-[0_6px_18px_-8px_rgba(5,150,105,0.45)] text-sm font-bold flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer"
+          className="min-h-[52px] px-2.5 sm:px-3.5 py-3 rounded-[20px] bg-gradient-to-r from-[#064E3B] to-[#059669] text-white shadow-[0_6px_18px_-8px_rgba(5,150,105,0.45)] text-[13px] sm:text-sm font-bold flex items-center justify-center gap-1.5 sm:gap-2 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap min-w-0"
         >
-          <Mic className="w-5 h-5 shrink-0" />
+          <Mic className="w-[18px] h-[18px] sm:w-5 sm:h-5 shrink-0" />
           <span className="truncate">{lang === 'bn' ? 'ভয়েস এন্ট্রি' : 'Voice Entry'}</span>
         </button>
       </section>
@@ -1076,13 +1076,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         style={{ animationDelay: '210ms' }}
         className="wow-fade-rise rounded-[24px] p-4 sm:p-[18px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_6px_24px_-10px_rgba(6,78,59,0.08)] space-y-3.5 overflow-hidden"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span className="w-10 h-10 rounded-2xl bg-emerald-50 dark:bg-emerald-950/70 border border-[#D1FAE5] dark:border-emerald-800/70 text-[#064E3B] dark:text-emerald-300 flex items-center justify-center shrink-0">
-              <Calendar className="w-5 h-5" />
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <span className="w-9 h-9 sm:w-10 sm:h-10 rounded-2xl bg-emerald-50 dark:bg-emerald-950/70 border border-[#D1FAE5] dark:border-emerald-800/70 text-[#064E3B] dark:text-emerald-300 flex items-center justify-center shrink-0">
+              <Calendar className="w-4 h-4 sm:w-5 sm:h-5" />
             </span>
             <div className="min-w-0">
-              <h2 className="text-base font-extrabold text-slate-900 dark:text-white leading-tight truncate">
+              <h2 className="text-[15px] sm:text-base font-extrabold text-slate-900 dark:text-white leading-tight truncate">
                 {lang === 'bn' ? 'মাসিক ক্যালেন্ডার' : 'Monthly Calendar'}
               </h2>
               <p className="text-xs font-semibold text-[#059669] dark:text-emerald-400 truncate">
@@ -1091,13 +1091,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             <button
               type="button"
               data-testid="home-cal-prev-month-btn"
               onClick={() => setSelectedMonth(stepMonthISO(selectedMonth, -1))}
               aria-label={lang === 'bn' ? 'আগের মাস' : 'Previous month'}
-              className="lg:hidden min-w-[40px] min-h-[40px] rounded-xl bg-[#FFFBF2] dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 text-[#064E3B] dark:text-emerald-300 hover:border-[#059669] flex items-center justify-center cursor-pointer active:scale-[0.96] transition"
+              className="lg:hidden min-w-[36px] min-h-[36px] sm:min-w-[40px] sm:min-h-[40px] rounded-xl bg-[#FFFBF2] dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 text-[#064E3B] dark:text-emerald-300 hover:border-[#059669] flex items-center justify-center cursor-pointer active:scale-[0.96] transition shrink-0"
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
@@ -1106,7 +1106,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               data-testid="home-cal-next-month-btn"
               onClick={() => setSelectedMonth(stepMonthISO(selectedMonth, 1))}
               aria-label={lang === 'bn' ? 'পরের মাস' : 'Next month'}
-              className="lg:hidden min-w-[40px] min-h-[40px] rounded-xl bg-[#FFFBF2] dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 text-[#064E3B] dark:text-emerald-300 hover:border-[#059669] flex items-center justify-center cursor-pointer active:scale-[0.96] transition"
+              className="lg:hidden min-w-[36px] min-h-[36px] sm:min-w-[40px] sm:min-h-[40px] rounded-xl bg-[#FFFBF2] dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 text-[#064E3B] dark:text-emerald-300 hover:border-[#059669] flex items-center justify-center cursor-pointer active:scale-[0.96] transition shrink-0"
             >
               <ChevronRight className="w-4 h-4" />
             </button>
@@ -1114,10 +1114,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               type="button"
               data-testid="home-cal-manage-btn"
               onClick={() => onNavigateTab('attendance', undefined, homeCalendarDate)}
-              className="min-h-[40px] px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 border border-[#A7F3D0] dark:border-emerald-800 text-xs font-extrabold text-[#064E3B] dark:text-emerald-300 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              className="min-h-[36px] sm:min-h-[40px] px-2.5 sm:px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 border border-[#A7F3D0] dark:border-emerald-800 text-xs font-extrabold text-[#064E3B] dark:text-emerald-300 inline-flex items-center gap-0.5 sm:gap-1 cursor-pointer whitespace-nowrap shrink-0"
             >
               <span>{lang === 'bn' ? 'ম্যানেজ' : 'Manage'}</span>
-              <ChevronRight className="w-3.5 h-3.5" />
+              <ChevronRight className="w-3.5 h-3.5 shrink-0" />
             </button>
           </div>
         </div>
@@ -1230,12 +1230,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
         {/* Selected Date Attendance Quick Summary */}
         {selectedHomeCell && (
-          <div className="rounded-2xl bg-[#FFFBF2] dark:bg-slate-800/60 border border-[#D1FAE5] dark:border-slate-700 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
-            <div className="min-w-0 space-y-0.5">
+          <div className="rounded-2xl bg-[#FFFBF2] dark:bg-slate-800/60 border border-[#D1FAE5] dark:border-slate-700 px-3 sm:px-3.5 py-2.5 flex items-center justify-between gap-2 min-w-0">
+            <div className="min-w-0 flex-1 space-y-0.5">
               <p className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white truncate">
                 {formatDateWithWeekday(selectedHomeCell.dateISO, lang)}
               </p>
-              <p className="text-xs font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+              <p className="text-xs font-semibold text-slate-600 dark:text-slate-300 tabular-nums truncate">
                 {selectedHomeCell.savedRecord
                   ? `${
                       lang === 'bn'
@@ -1264,9 +1264,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <button
               type="button"
               onClick={() => onNavigateTab('attendance', undefined, selectedHomeCell.dateISO)}
-              className="min-h-[40px] px-3.5 rounded-xl bg-gradient-to-r from-[#064E3B] to-[#059669] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 cursor-pointer active:scale-[0.98] transition"
+              className="min-h-[40px] px-3 sm:px-3.5 rounded-xl bg-gradient-to-r from-[#064E3B] to-[#059669] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer active:scale-[0.98] transition"
             >
-              <CalendarCheck2 className="w-3.5 h-3.5" />
+              <CalendarCheck2 className="w-3.5 h-3.5 shrink-0" />
               <span>
                 {selectedHomeCell.savedRecord
                   ? lang === 'bn'
@@ -1304,14 +1304,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         style={{ animationDelay: '240ms' }}
         className="wow-fade-rise rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_6px_24px_-10px_rgba(6,78,59,0.08)] space-y-4"
       >
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <h2 className="text-[15px] sm:text-base font-extrabold text-slate-900 dark:text-white truncate">
             {lang === 'bn' ? 'মাসিক আয়ের বিভাজন' : 'Monthly Breakdown'}
           </h2>
           <button
             type="button"
             onClick={() => onNavigateTab('salary')}
-            className="min-h-[40px] px-2.5 rounded-xl text-sm font-bold text-[#064E3B] dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 inline-flex items-center gap-1 cursor-pointer"
+            className="min-h-[40px] px-2.5 rounded-xl text-xs sm:text-sm font-bold text-[#064E3B] dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
           >
             <span>{lang === 'bn' ? 'বিস্তারিত' : 'Details'}</span>
             <ChevronRight className="w-4 h-4 shrink-0" />
@@ -1445,15 +1445,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         style={{ animationDelay: '300ms' }}
         className="wow-fade-rise rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_6px_24px_-10px_rgba(6,78,59,0.08)] space-y-3"
       >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             <TrendingUp className="w-5 h-5 text-[#059669] shrink-0" />
-            <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
+            <h2 className="text-[15px] sm:text-base font-extrabold text-slate-900 dark:text-white truncate">
               {lang === 'bn' ? 'আগের মাসের সাথে তুলনা' : 'Previous Month Comparison'}
             </h2>
           </div>
           {hasPreviousMonthData && (
-            <span className="text-sm font-semibold text-slate-600 dark:text-slate-400">
+            <span className="text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-400 whitespace-nowrap shrink-0">
               {formatMonthLabel(prevMonth, lang)}
             </span>
           )}
@@ -1481,12 +1481,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="rounded-2xl bg-[#FFFBF2] dark:bg-slate-800/70 border border-[#D1FAE5] dark:border-slate-700 p-3.5 flex items-center justify-between gap-2">
-              <div className="space-y-0.5">
-                <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
+            <div className="rounded-2xl bg-[#FFFBF2] dark:bg-slate-800/70 border border-[#D1FAE5] dark:border-slate-700 p-3.5 flex items-center justify-between gap-2 min-w-0">
+              <div className="space-y-0.5 min-w-0">
+                <p className="text-sm font-semibold text-slate-700 dark:text-slate-300 truncate">
                   {lang === 'bn' ? 'আয়ের পার্থক্য' : 'Earnings Change'}
                 </p>
-                <p className="text-xs font-medium text-slate-600 dark:text-slate-400 tabular-nums">
+                <p className="text-xs font-medium text-slate-600 dark:text-slate-400 tabular-nums truncate">
                   {lang === 'bn'
                     ? `আগের মাস: ${formatBDT(previousMonthNetValue, 'bn')}`
                     : `Previous: ${formatBDT(previousMonthNetValue, 'en')}`}
@@ -1494,7 +1494,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </div>
               <span
                 data-testid="home-compare-net-diff"
-                className={`inline-flex items-center gap-1 text-sm font-extrabold tabular-nums ${
+                className={`inline-flex items-center gap-1 text-sm font-extrabold tabular-nums whitespace-nowrap shrink-0 ${
                   smartComparison.netDiff > 0
                     ? 'text-[#059669] dark:text-emerald-400'
                     : smartComparison.netDiff < 0
@@ -1513,12 +1513,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </span>
             </div>
 
-            <div className="rounded-2xl bg-[#FFFBF2] dark:bg-slate-800/70 border border-[#D1FAE5] dark:border-slate-700 p-3.5 flex items-center justify-between gap-2">
-              <div className="space-y-0.5">
-                <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
+            <div className="rounded-2xl bg-[#FFFBF2] dark:bg-slate-800/70 border border-[#D1FAE5] dark:border-slate-700 p-3.5 flex items-center justify-between gap-2 min-w-0">
+              <div className="space-y-0.5 min-w-0">
+                <p className="text-sm font-semibold text-slate-700 dark:text-slate-300 truncate">
                   {lang === 'bn' ? 'ওভারটাইম পার্থক্য' : 'Overtime Change'}
                 </p>
-                <p className="text-xs font-medium text-slate-600 dark:text-slate-400 tabular-nums">
+                <p className="text-xs font-medium text-slate-600 dark:text-slate-400 tabular-nums truncate">
                   {lang === 'bn'
                     ? `আগের মাস: ${formatNumber(
                         prevSalarySummary ? prevSalarySummary.overtimeHours : 0,
@@ -1534,7 +1534,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </div>
               <span
                 data-testid="home-compare-ot-diff"
-                className={`inline-flex items-center gap-1 text-sm font-extrabold tabular-nums ${
+                className={`inline-flex items-center gap-1 text-sm font-extrabold tabular-nums whitespace-nowrap shrink-0 ${
                   smartComparison.otHoursDiff > 0
                     ? 'text-[#059669] dark:text-emerald-400'
                     : smartComparison.otHoursDiff < 0

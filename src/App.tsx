@@ -10,6 +10,8 @@ import {
   CalendarCheck2,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Crown,
   FolderOpen,
@@ -25,7 +27,6 @@ import {
   RefreshCw,
   Search,
   Settings,
-  ShieldCheck,
   Sun,
   User,
   Wallet,
@@ -56,9 +57,6 @@ const ExpensesView = lazy(() =>
 const MoreHubView = lazy(() =>
   import('./components/MoreHubView').then((m) => ({ default: m.MoreHubView }))
 );
-const AdminDashboardView = lazy(() =>
-  import('./components/AdminDashboardView').then((m) => ({ default: m.AdminDashboardView }))
-);
 const VoiceEntryModal = lazy(() =>
   import('./components/VoiceEntryModal').then((m) => ({ default: m.VoiceEntryModal }))
 );
@@ -67,10 +65,15 @@ const TabLoadingFallback: React.FC<{ lang: 'bn' | 'en' }> = ({ lang }) => (
   <div
     role="status"
     aria-live="polite"
-    className="py-16 flex flex-col items-center justify-center gap-2 text-xs font-semibold text-slate-500 dark:text-slate-400"
+    aria-label={lang === 'bn' ? 'লোড হচ্ছে...' : 'Loading...'}
+    className="min-h-[340px] space-y-3.5"
   >
-    <RefreshCw className="w-5 h-5 text-emerald-600 dark:text-emerald-400 animate-spin" />
-    <span>{lang === 'bn' ? 'লোড হচ্ছে...' : 'Loading...'}</span>
+    <div className="h-[118px] rounded-[24px] bg-white/80 dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 wow-shimmer" />
+    <div className="grid grid-cols-2 gap-3">
+      <div className="h-[88px] rounded-[20px] bg-white/80 dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 wow-shimmer" />
+      <div className="h-[88px] rounded-[20px] bg-white/80 dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 wow-shimmer" />
+    </div>
+    <div className="h-[160px] rounded-[24px] bg-white/80 dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 wow-shimmer" />
   </div>
 );
 import {
@@ -87,7 +90,7 @@ import {
 import { getAccurateBstNow, syncOnlineAccurateTime } from './utils/networkTime';
 import type { AlarmItem, MoreSubView, NavTab } from './types';
 import { buildUniqueSortedMonthOptions, formatDateReadable, formatDateWithWeekday, formatMonthLabel, T } from './utils/i18n';
-import { parseCalendarReminderMeta } from './utils/calendarReminders';
+import { parseCalendarReminderMeta, stepMonthISO } from './utils/calendarReminders';
 import { toBengaliDigits } from './utils/subscriptionLogic';
 import { resolveHeaderSyncStatus } from './utils/syncStatusDisplay';
 import { getTimeOfDayGreeting, resolveWorkerDisplayName } from './utils/homeAnalytics';
@@ -119,7 +122,6 @@ const VALID_NAV_TABS: NavTab[] = [
   'attendance',
   'expenses',
   'more',
-  'admin',
 ];
 
 const VALID_MORE_SUBVIEWS: MoreSubView[] = [
@@ -139,7 +141,6 @@ const VALID_MORE_SUBVIEWS: MoreSubView[] = [
   'calculator',
   'subscriptions',
   'settings',
-  'admin_panel',
 ];
 
 interface WorkspaceShellProps {
@@ -445,8 +446,19 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [isDesktopSearchOpen, setIsDesktopSearchOpen] = useState(false);
   const desktopSearchContainerRef = React.useRef<HTMLDivElement | null>(null);
   const [isQuickEntrySheetOpen, setIsQuickEntrySheetOpen] = useState(false);
+  const [isHeaderScrolled, setIsHeaderScrolled] = useState(false);
   const [toastMsg, setToastMsg] = useState('');
   const toastTimerRef = React.useRef<number | null>(null);
+
+  useEffect(() => {
+    const onScroll = () => {
+      const scrolled = window.scrollY > 6;
+      setIsHeaderScrolled((prev) => (prev === scrolled ? prev : scrolled));
+    };
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
 
   useEffect(() => {
     if (!isAvatarMenuOpen && !isDesktopSearchOpen) return;
@@ -537,7 +549,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
   const pendingPopupNotice = React.useMemo<PlatformAnnouncement | null>(
     () =>
-      !isAdminUser && activeTab !== 'admin'
+      !isAdminUser
         ? getNextPopupNotice(
             publishedAnnouncements,
             getReadNoticeIds(user?.uid || null),
@@ -545,7 +557,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             isAdminUser
           )
         : null,
-    [publishedAnnouncements, user?.uid, isAdminUser, activeTab, noticeReadTick]
+    [publishedAnnouncements, user?.uid, isAdminUser, noticeReadTick]
   );
 
   const pendingRemindersCount = React.useMemo(
@@ -833,8 +845,10 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       }
       setAttendanceFocusDate(targetDateISO);
     }
-    if (sub === 'admin_panel' && isAdminUser) {
-      setActiveTab('admin');
+    // Admin panel is strictly accessible only via the browser admin gate (/admin, /admin-login).
+    if (tab === 'admin' || sub === 'admin_panel') {
+      setActiveTab('dashboard');
+      setMoreSubView('menu');
       if (typeof window !== 'undefined') {
         window.scrollTo(0, 0);
       }
@@ -970,13 +984,11 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         return <User className={cls} />;
       case 'settings':
         return <Settings className={cls} />;
-      case 'admin':
-        return <ShieldCheck className={cls} />;
     }
   };
 
-  const desktopNavGroups = buildDesktopNavGroups(isAdminUser);
-  const desktopSearchDestinations = buildDesktopSearchDestinations(isAdminUser);
+  const desktopNavGroups = buildDesktopNavGroups(false);
+  const desktopSearchDestinations = buildDesktopSearchDestinations(false);
   const filteredSearchResults = filterDesktopSearchDestinations(
     desktopSearchQuery,
     desktopSearchDestinations
@@ -998,44 +1010,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     { id: 'expenses', label: lang === 'bn' ? 'হিসাব' : 'Accounts', icon: <Wallet className="w-5 h-5" /> },
     { id: 'more', label: lang === 'bn' ? 'আরও' : 'More', icon: <Menu className="w-5 h-5" /> },
   ];
-  const isAdminModeActive =
-    isAdminUser &&
-    (activeTab === 'admin' || (activeTab === 'more' && moreSubView === 'admin_panel'));
-
-  if (isAdminModeActive) {
-    return (
-      <div
-        className={`min-h-screen w-full bg-[#F4F7F5] dark:bg-slate-950 text-slate-900 dark:text-slate-100`}
-      >
-        <Suspense
-          fallback={
-            <div className="min-h-screen flex items-center justify-center text-xs font-bold text-slate-500">
-              লোড হচ্ছে...
-            </div>
-          }
-        >
-          <AdminDashboardView
-            onExitAdmin={() => {
-              if (moreSubView === 'admin_panel') {
-                setMoreSubView('profile');
-              }
-              handleNavigate('dashboard');
-            }}
-          />
-        </Suspense>
-
-        <AlarmRingingOverlay
-          ringingAlarm={ringingAlarm}
-          lang={lang}
-          onDismiss={handleDismissRingingAlarm}
-          onSnooze={handleSnoozeRingingAlarm}
-        />
-      </div>
-    );
-  }
 
   return (
-    <div className="min-h-screen w-full bg-[#FFFBF2] sm:bg-[#F4F7F5] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col sm:flex-row pb-36 sm:pb-0 overflow-x-clip">
+    <div className="min-h-screen w-full bg-[#FFFBF2] sm:bg-[#F4F7F5] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col sm:flex-row pb-[calc(148px+env(safe-area-inset-bottom,0px))] sm:pb-0 overflow-x-clip">
       {/* Flush Full-Height Left Sidebar (Tablet 640-1023px 68px icon rail / Desktop 1024px+ 240px grouped) */}
       <aside
         data-testid="desktop-sidebar-nav"
@@ -1151,47 +1128,48 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
       {/* Right Workspace Column (Topbar + Main Content + Footer) */}
       <div className="flex-1 min-w-0 flex flex-col sm:pl-[68px] lg:pl-[240px] transition-[padding] duration-200">
-        {/* Top App Bar: Mobile 56px greeting bar / Tablet+Desktop 64px clean single-row bar */}
+        {/* Top App Bar: Mobile EXACT 56px one row (logo+title left, bell+avatar right) / Tablet+Desktop 64px */}
         <header
+          data-testid="app-top-header"
           className={`sticky ${
             isTestEnvironment ? 'top-8' : 'top-0'
-          } z-30 h-14 lg:h-16 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-[#D1FAE5] sm:border-slate-200/80 dark:border-slate-800 no-print`}
+          } z-30 h-[calc(56px+env(safe-area-inset-top,0px))] pt-[env(safe-area-inset-top,0px)] sm:h-16 sm:pt-0 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-[#D1FAE5] sm:border-slate-200/80 dark:border-slate-800 transition-shadow duration-200 no-print ${
+            isHeaderScrolled
+              ? 'shadow-[0_6px_20px_-10px_rgba(6,78,59,0.2)] dark:shadow-[0_8px_24px_-10px_rgba(0,0,0,0.7)]'
+              : ''
+          }`}
         >
           <div className="ss-container h-full flex items-center justify-between gap-2 lg:gap-4 min-w-0">
-            {/* Left — Mobile: Avatar + Greeting / Tablet+Desktop: Dynamic Page Title + Subtitle */}
-            <div className="flex items-center gap-2 min-w-0 flex-1">
-              <button
-                type="button"
-                data-testid="header-avatar-greeting-btn"
-                onClick={() => handleNavigate('more', 'profile')}
-                className="sm:hidden flex items-center gap-2 min-w-0 text-left rounded-2xl py-1 pr-1 hover:bg-[#D1FAE5]/35 dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
+            {/* Left — Mobile: Small logo + ONE short title (app name on Home, tab title elsewhere) / Tablet+Desktop: Page title + subtitle */}
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <a
+                href="#dashboard"
+                data-testid="mobile-header-brand-title"
+                onClick={(e) => {
+                  e.preventDefault();
+                  handleNavigate('dashboard');
+                }}
+                className="sm:hidden flex items-center gap-2.5 min-w-0 flex-1 min-h-[48px] py-1 rounded-xl focus-visible:outline-2 focus-visible:outline-emerald-700"
               >
-                <span className="w-9 h-9 rounded-full bg-[#D1FAE5] dark:bg-emerald-950/80 border border-emerald-300/70 dark:border-emerald-800 flex items-center justify-center overflow-hidden shrink-0">
-                  {profile.photoUrl || user?.photoURL ? (
-                    <img
-                      src={profile.photoUrl || user?.photoURL || ''}
-                      alt={workerDisplayName}
-                      data-testid="header-user-avatar-img"
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <span
-                      data-testid="header-user-avatar-fallback"
-                      className="text-sm font-extrabold text-[#064E3B] dark:text-emerald-200"
-                    >
-                      {(workerDisplayName || 'স').trim().charAt(0)}
-                    </span>
-                  )}
+                <span className="w-8 h-8 rounded-full bg-emerald-50 dark:bg-emerald-950/80 p-0.5 border border-[#D1FAE5] dark:border-emerald-800 flex items-center justify-center shrink-0 overflow-hidden">
+                  <img
+                    src="/logo-128.png"
+                    alt=""
+                    aria-hidden="true"
+                    width={28}
+                    height={28}
+                    decoding="async"
+                    className="w-full h-full object-contain rounded-full"
+                  />
                 </span>
-                <span className="min-w-0 flex flex-col leading-tight">
-                  <span className="text-[11px] font-semibold text-[#059669] dark:text-emerald-400 truncate max-w-[110px]">
-                    {timeGreeting}
-                  </span>
-                  <span className="text-sm font-extrabold text-slate-900 dark:text-white truncate max-w-[110px]">
-                    {workerDisplayName}
-                  </span>
+                <span className="text-[17px] font-extrabold tracking-tight text-slate-900 dark:text-white truncate leading-none">
+                  {activeTab === 'dashboard'
+                    ? lang === 'bn'
+                      ? 'শ্রমিক সাথী'
+                      : 'Shromik Sathi'
+                    : desktopHeaderMeta.title}
                 </span>
-              </button>
+              </a>
 
               {/* Desktop / Tablet Title + Concise Subtitle (xl+ only to prevent 1024px crowding) */}
               <div className="hidden sm:flex flex-col min-w-0 leading-tight">
@@ -1209,7 +1187,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                   data-testid="header-offline-status-badge"
                   title={syncStatusUI.tooltip}
                   aria-label={syncStatusUI.accessibleLabel}
-                  className="w-7 h-7 rounded-full border border-amber-300/80 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/75 inline-flex items-center justify-center shrink-0"
+                  className="hidden sm:inline-flex w-7 h-7 rounded-full border border-amber-300/80 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/75 items-center justify-center shrink-0"
                 >
                   <WifiOff className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
                 </span>
@@ -1235,16 +1213,16 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               )}
             </div>
 
-            {/* Right: ONE Global Month Selector, Search (lg+), Bell, EN, Theme, Avatar Menu (md+) */}
+            {/* Right — Mobile: ONLY Bell + Avatar (>=48px tap targets) / Tablet+Desktop: Month, Search, Bell, EN, Theme, Avatar Menu */}
             <div
               data-testid="header-quick-controls"
-              className="flex items-center gap-1.5 sm:gap-2 shrink-0"
+              className="flex items-center gap-0 sm:gap-2 shrink-0"
             >
-              {/* Single Global Month Selector (shown ONLY on month-scoped tabs) */}
+              {/* Single Global Month Selector in header (Tablet+Desktop only; mobile renders one compact pill row under header) */}
               {showMonthSelector && (
                 <div
                   data-testid="header-month-pill"
-                  className="h-9 px-2.5 sm:px-3 rounded-xl bg-[#FFFBF2] md:bg-slate-50 dark:bg-slate-800 border border-[#D1FAE5] md:border-slate-200 dark:border-slate-700 inline-flex items-center gap-1.5 shrink-0"
+                  className="hidden sm:inline-flex h-9 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 items-center gap-1.5 shrink-0"
                 >
                   <Calendar className="w-3.5 h-3.5 text-[#064E3B] dark:text-emerald-400 shrink-0" />
                   <label htmlFor="global-month-select" className="sr-only">
@@ -1337,21 +1315,25 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                   aria-haspopup="dialog"
                   aria-label={lang === 'bn' ? 'নোটিশ ও রিমাইন্ডার' : 'Notices & Reminders'}
                   title={lang === 'bn' ? 'নোটিশ ও রিমাইন্ডার' : 'Notices & Reminders'}
-                  className={`relative w-8 h-8 sm:w-9 sm:h-9 rounded-xl border flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
-                    isNoticePopoverOpen
-                      ? 'bg-emerald-100/90 dark:bg-emerald-950/80 border-emerald-400/80 dark:border-emerald-700 text-[#064E3B] dark:text-emerald-300 shadow-xs'
-                      : 'bg-slate-100/90 md:bg-white hover:bg-[#D1FAE5]/60 dark:bg-slate-800 dark:hover:bg-slate-700 border-slate-200/80 dark:border-slate-700 text-slate-700 dark:text-slate-200'
-                  }`}
+                  className="relative w-12 h-12 sm:w-9 sm:h-9 flex items-center justify-center rounded-xl transition-colors shrink-0 cursor-pointer active:scale-[0.98]"
                 >
-                  <Bell className="w-4 h-4 text-[#064E3B] dark:text-emerald-400" />
-                  {unreadNoticesCount > 0 && (
-                    <span
-                      data-testid="header-bell-badge"
-                      className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#F59E0B] text-slate-950 text-[10px] font-extrabold leading-none flex items-center justify-center tabular-nums shadow-2xs"
-                    >
-                      {lang === 'bn' ? toBengaliDigits(unreadNoticesCount) : unreadNoticesCount}
-                    </span>
-                  )}
+                  <span
+                    className={`relative w-9 h-9 rounded-full sm:rounded-xl border flex items-center justify-center transition-colors ${
+                      isNoticePopoverOpen
+                        ? 'bg-emerald-100/90 dark:bg-emerald-950/80 border-emerald-400/80 dark:border-emerald-700 text-[#064E3B] dark:text-emerald-300 shadow-xs'
+                        : 'bg-[#FFFBF2] sm:bg-white hover:bg-[#D1FAE5]/60 dark:bg-slate-800 dark:hover:bg-slate-700 border-[#D1FAE5] sm:border-slate-200/80 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    <Bell className="w-[18px] h-[18px] sm:w-4 sm:h-4 text-[#064E3B] dark:text-emerald-400" />
+                    {unreadNoticesCount > 0 && (
+                      <span
+                        data-testid="header-bell-badge"
+                        className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#F59E0B] text-slate-950 text-[10px] font-extrabold leading-none flex items-center justify-center tabular-nums shadow-2xs"
+                      >
+                        {lang === 'bn' ? toBengaliDigits(unreadNoticesCount) : unreadNoticesCount}
+                      </span>
+                    )}
+                  </span>
                 </button>
 
                 {isNoticePopoverOpen && (
@@ -1448,32 +1430,41 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 )}
               </div>
 
-              {/* Mobile-only Admin Button (tablet/desktop use sidebar & avatar menu — no duplicate pills) */}
-              {isAdminUser && (
-                <button
-                  type="button"
-                  data-testid="header-admin-btn"
-                  onClick={() => handleNavigate(activeTab === 'admin' ? 'dashboard' : 'admin')}
-                  aria-label={lang === 'bn' ? 'অ্যাডমিন ড্যাশবোর্ড' : 'Admin Dashboard'}
-                  title={lang === 'bn' ? 'অ্যাডমিন ড্যাশবোর্ড' : 'Admin Dashboard'}
-                  className={`sm:hidden h-8 w-8 rounded-xl border text-xs font-bold inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
-                    activeTab === 'admin'
-                      ? 'bg-[#064E3B] text-white border-[#064E3B]'
-                      : 'bg-emerald-50/90 hover:bg-emerald-100 dark:bg-emerald-950/60 border-[#D1FAE5] dark:border-emerald-800 text-[#064E3B] dark:text-emerald-200'
-                  }`}
-                >
-                  <ShieldCheck className="w-4 h-4 shrink-0" />
-                </button>
-              )}
+              {/* Mobile Avatar Button ONLY (48x48px tap target, opens Profile — no name/greeting in header) */}
+              <button
+                type="button"
+                data-testid="header-mobile-avatar-btn"
+                onClick={() => handleNavigate('more', 'profile')}
+                aria-label={lang === 'bn' ? 'প্রোফাইল খুলুন' : 'Open Profile'}
+                className="sm:hidden w-12 h-12 flex items-center justify-center rounded-full active:scale-[0.96] transition-transform cursor-pointer shrink-0 -mr-1.5"
+              >
+                <span className="w-9 h-9 rounded-full bg-[#D1FAE5] dark:bg-emerald-950/80 border border-emerald-300/80 dark:border-emerald-800 flex items-center justify-center overflow-hidden">
+                  {profile.photoUrl || user?.photoURL ? (
+                    <img
+                      src={profile.photoUrl || user?.photoURL || ''}
+                      alt={workerDisplayName}
+                      data-testid="header-user-avatar-img"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <span
+                      data-testid="header-user-avatar-fallback"
+                      className="text-sm font-extrabold text-[#064E3B] dark:text-emerald-200"
+                    >
+                      {(workerDisplayName || 'স').trim().charAt(0)}
+                    </span>
+                  )}
+                </span>
+              </button>
 
-              {/* Language Toggle */}
+              {/* Language Toggle (Tablet+Desktop header only; mobile uses Profile / আরও Menu) */}
               <button
                 type="button"
                 data-testid="header-lang-toggle-btn"
                 onClick={() => setLang(lang === 'bn' ? 'en' : 'bn')}
                 aria-label={lang === 'bn' ? 'Switch to English' : 'বাংলায় পরিবর্তন করুন'}
                 title={lang === 'bn' ? 'Switch to English' : 'বাংলায় পরিবর্তন করুন'}
-                className="h-8 sm:h-9 px-2.5 rounded-xl bg-slate-100/90 md:bg-white hover:bg-[#D1FAE5]/60 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 text-xs font-extrabold text-[#064E3B] dark:text-emerald-300 flex items-center justify-center transition-colors shrink-0 cursor-pointer whitespace-nowrap"
+                className="hidden sm:flex h-9 px-2.5 rounded-xl bg-white hover:bg-[#D1FAE5]/60 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 text-xs font-extrabold text-[#064E3B] dark:text-emerald-300 items-center justify-center transition-colors shrink-0 cursor-pointer whitespace-nowrap"
               >
                 {lang === 'bn' ? 'EN' : 'বাং'}
               </button>
@@ -1586,17 +1577,6 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                       <HelpCircle className="w-4 h-4 text-slate-500" />
                       <span>{lang === 'bn' ? 'সাপোর্ট ও নোটিশ' : 'Support & Notices'}</span>
                     </button>
-                    {isAdminUser && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => handleNavigate('admin')}
-                        className="w-full px-3 py-2 rounded-xl text-xs font-bold text-[#064E3B] dark:text-emerald-300 bg-emerald-50/80 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 flex items-center gap-2.5 cursor-pointer"
-                      >
-                        <ShieldCheck className="w-4 h-4" />
-                        <span>{lang === 'bn' ? 'অ্যাডমিন কনসোল' : 'Admin Console'}</span>
-                      </button>
-                    )}
                     <div className="pt-1 border-t border-slate-100 dark:border-slate-800">
                       <button
                         type="button"
@@ -1631,7 +1611,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         )}
 
         {/* Clean, Subtitle-Free Responsive Subscription Banner */}
-        {subscriptionRenewalNotice.shouldShowBanner && activeTab !== 'admin' && (
+        {subscriptionRenewalNotice.shouldShowBanner && (
           <div
             data-testid="subscription-renewal-banner"
             data-banner-mode={subscriptionRenewalNotice.bannerMode}
@@ -1639,7 +1619,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             aria-label={lang === 'bn' ? 'সাবস্ক্রিপশন নোটিশ' : 'Subscription Notice'}
             className="ss-container pt-3 lg:pt-4 no-print"
           >
-            <div className="rounded-[20px] bg-white dark:bg-slate-900 border border-amber-300/90 dark:border-amber-500/40 px-4 py-2.5 shadow-xs flex items-center justify-between gap-2 sm:gap-4">
+            <div className="rounded-[20px] bg-white dark:bg-slate-900 border border-amber-300/90 dark:border-amber-500/40 px-3 py-2.5 sm:px-4 shadow-xs flex items-center justify-between gap-2 sm:gap-4 min-w-0">
               <div className="flex items-center gap-2 sm:gap-3 min-w-0">
                 <span className="w-7 h-7 sm:w-9 sm:h-9 rounded-xl bg-amber-100/90 dark:bg-amber-500/15 border border-amber-300/80 dark:border-amber-400/30 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
                   <Clock className="w-4 h-4" />
@@ -1728,8 +1708,69 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           </div>
         )}
 
-        {/* Main Content Area (fluid max 1280px -> 1400px at 1440px -> balanced ultrawide) */}
-        <main className="flex-1 min-w-0 ss-container py-4 md:py-6 overflow-x-clip">
+        {/* Main Content Area (16px mobile padding, fluid max 1280px -> 1400px at 1440px -> balanced ultrawide) */}
+        <main className="flex-1 min-w-0 ss-container py-3.5 sm:py-5 md:py-6 overflow-x-clip">
+          {/* Mobile-only slim offline indicator (keeps 56px header uncluttered) */}
+          {syncStatusUI.isOffline && (
+            <div
+              role="status"
+              data-testid="mobile-offline-pill"
+              className="sm:hidden mb-3 px-3.5 py-2 rounded-2xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200/90 dark:border-amber-800/70 text-xs font-bold text-amber-800 dark:text-amber-300 flex items-center gap-2 no-print"
+            >
+              <WifiOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">{syncStatusUI.tooltip}</span>
+            </div>
+          )}
+
+          {/* Mobile-only single compact Month Selector Pill Row under header (relevant tabs only) */}
+          {showMonthSelector && (
+            <div
+              data-testid="mobile-month-pill-row"
+              className="sm:hidden mb-3.5 flex items-center justify-between gap-1 rounded-2xl bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_4px_14px_-8px_rgba(6,78,59,0.1)] p-1 no-print"
+            >
+              <button
+                type="button"
+                data-testid="mobile-prev-month-btn"
+                aria-label={lang === 'bn' ? 'আগের মাস' : 'Previous month'}
+                onClick={() => setSelectedMonth(stepMonthISO(selectedMonth, -1))}
+                className="w-11 h-11 rounded-xl hover:bg-[#ECFDF5] dark:hover:bg-slate-800 text-[#064E3B] dark:text-emerald-300 flex items-center justify-center shrink-0 active:scale-[0.96] transition-all cursor-pointer"
+              >
+                <ChevronLeft className="w-5 h-5" />
+              </button>
+              <div className="flex-1 min-w-0 flex items-center justify-center gap-1.5 px-2">
+                <Calendar className="w-4 h-4 text-[#059669] shrink-0" aria-hidden="true" />
+                <label htmlFor="mobile-global-month-select" className="sr-only">
+                  {lang === 'bn' ? 'মাস নির্বাচন করুন' : 'Select Month'}
+                </label>
+                <select
+                  id="mobile-global-month-select"
+                  aria-label={lang === 'bn' ? 'মাস নির্বাচন করুন' : 'Select Month'}
+                  value={selectedMonth}
+                  onChange={(e) => setSelectedMonth(e.target.value)}
+                  className="bg-transparent text-sm font-extrabold text-[#064E3B] dark:text-emerald-200 focus:outline-none cursor-pointer truncate max-w-full"
+                >
+                  {monthOptions.map((m) => (
+                    <option
+                      key={m}
+                      value={m}
+                      className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                    >
+                      {formatMonthLabel(m, lang)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <button
+                type="button"
+                data-testid="mobile-next-month-btn"
+                aria-label={lang === 'bn' ? 'পরের মাস' : 'Next month'}
+                onClick={() => setSelectedMonth(stepMonthISO(selectedMonth, 1))}
+                className="w-11 h-11 rounded-xl hover:bg-[#ECFDF5] dark:hover:bg-slate-800 text-[#064E3B] dark:text-emerald-300 flex items-center justify-center shrink-0 active:scale-[0.96] transition-all cursor-pointer"
+              >
+                <ChevronRight className="w-5 h-5" />
+              </button>
+            </div>
+          )}
           {firebaseSetupError && (
             <div
               role="alert"
@@ -1763,7 +1804,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             </div>
           )}
 
-          {(activeTab === 'dashboard' || (activeTab === 'admin' && !isAdminUser)) && (
+          {(activeTab === 'dashboard' || activeTab === 'admin') && (
             <DashboardView
               onNavigateTab={handleNavigate}
               onOpenVoiceModal={() => setVoiceModalOpen(true)}
@@ -1800,13 +1841,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 onChangeContactsFactorySubTab={setContactsFactorySubTab}
               />
             )}
-            {isAdminUser && activeTab === 'admin' && (
-              <AdminDashboardView onExitAdmin={() => handleNavigate('dashboard')} />
-            )}
           </Suspense>
 
-          {!(isAdminUser && activeTab === 'admin') &&
-            !(activeTab === 'more' && moreSubView === 'subscriptions') && (
+          {!(activeTab === 'more' && moreSubView === 'subscriptions') && (
               <footer className="mt-6 pt-4 pb-2 border-t border-slate-200/70 dark:border-slate-800/80 no-print">
                 <DeveloperCredit />
               </footer>
@@ -1814,22 +1851,22 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         </main>
       </div>
 
-      {/* Centre Round Quick-Entry "+" Floating Button (56px, Emerald Gradient) */}
+      {/* Centre Round Quick-Entry "+" Floating Button (56px, Emerald Gradient, safe-area aware) */}
       <button
         type="button"
         data-testid="mobile-center-quick-add-btn"
         onClick={() => setIsQuickEntrySheetOpen(true)}
         aria-label={lang === 'bn' ? 'দ্রুত এন্ট্রি যোগ করুন' : 'Quick Entry'}
-        className="sm:hidden fixed bottom-[76px] left-1/2 -translate-x-1/2 z-40 w-14 h-14 rounded-full bg-gradient-to-br from-[#064E3B] to-[#059669] text-white shadow-[0_10px_24px_-6px_rgba(5,150,105,0.55)] ring-4 ring-[#FFFBF2] dark:ring-slate-950 flex items-center justify-center active:scale-[0.96] transition-transform cursor-pointer no-print"
+        className="sm:hidden fixed bottom-[calc(76px+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-40 w-14 h-14 rounded-full bg-gradient-to-br from-[#064E3B] to-[#059669] text-white shadow-[0_10px_24px_-6px_rgba(5,150,105,0.55)] ring-4 ring-[#FFFBF2] dark:ring-slate-950 flex items-center justify-center active:scale-[0.96] transition-transform cursor-pointer no-print"
       >
         <Plus className="w-6 h-6" />
       </button>
 
-      {/* Fixed Mobile Bottom Navigation Bar (<640px): Exactly 5 items (হোম, হাজিরা, বেতন, হিসাব, আরও), height 68px */}
+      {/* Fixed Mobile Bottom Navigation Bar (<640px): Exactly 5 items (হোম, হাজিরা, বেতন, হিসাব, আরও), height 68px + safe-area */}
       <nav
         data-testid="mobile-bottom-nav"
         aria-label="Mobile Bottom Navigation"
-        className="sm:hidden fixed bottom-0 left-0 right-0 z-40 h-[68px] bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-[#D1FAE5] dark:border-slate-800 grid grid-cols-5 items-center px-1.5 no-print shadow-[0_-6px_24px_-8px_rgba(6,78,59,0.12)]"
+        className="sm:hidden fixed bottom-0 left-0 right-0 z-40 h-[calc(68px+env(safe-area-inset-bottom,0px))] pb-[env(safe-area-inset-bottom,0px)] bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-[#D1FAE5] dark:border-slate-800 grid grid-cols-5 items-center px-1.5 no-print shadow-[0_-6px_24px_-8px_rgba(6,78,59,0.12)]"
       >
         {mobileNavItems.map((item) => {
           const isActive = activeTab === item.id;
@@ -1847,7 +1884,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               }`}
             >
               {item.icon}
-              <span className="text-xs leading-tight mt-1 whitespace-nowrap">
+              <span className="text-[11px] min-[360px]:text-[12px] leading-tight mt-0.5 whitespace-nowrap">
                 {item.label}
               </span>
             </button>
@@ -2005,7 +2042,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         }
         moreSubView={moreSubView}
         lang={lang}
-        suppressed={isAdminModeActive}
+        suppressed={false}
         onNavigate={handleNavigate}
         onNavigateSupport={() => handleNavigate('more', 'support')}
       />

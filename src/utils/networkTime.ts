@@ -1,6 +1,6 @@
 // Accurate Online / Google Server-Synced Time Utility for Shromik Sathi
 // Ensures accurate Bangladesh Standard Time (UTC+6) even when the user's device clock or timezone is wrong.
-import { shouldFetchOnlineTime } from './offlineReadiness';
+import { shouldFetchOnlineTime } from './offlineReadiness.ts';
 
 export interface AccurateBstTimeInfo {
   hh: string;

@@ -1003,16 +1003,16 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
               />
 
               <div className="relative space-y-4">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-100">
+                <div className="flex items-center justify-between gap-2 min-w-0">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-100 whitespace-nowrap truncate min-w-0">
                     <Calendar className="w-3.5 h-3.5 shrink-0" />
-                    <span>{formatMonthLabel(selectedMonth, lang)}</span>
+                    <span className="truncate">{formatMonthLabel(selectedMonth, lang)}</span>
                   </span>
 
                   {heroSummary.hasBudget ? (
                     <span
                       data-testid="hero-budget-status-chip"
-                      className={`px-2.5 py-1 rounded-full text-[11px] font-extrabold ${
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-extrabold whitespace-nowrap shrink-0 ${
                         heroSummary.isOverBudget
                           ? 'bg-[#DC2626] text-white'
                           : heroSummary.usagePercent >= 80
@@ -1033,7 +1033,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                         : 'On Budget'}
                     </span>
                   ) : (
-                    <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-white/15 text-emerald-50">
+                    <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-white/15 text-emerald-50 whitespace-nowrap shrink-0">
                       {lang === 'bn' ? 'বাজেট সেট নেই' : 'No Budget Set'}
                     </span>
                   )}
@@ -1053,9 +1053,9 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
 
                 {/* Single Canonical Budget Row */}
                 <div className="pt-3 border-t border-white/15 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <div className="flex items-center gap-3 flex-wrap text-sm font-bold tabular-nums">
-                      <span data-testid="hero-budget-amount">
+                  <div className="flex items-center justify-between gap-2 min-w-0">
+                    <div className="flex items-center gap-x-2 gap-y-0.5 flex-wrap text-xs sm:text-sm font-bold tabular-nums min-w-0">
+                      <span data-testid="hero-budget-amount" className="whitespace-nowrap">
                         {heroSummary.hasBudget
                           ? lang === 'bn'
                             ? `বাজেট ${formatMoneySafe(heroSummary.budget, lang)}`
@@ -1071,7 +1071,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                           {heroSummary.isOverBudget ? (
                             <span
                               data-testid="hero-over-budget-amount"
-                              className="inline-flex items-center gap-1 text-amber-200 font-extrabold"
+                              className="inline-flex items-center gap-1 text-amber-200 font-extrabold whitespace-nowrap"
                             >
                               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                               <span>
@@ -1081,7 +1081,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                               </span>
                             </span>
                           ) : (
-                            <span data-testid="hero-remaining-amount" className="text-emerald-100">
+                            <span data-testid="hero-remaining-amount" className="text-emerald-100 whitespace-nowrap">
                               {lang === 'bn'
                                 ? `বাকি ${formatMoneySafe(heroSummary.remaining, lang)}`
                                 : `Remaining ${formatMoneySafe(heroSummary.remaining, lang)}`}
@@ -1095,7 +1095,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                       type="button"
                       data-testid="edit-budget-trigger-btn"
                       onClick={openBudgetEditor}
-                      className="min-h-[44px] px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition-all active:scale-[0.98] cursor-pointer"
+                      className="min-h-[40px] sm:min-h-[44px] px-3 sm:px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition-all active:scale-[0.98] cursor-pointer whitespace-nowrap shrink-0"
                     >
                       <Edit2 className="w-3.5 h-3.5" />
                       <span>
@@ -1404,12 +1404,12 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
               data-testid="expense-entry-list-card"
               className="rounded-[24px] bg-white dark:bg-slate-900 p-[18px] border border-[#D1FAE5] dark:border-slate-800 shadow-[0_6px_24px_-8px_rgba(6,78,59,0.08)] space-y-3 wow-fade-rise"
             >
-              <div className="flex items-center justify-between gap-2 flex-wrap pb-2 border-b border-slate-100 dark:border-slate-800">
+              <div className="flex items-center justify-between gap-2 min-w-0 pb-2 border-b border-slate-100 dark:border-slate-800">
                 <div className="flex items-center gap-2 min-w-0">
-                  <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
+                  <h2 className="text-[15px] sm:text-base font-extrabold text-slate-900 dark:text-white truncate whitespace-nowrap">
                     {lang === 'bn' ? 'খরচের তালিকা' : 'Expense Entries'}
                   </h2>
-                  <span className="px-2 py-0.5 rounded-full bg-[#FFFBF2] dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 text-[11px] font-bold text-[#064E3B] dark:text-emerald-300 tabular-nums">
+                  <span className="px-2 py-0.5 rounded-full bg-[#FFFBF2] dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 text-[11px] font-bold text-[#064E3B] dark:text-emerald-300 tabular-nums shrink-0">
                     {formatNumber(filteredExpenses.length, lang)}
                   </span>
                 </div>
@@ -1419,12 +1419,12 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                     type="button"
                     data-testid="clear-category-filter-btn"
                     onClick={() => setSelectedCategoryFilter(null)}
-                    className="min-h-[44px] px-3 rounded-xl bg-[#D1FAE5]/70 dark:bg-emerald-950/70 text-[#064E3B] dark:text-emerald-200 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                    className="min-h-[38px] sm:min-h-[44px] px-2.5 sm:px-3 rounded-xl bg-[#D1FAE5]/70 dark:bg-emerald-950/70 text-[#064E3B] dark:text-emerald-200 text-xs font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                   >
-                    <span>
+                    <span className="truncate max-w-[120px]">
                       {getExpenseCategoryLabelLocal(selectedCategoryFilter, lang)}
                     </span>
-                    <X className="w-3.5 h-3.5" />
+                    <X className="w-3.5 h-3.5 shrink-0" />
                   </button>
                 )}
               </div>

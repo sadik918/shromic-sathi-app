@@ -33,7 +33,6 @@ import {
   Settings,
   Share2,
   ShieldAlert,
-  ShieldCheck,
   Smartphone,
   Sun,
   Trash2,
@@ -50,7 +49,6 @@ import { ExpensesView } from './ExpensesView';
 import { ContactsFactoryView } from './ContactsFactoryView';
 import { AlarmView } from './AlarmView';
 import { CalculatorView } from './CalculatorView';
-import { AdminDashboardView } from './AdminDashboardView';
 import { LoginSecurityCard } from './LoginSecurityCard';
 import { PWAInstallButton } from './PWAInstallButton';
 import { ShareAppModal } from './ShareAppModal';
@@ -747,19 +745,6 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
       icon: <Settings className="w-5 h-5 shrink-0" />,
       accentClass: 'bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-200',
     },
-    ...(isAdminUser
-      ? [
-          {
-            id: 'admin_panel' as MoreSubView,
-            labelBn: 'অ্যাডমিন ড্যাশবোর্ড',
-            labelEn: 'Admin Dashboard',
-            descBn: 'সিস্টেম পরিচালনা প্যানেল',
-            descEn: 'System administration console',
-            icon: <ShieldCheck className="w-5 h-5 shrink-0" />,
-            accentClass: 'bg-emerald-100 text-[#064E3B] dark:bg-emerald-950/80 dark:text-emerald-300',
-          },
-        ]
-      : []),
   ];
 
   const legacyLabelFallback: Partial<Record<MoreSubView, { bn: string; en: string }>> = {
@@ -787,10 +772,6 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
   const groupedDesktopSections = buildGroupedMoreNav(subTabs, isAdminUser);
 
   const openSubView = (id: MoreSubView) => {
-    if (id === 'admin_panel' && onNavigateTab) {
-      onNavigateTab('admin');
-      return;
-    }
     if ((id === 'personal_loans' || id === 'finance') && onNavigateTab) {
       onNavigateTab('expenses', id);
       return;
@@ -910,15 +891,27 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
               </section>
             ))}
 
-            {/* Quick Preferences & Actions Strip (Dark Mode toggle on mobile, Share, Install, Logout) */}
-            <section className="rounded-[24px] p-4 bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_6px_24px_-10px_rgba(6,78,59,0.08)] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+            {/* Quick Preferences & Actions Strip (Language + Dark Mode on mobile, Share, Install, Logout) */}
+            <section className="rounded-[24px] p-3.5 sm:p-4 bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_6px_24px_-10px_rgba(6,78,59,0.08)] grid grid-cols-2 lg:grid-cols-5 gap-2.5">
+              <button
+                type="button"
+                data-testid="more-menu-lang-toggle-btn"
+                onClick={() => setLang(lang === 'bn' ? 'en' : 'bn')}
+                className="min-h-[48px] px-3 sm:px-4 rounded-2xl bg-[#FFFBF2] dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 text-[13px] sm:text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center justify-between gap-1.5 sm:gap-2 cursor-pointer whitespace-nowrap min-w-0 active:scale-[0.98] transition-transform"
+              >
+                <span className="truncate">{lang === 'bn' ? 'ভাষা' : 'Language'}</span>
+                <span className="text-xs font-extrabold text-[#059669] dark:text-emerald-300 shrink-0">
+                  {lang === 'bn' ? 'বাংলা' : 'EN'}
+                </span>
+              </button>
+
               <button
                 type="button"
                 data-testid="more-menu-theme-toggle-btn"
                 onClick={toggleDarkMode}
-                className="min-h-[48px] px-4 rounded-2xl bg-[#FFFBF2] dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center justify-between gap-2 cursor-pointer whitespace-nowrap"
+                className="min-h-[48px] px-3 sm:px-4 rounded-2xl bg-[#FFFBF2] dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 text-[13px] sm:text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center justify-between gap-1.5 sm:gap-2 cursor-pointer whitespace-nowrap min-w-0 active:scale-[0.98] transition-transform"
               >
-                <span className="flex items-center gap-2">
+                <span className="flex items-center gap-1.5 sm:gap-2 min-w-0">
                   {darkMode ? (
                     <Sun className="w-4 h-4 text-amber-500 shrink-0" />
                   ) : (
@@ -941,13 +934,13 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
                 type="button"
                 data-testid="more-desktop-share-app-btn"
                 onClick={() => setIsShareModalOpen(true)}
-                className="min-h-[48px] px-4 rounded-2xl bg-teal-50/90 hover:bg-teal-100/90 dark:bg-teal-950/50 border border-teal-200/80 dark:border-teal-800/70 text-teal-800 dark:text-teal-200 text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+                className="min-h-[48px] px-3 sm:px-4 rounded-2xl bg-teal-50/90 hover:bg-teal-100/90 dark:bg-teal-950/50 border border-teal-200/80 dark:border-teal-800/70 text-teal-800 dark:text-teal-200 text-[13px] sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 sm:gap-2 transition-colors cursor-pointer whitespace-nowrap min-w-0"
               >
                 <Share2 className="w-4 h-4 shrink-0" />
-                <span>{lang === 'bn' ? 'অ্যাপ শেয়ার' : 'Share App'}</span>
+                <span className="truncate">{lang === 'bn' ? 'অ্যাপ শেয়ার' : 'Share App'}</span>
               </button>
 
-              <div className="flex items-center">
+              <div className="flex items-center min-w-0">
                 <PWAInstallButton lang={lang} variant="menu-item" />
               </div>
 
@@ -955,10 +948,10 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
                 type="button"
                 data-testid="more-menu-logout-btn"
                 onClick={() => setIsLogoutConfirmOpen(true)}
-                className="min-h-[48px] px-4 rounded-2xl bg-red-50 hover:bg-red-100 dark:bg-red-950/40 border border-red-200/80 dark:border-red-800/70 text-red-700 dark:text-red-300 text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+                className="min-h-[48px] px-3 sm:px-4 rounded-2xl bg-red-50 hover:bg-red-100 dark:bg-red-950/40 border border-red-200/80 dark:border-red-800/70 text-red-700 dark:text-red-300 text-[13px] sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 sm:gap-2 transition-colors cursor-pointer whitespace-nowrap min-w-0"
               >
                 <LogOut className="w-4 h-4 shrink-0" />
-                <span>{lang === 'bn' ? 'লগআউট' : 'Logout'}</span>
+                <span className="truncate">{lang === 'bn' ? 'লগআউট' : 'Logout'}</span>
               </button>
             </section>
           </div>
@@ -1281,13 +1274,6 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
             onBack={() => onChangeSubView('profile')}
             openRenewalTrigger={openRenewalTrigger}
           />
-        </Suspense>
-      )}
-
-      {/* 14. SUPER ADMIN DASHBOARD SUBVIEW (Strictly for sadikulislam45974@gmail.com) */}
-      {isAdminUser && activeSubView === 'admin_panel' && (
-        <Suspense fallback={<div className="py-12 text-center text-xs font-semibold text-slate-500">লোড হচ্ছে...</div>}>
-          <AdminDashboardView onExitAdmin={() => onChangeSubView('profile')} />
         </Suspense>
       )}
       </div>

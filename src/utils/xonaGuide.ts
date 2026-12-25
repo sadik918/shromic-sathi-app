@@ -58,12 +58,25 @@ export const XONA_VOICE_OPTIONS: XonaVoiceOption[] = [
 
 export const XONA_ASSISTANT_NAME_BN = 'জোনা';
 export const XONA_DEFAULT_VOICE: XonaVoiceProfileId = 'soft_female_bn';
+export const XONA_DEFAULT_WORKER_URL = 'https://shromik-sathi.sadikulislam45974.workers.dev';
+export const XONA_DAILY_WORKER_LIMIT = 25;
+
+export const XONA_WORKER_DOWN_REPLY_BN =
+  'দুঃখিত, জোনা সার্ভার এই মুহূর্তে উত্তর দিতে পারছে না। কিছুক্ষণ পর আবার চেষ্টা করুন। অ্যাপের যেকোনো ট্যাব বুঝতে উপরের কুইক বাটন চাপুন অথবা "সাপোর্ট" ট্যাবে যোগাযোগ করুন।';
+export const XONA_WORKER_DOWN_REPLY_EN =
+  'Sorry, the Xona server is temporarily unavailable. Please try again in a moment, or tap a quick chip above for instant app guidance.';
+
+export const XONA_DAILY_LIMIT_REPLY_BN =
+  'আজকের জন্য আপনার জোনা প্রশ্ন সীমা (২৫টি) শেষ হয়েছে। আগামীকাল আবার নতুন প্রশ্ন করতে পারবেন। তবে অ্যাপের কুইক গাইড ও হিসাব-সংরক্ষণের কমান্ড এখনো ব্যবহার করতে পারবেন!';
+export const XONA_DAILY_LIMIT_REPLY_EN =
+  'You have reached today’s Xona question limit (25). You can ask new questions again tomorrow — quick tab guides and action commands still work anytime!';
 
 export interface XonaPublicConfig {
   enabled: boolean;
   assistantNameBn: string;
   voiceProfile: XonaVoiceProfileId;
   hasExternalAi: boolean;
+  workerUrl?: string;
   updatedAt: string | null;
 }
 
@@ -79,7 +92,7 @@ export interface XonaAdminStatus {
   lastTestMessageEn: string;
   lastTestedAt: string | null;
   updatedAt: string | null;
-  persistenceMode: 'env_and_runtime' | 'runtime_memory';
+  persistenceMode: 'env_and_runtime' | 'runtime_memory' | 'firestore';
 }
 
 export interface XonaTabGuide {

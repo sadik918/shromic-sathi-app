@@ -14,6 +14,7 @@ import type {
   WorkerContact,
   WorkerProfile,
 } from '../types';
+import { getCurrentMonthISO, getTodayISO } from './calculations';
 
 export const DEMO_STORAGE_KEY = 'shromik_sathi_isolated_demo_v1';
 export const PUBLIC_DEMO_CONFIG_KEY = 'shromik_sathi_public_demo_config_v1';
@@ -1029,7 +1030,7 @@ export function createEmptyUserStore(uid: string, fullName: string): DemoStoreSt
     designation: '',
     employeeId: '',
     employmentType: 'permanent',
-    joiningDate: new Date().toISOString().slice(0, 10),
+    joiningDate: getTodayISO(),
     salaryGrade: '',
     basicSalary: 0,
     houseRentAllowance: 0,
@@ -1063,7 +1064,7 @@ export function createEmptyUserStore(uid: string, fullName: string): DemoStoreSt
     weeklyHolidayDay: 'friday',
     expectedPayDay: 7,
     monthlyBudgetTarget: 0,
-    effectiveFrom: new Date().toISOString().slice(0, 7) + '-01',
+    effectiveFrom: `${getCurrentMonthISO()}-01`,
     language: 'bn',
     privacyConsent: true,
   };

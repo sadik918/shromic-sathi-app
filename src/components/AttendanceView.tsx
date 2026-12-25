@@ -1476,15 +1476,15 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         data-testid="attendance-summary-card"
         className="rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_6px_22px_-10px_rgba(6,78,59,0.12)] space-y-3.5 wow-fade-rise"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex items-center justify-between gap-2 flex-nowrap min-w-0">
           {/* Month Pill Switcher */}
-          <div className="inline-flex items-center gap-1 rounded-full bg-[#FFFBF2] dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 p-1">
+          <div className="inline-flex items-center gap-1 rounded-full bg-[#FFFBF2] dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 p-1 min-w-0 shrink">
             <button
               type="button"
               data-testid="attendance-prev-month-btn"
               onClick={() => setSelectedMonth(stepMonthISO(selectedMonth, -1))}
               aria-label={lang === 'bn' ? 'আগের মাস' : 'Previous month'}
-              className="lg:hidden w-9 h-9 rounded-full hover:bg-[#D1FAE5]/60 dark:hover:bg-slate-700 flex items-center justify-center text-[#064E3B] dark:text-emerald-300 transition-colors cursor-pointer"
+              className="hidden w-9 h-9 rounded-full hover:bg-[#D1FAE5]/60 dark:hover:bg-slate-700 items-center justify-center text-[#064E3B] dark:text-emerald-300 transition-colors cursor-pointer"
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
@@ -1499,7 +1499,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               data-testid="attendance-next-month-btn"
               onClick={() => setSelectedMonth(stepMonthISO(selectedMonth, 1))}
               aria-label={lang === 'bn' ? 'পরের মাস' : 'Next month'}
-              className="lg:hidden w-9 h-9 rounded-full hover:bg-[#D1FAE5]/60 dark:hover:bg-slate-700 flex items-center justify-center text-[#064E3B] dark:text-emerald-300 transition-colors cursor-pointer"
+              className="hidden w-9 h-9 rounded-full hover:bg-[#D1FAE5]/60 dark:hover:bg-slate-700 items-center justify-center text-[#064E3B] dark:text-emerald-300 transition-colors cursor-pointer"
             >
               <ChevronRight className="w-4 h-4" />
             </button>
@@ -1519,15 +1519,15 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         </div>
 
         {/* Single Canonical 4-Stat Summary Strip */}
-        <div className="ss-kpi-grid">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
           <div
             data-testid="attendance-stat-present"
-            className="rounded-2xl bg-[#FFFBF2] dark:bg-slate-800/70 border border-[#D1FAE5] dark:border-slate-700 p-3"
+            className="rounded-2xl bg-[#FFFBF2] dark:bg-slate-800/70 border border-[#D1FAE5] dark:border-slate-700 p-3 min-w-0"
           >
-            <span className="text-xs font-bold text-slate-600 dark:text-slate-400 block">
+            <span className="text-xs font-bold text-slate-600 dark:text-slate-400 block truncate">
               {lang === 'bn' ? 'উপস্থিত' : 'Present'}
             </span>
-            <span className="text-xl font-extrabold text-[#064E3B] dark:text-emerald-300 tabular-nums mt-0.5 block">
+            <span className="text-xl font-extrabold text-[#064E3B] dark:text-emerald-300 tabular-nums mt-0.5 block whitespace-nowrap">
               {formatNumber(summary.presentDays, lang)}{' '}
               <span className="text-xs font-bold">{lang === 'bn' ? 'দিন' : 'd'}</span>
             </span>
@@ -1535,13 +1535,13 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
           <div
             data-testid="attendance-stat-absent"
-            className="rounded-2xl bg-[#FFFBF2] dark:bg-slate-800/70 border border-[#D1FAE5] dark:border-slate-700 p-3"
+            className="rounded-2xl bg-[#FFFBF2] dark:bg-slate-800/70 border border-[#D1FAE5] dark:border-slate-700 p-3 min-w-0"
           >
-            <span className="text-xs font-bold text-slate-600 dark:text-slate-400 block">
+            <span className="text-xs font-bold text-slate-600 dark:text-slate-400 block truncate">
               {lang === 'bn' ? 'অনুপস্থিত' : 'Absent'}
             </span>
             <span
-              className={`text-xl font-extrabold tabular-nums mt-0.5 block ${
+              className={`text-xl font-extrabold tabular-nums mt-0.5 block whitespace-nowrap ${
                 summary.absentDays > 0
                   ? 'text-[#DC2626] dark:text-rose-400'
                   : 'text-slate-800 dark:text-slate-200'
@@ -1554,12 +1554,12 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
           <div
             data-testid="attendance-stat-holiday"
-            className="rounded-2xl bg-[#FFFBF2] dark:bg-slate-800/70 border border-[#D1FAE5] dark:border-slate-700 p-3"
+            className="rounded-2xl bg-[#FFFBF2] dark:bg-slate-800/70 border border-[#D1FAE5] dark:border-slate-700 p-3 min-w-0"
           >
-            <span className="text-xs font-bold text-slate-600 dark:text-slate-400 block">
+            <span className="text-xs font-bold text-slate-600 dark:text-slate-400 block truncate">
               {lang === 'bn' ? 'ছুটি' : 'Holiday / Leave'}
             </span>
-            <span className="text-xl font-extrabold text-[#F59E0B] dark:text-amber-400 tabular-nums mt-0.5 block">
+            <span className="text-xl font-extrabold text-[#F59E0B] dark:text-amber-400 tabular-nums mt-0.5 block whitespace-nowrap">
               {formatNumber(summary.holidayLeaveDays, lang)}{' '}
               <span className="text-xs font-bold">{lang === 'bn' ? 'দিন' : 'd'}</span>
             </span>
@@ -1567,12 +1567,12 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
           <div
             data-testid="attendance-stat-ot"
-            className="rounded-2xl bg-[#FFFBF2] dark:bg-slate-800/70 border border-[#D1FAE5] dark:border-slate-700 p-3"
+            className="rounded-2xl bg-[#FFFBF2] dark:bg-slate-800/70 border border-[#D1FAE5] dark:border-slate-700 p-3 min-w-0"
           >
-            <span className="text-xs font-bold text-slate-600 dark:text-slate-400 block">
+            <span className="text-xs font-bold text-slate-600 dark:text-slate-400 block truncate">
               {lang === 'bn' ? 'ওভারটাইম ঘণ্টা' : 'OT Hours'}
             </span>
-            <span className="text-xl font-extrabold text-[#059669] dark:text-emerald-400 tabular-nums mt-0.5 block">
+            <span className="text-xl font-extrabold text-[#059669] dark:text-emerald-400 tabular-nums mt-0.5 block whitespace-nowrap">
               {formatNumber(summary.otHours, lang, 1)}{' '}
               <span className="text-xs font-bold">{lang === 'bn' ? 'ঘণ্টা' : 'hrs'}</span>
             </span>
@@ -1585,10 +1585,10 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           className="rounded-2xl px-3.5 py-2.5 bg-[#FFFBF2] dark:bg-slate-800/60 border border-[#D1FAE5] dark:border-slate-700"
         >
           {!bonusState.isEnabled ? (
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-sm font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-2">
+            <div className="flex items-center justify-between gap-2 min-w-0">
+              <span className="text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-2 min-w-0">
                 <Award className="w-4 h-4 text-slate-400 shrink-0" />
-                <span>
+                <span className="truncate">
                   {lang === 'bn' ? 'হাজিরা বোনাস বন্ধ আছে' : 'Attendance bonus is off'}
                 </span>
               </span>
@@ -1596,7 +1596,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 <button
                   type="button"
                   onClick={onOpenSettings}
-                  className="text-xs font-bold text-[#064E3B] dark:text-emerald-300 hover:underline cursor-pointer"
+                  className="text-xs font-bold text-[#064E3B] dark:text-emerald-300 hover:underline cursor-pointer whitespace-nowrap shrink-0"
                 >
                   {lang === 'bn' ? 'সেটিংসে চালু করুন' : 'Enable in Settings'}
                 </button>
@@ -1604,8 +1604,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
             </div>
           ) : (
             <div className="space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2">
+              <div className="flex items-center justify-between gap-2 min-w-0">
+                <span className="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5 sm:gap-2 min-w-0">
                   <Award
                     className={`w-4 h-4 shrink-0 ${
                       bonusState.status === 'lost'
@@ -1615,14 +1615,14 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                         : 'text-[#059669]'
                     }`}
                   />
-                  <span>
+                  <span className="truncate tabular-nums">
                     {lang === 'bn'
                       ? `হাজিরা বোনাস: ${formatBDT(bonusState.bonusAmount, 'bn')}`
                       : `Attendance Bonus: ${formatBDT(bonusState.bonusAmount, 'en')}`}
                   </span>
                 </span>
                 <span
-                  className={`px-2.5 py-0.5 rounded-full text-xs font-extrabold ${
+                  className={`px-2.5 py-0.5 rounded-full text-xs font-extrabold whitespace-nowrap shrink-0 ${
                     bonusState.status === 'lost'
                       ? 'bg-rose-100 text-[#DC2626] dark:bg-rose-950/80 dark:text-rose-300'
                       : bonusState.status === 'at_risk'
@@ -1713,26 +1713,26 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
             data-testid="attendance-calendar-card"
             className="rounded-[24px] p-3 sm:p-[18px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_6px_22px_-10px_rgba(6,78,59,0.12)] space-y-3 wow-fade-rise"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
-                <Calendar className="w-4 h-4 text-[#059669]" />
-                <span>{lang === 'bn' ? 'মাসিক হাজিরা ক্যালেন্ডার' : 'Monthly Calendar'}</span>
+            <div className="flex items-center justify-between gap-2 min-w-0">
+              <h2 className="text-[14px] sm:text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
+                <Calendar className="w-4 h-4 text-[#059669] shrink-0" />
+                <span className="truncate">{lang === 'bn' ? 'মাসিক হাজিরা ক্যালেন্ডার' : 'Monthly Calendar'}</span>
               </h2>
               <button
                 type="button"
                 data-testid="mark-today-attendance-btn"
                 onClick={() => openDaySheet(getDefaultDateForMonth(selectedMonth, todayISO))}
-                className="min-h-[44px] px-4 rounded-2xl bg-gradient-to-r from-[#064E3B] to-[#059669] text-white text-sm font-bold inline-flex items-center gap-1.5 shadow-xs hover:opacity-95 active:scale-[0.98] transition-all cursor-pointer"
+                className="min-h-[40px] sm:min-h-[44px] px-3 sm:px-4 rounded-2xl bg-gradient-to-r from-[#064E3B] to-[#059669] text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1 sm:gap-1.5 shadow-xs hover:opacity-95 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap shrink-0"
               >
-                <Plus className="w-4 h-4" />
+                <Plus className="w-4 h-4 shrink-0" />
                 <span>
                   {selectedMonth === currentMonthISO
                     ? lang === 'bn'
                       ? 'আজকের হাজিরা দিন'
-                      : "Mark Today's Duty"
+                      : "Mark Today"
                     : lang === 'bn'
                     ? 'হাজিরা দিন'
-                    : 'Mark Attendance'}
+                    : 'Mark Duty'}
                 </span>
               </button>
             </div>

@@ -757,18 +757,21 @@ export interface MissingDateEntry {
   existingOtHours?: number;
 }
 
+const DHAKA_UTC_OFFSET_MS = 6 * 60 * 60 * 1000;
+
 /**
- * Returns the real-time local date as YYYY-MM-DD (e.g., 2026-10-27).
+ * Returns the real-time date in Asia/Dhaka (UTC+6) as YYYY-MM-DD (e.g., 2026-12-25).
  */
 export function getTodayISO(now: Date = new Date()): string {
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
+  const dhakaShifted = new Date(now.getTime() + DHAKA_UTC_OFFSET_MS);
+  const y = dhakaShifted.getUTCFullYear();
+  const m = String(dhakaShifted.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(dhakaShifted.getUTCDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
 }
 
 /**
- * Returns the real-time current month as YYYY-MM (e.g., 2026-10).
+ * Returns the real-time current month in Asia/Dhaka (UTC+6) as YYYY-MM (e.g., 2026-12).
  */
 export function getCurrentMonthISO(todayISO: string = getTodayISO()): string {
   return todayISO.slice(0, 7);

@@ -15,7 +15,6 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { auth } from '../firebase';
 import type { Language } from '../types';
 import type { AdminAuditLog } from '../utils/adminLogic';
 import { toBengaliDigits } from '../utils/calculations';
@@ -25,6 +24,14 @@ import {
   type ExtraIntegrationAdminStatus,
   type ExtraIntegrationId,
 } from '../utils/integrationsHub';
+import {
+  classifyIntegrationError,
+  disconnectIntegrationClient,
+  fetchExtraIntegrationClient,
+  sanitizeIntegrationAuditReason,
+  saveExtraIntegrationClient,
+  testExtraIntegrationClient,
+} from '../utils/integrationsFirestoreClient';
 
 interface AdminExtraIntegrationTabProps {
   integrationId: ExtraIntegrationId;
@@ -77,19 +84,14 @@ export const AdminExtraIntegrationTab: React.FC<AdminExtraIntegrationTabProps> =
     showErrorRef.current = showError;
   }, [showError]);
 
-  const getBearerHeader = useCallback(async (): Promise<Record<string, string>> => {
-    const token = await auth.currentUser?.getIdToken().catch(() => null);
-    return token ? { Authorization: `Bearer ${token}` } : {};
-  }, []);
-
   const hydrateFromStatus = useCallback((st: ExtraIntegrationAdminStatus) => {
     setStatus(st);
     setEnabledDraft(st.enabled);
     setApiBaseUrlDraft(st.apiBaseUrl);
     setApiKeyDraft('');
     setSecondaryDraft(st.secondaryValue);
-    setIsLocked(Boolean(st.hasApiKey || st.apiBaseUrl));
-  }, []);
+    setIsLocked(readOnly || Boolean(st.hasApiKey || st.apiBaseUrl));
+  }, [readOnly]);
 
   const loadConfig = useCallback(async (opts?: { manual?: boolean }) => {
     const seq = ++fetchSeqRef.current;
@@ -99,36 +101,32 @@ export const AdminExtraIntegrationTab: React.FC<AdminExtraIntegrationTabProps> =
     }
     setLoading(true);
     try {
-      const headers = await getBearerHeader();
-      const resp = await fetch(`/api/admin/integrations/extra/${integrationId}/config`, {
-        headers,
-        cache: 'no-store',
+      const nextStatus = await fetchExtraIntegrationClient(integrationId, {
+        lang,
+        readOnly,
+        recordAudit,
       });
       if (seq !== fetchSeqRef.current) return;
-      const data = await resp.json().catch(() => ({}));
-      if (resp.ok && data.ok && data.status) {
-        setLoadError(null);
-        hasReportedRef.current = false;
-        hydrateFromStatus(data.status);
-      } else {
-        const msg = isBn
-          ? data.messageBn || `${displayName} কনফিগারেশন লোড করা যায়নি।`
-          : 'Failed to load integration config.';
-        setLoadError(msg);
-        if (!hasReportedRef.current) {
-          hasReportedRef.current = true;
-          showErrorRef.current(msg);
-        }
-      }
-    } catch {
+      setLoadError(null);
+      hasReportedRef.current = false;
+      hydrateFromStatus(nextStatus);
+    } catch (err) {
       if (seq !== fetchSeqRef.current) return;
-      setLoadError(isBn ? 'সার্ভারের সাথে সংযোগ ব্যর্থ হয়েছে।' : 'Could not reach server.');
+      const msg = classifyIntegrationError(err, lang, {
+        bn: `${displayName} কনফিগারেশন লোড করা যায়নি।`,
+        en: `Failed to load ${displayName} config.`,
+      }).message;
+      setLoadError(msg);
+      if (!hasReportedRef.current) {
+        hasReportedRef.current = true;
+        showErrorRef.current(msg);
+      }
     } finally {
       if (seq === fetchSeqRef.current) {
         setLoading(false);
       }
     }
-  }, [displayName, getBearerHeader, hydrateFromStatus, integrationId, isBn]);
+  }, [displayName, hydrateFromStatus, integrationId, lang, readOnly, recordAudit]);
 
   useEffect(() => {
     void loadConfig();
@@ -138,40 +136,39 @@ export const AdminExtraIntegrationTab: React.FC<AdminExtraIntegrationTabProps> =
     if (readOnly || saving) return;
     setSaving(true);
     try {
-      const headers = await getBearerHeader();
-      const resp = await fetch(`/api/admin/integrations/extra/${integrationId}/config`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json', ...headers },
-        body: JSON.stringify({
+      const nextStatus = await saveExtraIntegrationClient(integrationId, {
+        lang,
+        readOnly,
+        payload: {
           enabled: enabledDraft,
           apiBaseUrl: apiBaseUrlDraft.trim(),
           apiKey: apiKeyDraft.trim() || undefined,
           secondaryValue: secondaryDraft.trim(),
-        }),
+        },
+        recordAudit,
       });
-      const data = await resp.json().catch(() => ({}));
-      if (resp.ok && data.ok && data.status) {
-        hydrateFromStatus(data.status);
-        showToast(
-          isBn ? `${displayName} সেটিংস নিরাপদে সংরক্ষিত হয়েছে।` : `${displayName} saved safely.`
-        );
-        recordAudit?.({
-          actionType: 'config_updated',
-          targetId: integrationId,
-          targetLabel: displayName,
-          outcome: 'success',
-          reason: `Updated ${displayName} config (enabled=${enabledDraft})`,
-        });
-        onStatusChanged?.();
-      } else {
-        showError(
-          isBn
-            ? data.messageBn || 'সংরক্ষণ করা যায়নি।'
-            : data.messageEn || 'Could not save settings.'
-        );
-      }
-    } catch {
-      showError(isBn ? 'সংরক্ষণ করতে সমস্যা হয়েছে।' : 'Save failed.');
+      hydrateFromStatus(nextStatus);
+      showToast(
+        isBn ? `${displayName} সেটিংস নিরাপদে সংরক্ষিত হয়েছে।` : `${displayName} saved safely.`
+      );
+      recordAudit?.({
+        actionType: 'config_updated',
+        targetId: integrationId,
+        targetLabel: displayName,
+        outcome: 'success',
+        reason: sanitizeIntegrationAuditReason(
+          `Updated ${displayName} config (enabled=${nextStatus.enabled})`,
+          [apiKeyDraft]
+        ),
+      });
+      onStatusChanged?.();
+    } catch (err) {
+      showError(
+        classifyIntegrationError(err, lang, {
+          bn: `${displayName} সেটিংস সংরক্ষণ করা যায়নি।`,
+          en: `Could not save ${displayName} settings.`,
+        }).message
+      );
     } finally {
       setSaving(false);
     }
@@ -187,28 +184,28 @@ export const AdminExtraIntegrationTab: React.FC<AdminExtraIntegrationTabProps> =
   };
 
   const handleTest = async () => {
-    if (testing) return;
+    if (readOnly || testing) return;
     setTesting(true);
     try {
-      const headers = await getBearerHeader();
-      const resp = await fetch(`/api/admin/integrations/extra/${integrationId}/test`, {
-        method: 'POST',
-        headers,
+      const nextStatus = await testExtraIntegrationClient(integrationId, {
+        lang,
+        readOnly,
+        recordAudit,
       });
-      const data = await resp.json().catch(() => ({}));
-      if (data.status) {
-        setStatus(data.status);
-        onStatusChanged?.();
-        if (data.ok) {
-          showToast(isBn ? data.status.lastTestMessageBn : data.status.lastTestMessageEn);
-        } else {
-          showError(isBn ? data.status.lastTestMessageBn : data.status.lastTestMessageEn);
-        }
+      setStatus(nextStatus);
+      onStatusChanged?.();
+      if (nextStatus.lastTestStatus === 'ok') {
+        showToast(isBn ? nextStatus.lastTestMessageBn : nextStatus.lastTestMessageEn);
       } else {
-        showError(isBn ? 'সংযোগ পরীক্ষা ব্যর্থ হয়েছে।' : 'Connection test failed.');
+        showError(isBn ? nextStatus.lastTestMessageBn : nextStatus.lastTestMessageEn);
       }
-    } catch {
-      showError(isBn ? 'টেস্ট অনুরোধ ব্যর্থ হয়েছে।' : 'Test request failed.');
+    } catch (err) {
+      showError(
+        classifyIntegrationError(err, lang, {
+          bn: `${displayName} সংযোগ পরীক্ষা ব্যর্থ হয়েছে।`,
+          en: `${displayName} connection test failed.`,
+        }).message
+      );
     } finally {
       setTesting(false);
     }
@@ -218,28 +215,29 @@ export const AdminExtraIntegrationTab: React.FC<AdminExtraIntegrationTabProps> =
     if (readOnly || disconnecting) return;
     setDisconnecting(true);
     try {
-      const headers = await getBearerHeader();
-      const resp = await fetch(`/api/admin/integrations/${integrationId}/disconnect`, {
-        method: 'POST',
-        headers,
+      await disconnectIntegrationClient(integrationId, {
+        lang,
+        readOnly,
+        recordAudit,
       });
-      if (resp.ok) {
-        setDisconnectConfirm(false);
-        await loadConfig();
-        showToast(isBn ? `${displayName} ডিসকানেক্ট করা হয়েছে।` : `${displayName} disconnected.`);
-        recordAudit?.({
-          actionType: 'config_updated',
-          targetId: integrationId,
-          targetLabel: displayName,
-          outcome: 'success',
-          reason: `Disconnected ${displayName} and cleared credentials`,
-        });
-        onStatusChanged?.();
-      } else {
-        showError(isBn ? 'ডিসকানেক্ট করা যায়নি।' : 'Disconnect failed.');
-      }
-    } catch {
-      showError(isBn ? 'ডিসকানেক্ট করতে সমস্যা হয়েছে।' : 'Disconnect error.');
+      setDisconnectConfirm(false);
+      await loadConfig();
+      showToast(isBn ? `${displayName} ডিসকানেক্ট করা হয়েছে।` : `${displayName} disconnected.`);
+      recordAudit?.({
+        actionType: 'config_updated',
+        targetId: integrationId,
+        targetLabel: displayName,
+        outcome: 'success',
+        reason: `Disconnected ${displayName} and cleared credentials`,
+      });
+      onStatusChanged?.();
+    } catch (err) {
+      showError(
+        classifyIntegrationError(err, lang, {
+          bn: `${displayName} ডিসকানেক্ট করা যায়নি।`,
+          en: `Failed to disconnect ${displayName}.`,
+        }).message
+      );
     } finally {
       setDisconnecting(false);
     }
@@ -498,7 +496,11 @@ export const AdminExtraIntegrationTab: React.FC<AdminExtraIntegrationTabProps> =
                   ? 'যেমন: আপনার API কী এখানে দিন'
                   : 'Paste your API key once'
               }
-              value={apiKeyDraft}
+              value={
+                isLocked && status?.hasApiKey
+                  ? status.apiKeyMasked
+                  : apiKeyDraft
+              }
               onChange={(e) => setApiKeyDraft(e.target.value)}
               className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 disabled:bg-slate-50 dark:disabled:bg-slate-800/50 text-[14px] text-slate-900 dark:text-white"
             />

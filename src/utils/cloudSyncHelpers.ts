@@ -185,17 +185,49 @@ export function getBstTodayISO(nowMs?: number): string {
   return getAccurateBstNow().dateISO;
 }
 
+export function isAllowlistedOwnerEmail(email: string | null | undefined): boolean {
+  const clean = (email || '').trim().toLowerCase();
+  return Boolean(clean) && clean === PRIMARY_SUPER_ADMIN_EMAIL.toLowerCase();
+}
+
+export function isGoogleAuthUser(
+  user: { providerData?: Array<{ providerId?: string | null }> | null; authProvider?: string | null } | null | undefined
+): boolean {
+  if (!user) return false;
+  if (user.authProvider === 'google.com') return true;
+  if (Array.isArray(user.providerData)) {
+    return user.providerData.some((p) => p?.providerId === 'google.com');
+  }
+  return false;
+}
+
+export function isSuperAdminRoleRecord(data: Record<string, unknown> | null | undefined): boolean {
+  if (!data || typeof data !== 'object') return false;
+  if (data.super_admin === true || data.superAdmin === true) return true;
+  const roleVal = typeof data.role === 'string' ? data.role.trim() : '';
+  return roleVal === 'super_admin' || roleVal === 'superAdmin' || roleVal === 'SUPER_ADMIN';
+}
+
 export function isStrictAdminSession(
-  user: { email?: string | null; emailVerified?: boolean } | null | undefined,
+  user: {
+    email?: string | null;
+    emailVerified?: boolean;
+    providerData?: Array<{ providerId?: string | null }> | null;
+    authProvider?: string | null;
+  } | null | undefined,
   isReadOnlyDemo = false
 ): boolean {
   if (isReadOnlyDemo || !user) return false;
-  const email = (user.email || '').trim().toLowerCase();
-  return email === PRIMARY_SUPER_ADMIN_EMAIL.toLowerCase() && user.emailVerified === true;
+  return isAllowlistedOwnerEmail(user.email);
 }
 
 export function resolveVerifiedAdminSession(params: {
-  user?: { email?: string | null; emailVerified?: boolean } | null;
+  user?: {
+    email?: string | null;
+    emailVerified?: boolean;
+    providerData?: Array<{ providerId?: string | null }> | null;
+    authProvider?: string | null;
+  } | null;
   isReadOnlyDemo?: boolean;
   hasAdminsDoc?: boolean;
 }): boolean {
@@ -204,7 +236,8 @@ export function resolveVerifiedAdminSession(params: {
   const email = (user.email || '').trim().toLowerCase();
   if (email === 'demo@therate.gmail.com') return false;
   if (isStrictAdminSession(user, isReadOnlyDemo)) return true;
-  return Boolean(hasAdminsDoc && user.emailVerified === true);
+  const verifiedOrGoogle = user.emailVerified === true || isGoogleAuthUser(user);
+  return Boolean(hasAdminsDoc && verifiedOrGoogle);
 }
 
 export function resolveAuthProvider(

@@ -174,6 +174,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ onOpenAttendance }) =>
   );
   const [customStart, setCustomStart] = useState<string>(`${currentMonthISO}-01`);
   const [customEnd, setCustomEnd] = useState<string>(todayISO);
+  useEffect(() => {
+    const nextYear = Number(selectedMonth.slice(0, 4)) || currentYear;
+    setActiveYear(nextYear);
+  }, [selectedMonth, currentYear]);
+  useEffect(() => {
+    setCustomEnd((prev) => (!prev || prev > todayISO ? todayISO : prev));
+  }, [todayISO]);
   const [selectedBarMonth, setSelectedBarMonth] = useState<string | null>(null);
   const [chartMounted, setChartMounted] = useState(false);
 
@@ -804,7 +811,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ onOpenAttendance }) =>
               <BarChart3 className="w-5 h-5 text-[#059669] dark:text-emerald-400" aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              <h1 className="text-[19px] sm:text-[21px] font-extrabold text-[#064E3B] dark:text-white leading-tight">
+              <h1 className="text-[18px] sm:text-[21px] font-extrabold text-[#064E3B] dark:text-white leading-tight truncate">
                 {isBn ? 'রিপোর্ট ও বিশ্লেষণ' : 'Reports & Analytics'}
               </h1>
               <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
@@ -841,7 +848,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ onOpenAttendance }) =>
         <div
           role="tablist"
           aria-label={isBn ? 'সময়কাল নির্বাচন' : 'Select period'}
-          className="grid grid-cols-2 sm:grid-cols-4 gap-2"
+          className="flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:grid sm:grid-cols-4 sm:gap-2"
         >
           {(
             [
@@ -860,7 +867,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ onOpenAttendance }) =>
                 aria-selected={active}
                 data-testid={`reports-period-${item.id}`}
                 onClick={() => handleSelectPeriod(item.id)}
-                className={`min-h-[46px] px-3 rounded-[14px] text-[14px] font-bold border transition-all cursor-pointer ${
+                className={`min-h-[44px] sm:min-h-[46px] px-3 rounded-[14px] text-[13px] sm:text-[14px] font-bold border transition-all cursor-pointer whitespace-nowrap shrink-0 flex-1 ${
                   active
                     ? 'bg-[#064E3B] border-[#064E3B] text-white shadow-[0_4px_12px_rgba(6,78,59,0.2)] dark:bg-emerald-600 dark:border-emerald-600'
                     : 'bg-[#FFFBF2] border-[#D1FAE5] text-[#374151] hover:bg-[#ECFDF5] dark:bg-slate-800 dark:border-slate-700 dark:text-slate-200'
@@ -874,18 +881,18 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ onOpenAttendance }) =>
 
         {/* Active month display synced read-only from global header month (no duplicate stepper) */}
         {(periodMode === 'this_month' || periodMode === 'last_month') && (
-          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#FFFBF2] dark:bg-slate-800/60 border border-[#D1FAE5]/80 dark:border-slate-700">
+          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#FFFBF2] dark:bg-slate-800/60 border border-[#D1FAE5]/80 dark:border-slate-700 min-w-0">
             <p
               data-testid="reports-active-month-label"
-              className="text-[14px] font-bold text-[#064E3B] dark:text-emerald-300 flex items-center gap-1.5"
+              className="text-[13px] sm:text-[14px] font-bold text-[#064E3B] dark:text-emerald-300 flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
-              <Calendar className="w-4 h-4 text-[#059669]" aria-hidden="true" />
+              <Calendar className="w-4 h-4 text-[#059669] shrink-0" aria-hidden="true" />
               <span>{formatMonthLabel(effectiveMonth, lang)}</span>
             </p>
-            <p className="text-xs text-slate-600 dark:text-slate-400">
+            <p className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-400 truncate text-right min-w-0">
               {isBn
-                ? 'মাস বদলাতে উপরের হেডার ব্যবহার করুন'
-                : 'Use the top header to switch months'}
+                ? 'মাস বদলাতে উপরের মাস বাটন ব্যবহার করুন'
+                : 'Use the month selector above to switch months'}
             </p>
           </div>
         )}
@@ -993,13 +1000,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ onOpenAttendance }) =>
             background: 'linear-gradient(135deg, #064E3B 0%, #047857 58%, #059669 100%)',
           }}
         >
-          <div className="flex flex-wrap items-center justify-between gap-2 text-emerald-100 text-[13px] sm:text-[14px] font-semibold">
-            <span className="flex items-center gap-1.5">
+          <div className="flex items-center justify-between gap-2 text-emerald-100 text-[13px] sm:text-[14px] font-semibold min-w-0">
+            <span className="flex items-center gap-1.5 min-w-0 truncate">
               <Wallet className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>{activeHero.label}</span>
+              <span className="truncate">{activeHero.label}</span>
             </span>
             {!isLoading && activeHero.hasRealData && (
-              <span className="px-2.5 py-0.5 rounded-full bg-white/15 text-emerald-50 text-xs font-bold">
+              <span className="px-2.5 py-0.5 rounded-full bg-white/15 text-emerald-50 text-xs font-bold whitespace-nowrap shrink-0">
                 {activeHero.totalDaysLabel}
               </span>
             )}
@@ -1029,19 +1036,19 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ onOpenAttendance }) =>
               >
                 {formatBDT(animatedHeroNet, lang)}
               </p>
-              <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[14px] text-emerald-50 tabular-nums pt-1">
-                <span>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs min-[380px]:text-[14px] text-emerald-50 tabular-nums pt-1">
+                <span className="whitespace-nowrap">
                   {isBn ? 'গৃহীত' : 'Received'}:{' '}
                   <strong data-testid="reports-hero-received" className="text-white">
                     {formatBDT(activeHero.received, lang)}
                   </strong>
                 </span>
                 {activeHero.overpaid > 0 ? (
-                  <span className="text-amber-200 font-bold">
+                  <span className="text-amber-200 font-bold whitespace-nowrap">
                     {isBn ? 'অতিরিক্ত প্রাপ্ত' : 'Overpaid'}: {formatBDT(activeHero.overpaid, lang)}
                   </span>
                 ) : (
-                  <span>
+                  <span className="whitespace-nowrap">
                     {isBn ? 'বাকি' : 'Due'}:{' '}
                     <strong data-testid="reports-hero-due" className="text-white">
                       {formatBDT(activeHero.due, lang)}
@@ -1054,17 +1061,17 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ onOpenAttendance }) =>
         </section>
 
         {/* Smart Quick KPI Strip */}
-        <div className="grid grid-cols-1 min-[420px]:grid-cols-3 min-[1120px]:grid-cols-1 gap-2.5">
-          <div className="rounded-[20px] p-3.5 bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_4px_16px_rgba(6,78,59,0.04)] flex flex-col lg:flex-row lg:items-center lg:justify-between gap-1">
-            <div className="flex items-center gap-2 text-xs font-bold text-[#065F46] dark:text-emerald-300">
-              <CalendarCheck className="w-4 h-4 text-[#059669] shrink-0" aria-hidden="true" />
-              <span className="truncate">{isBn ? 'উপস্থিতি হার' : 'Attendance'}</span>
+        <div className="grid grid-cols-3 min-[1120px]:grid-cols-1 gap-2 sm:gap-2.5">
+          <div className="rounded-[20px] p-2.5 sm:p-3.5 bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_4px_16px_rgba(6,78,59,0.04)] flex flex-col lg:flex-row lg:items-center lg:justify-between gap-1 min-w-0">
+            <div className="flex items-center gap-1 sm:gap-2 text-[11px] sm:text-xs font-bold text-[#065F46] dark:text-emerald-300 min-w-0">
+              <CalendarCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#059669] shrink-0" aria-hidden="true" />
+              <span className="truncate">{isBn ? 'উপস্থিতি' : 'Attend.'}</span>
             </div>
-            <div className="lg:text-right tabular-nums">
-              <p className="text-[17px] sm:text-[18px] font-extrabold text-[#064E3B] dark:text-white leading-tight">
+            <div className="lg:text-right tabular-nums min-w-0">
+              <p className="text-[15px] sm:text-[18px] font-extrabold text-[#064E3B] dark:text-white leading-tight whitespace-nowrap truncate">
                 {attendanceRate !== null ? `${fmtNum(attendanceRate)}%` : '—'}
               </p>
-              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+              <p className="text-[10px] sm:text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">
                 {isBn
                   ? `${fmtNum(activeHero.presentDays)} উপস্থিত`
                   : `${activeHero.presentDays} present`}
@@ -1072,40 +1079,40 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ onOpenAttendance }) =>
             </div>
           </div>
 
-          <div className="rounded-[20px] p-3.5 bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_4px_16px_rgba(6,78,59,0.04)] flex flex-col lg:flex-row lg:items-center lg:justify-between gap-1">
-            <div className="flex items-center gap-2 text-xs font-bold text-amber-800 dark:text-amber-300">
-              <Clock className="w-4 h-4 text-amber-500 shrink-0" aria-hidden="true" />
+          <div className="rounded-[20px] p-2.5 sm:p-3.5 bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_4px_16px_rgba(6,78,59,0.04)] flex flex-col lg:flex-row lg:items-center lg:justify-between gap-1 min-w-0">
+            <div className="flex items-center gap-1 sm:gap-2 text-[11px] sm:text-xs font-bold text-amber-800 dark:text-amber-300 min-w-0">
+              <Clock className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-500 shrink-0" aria-hidden="true" />
               <span className="truncate">{isBn ? 'ওভারটাইম' : 'Overtime'}</span>
             </div>
-            <div className="lg:text-right tabular-nums">
-              <p className="text-[17px] sm:text-[18px] font-extrabold text-[#064E3B] dark:text-white leading-tight">
+            <div className="lg:text-right tabular-nums min-w-0">
+              <p className="text-[15px] sm:text-[18px] font-extrabold text-[#064E3B] dark:text-white leading-tight whitespace-nowrap truncate">
                 {isBn
                   ? `${fmtNum(activeHero.otHours)} ঘ.`
                   : `${activeHero.otHours}h`}
               </p>
-              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+              <p className="text-[10px] sm:text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">
                 {formatBDT(activeHero.otEarnings, lang)}
               </p>
             </div>
           </div>
 
-          <div className="rounded-[20px] p-3.5 bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_4px_16px_rgba(6,78,59,0.04)] flex flex-col lg:flex-row lg:items-center lg:justify-between gap-1">
-            <div className="flex items-center gap-2 text-xs font-bold text-rose-700 dark:text-rose-300">
-              <Wallet className="w-4 h-4 text-rose-500 shrink-0" aria-hidden="true" />
+          <div className="rounded-[20px] p-2.5 sm:p-3.5 bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_4px_16px_rgba(6,78,59,0.04)] flex flex-col lg:flex-row lg:items-center lg:justify-between gap-1 min-w-0">
+            <div className="flex items-center gap-1 sm:gap-2 text-[11px] sm:text-xs font-bold text-rose-700 dark:text-rose-300 min-w-0">
+              <Wallet className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-rose-500 shrink-0" aria-hidden="true" />
               <span className="truncate">{isBn ? 'মোট খরচ' : 'Expenses'}</span>
             </div>
-            <div className="lg:text-right tabular-nums">
-              <p className="text-[17px] sm:text-[18px] font-extrabold text-[#064E3B] dark:text-white leading-tight">
+            <div className="lg:text-right tabular-nums min-w-0">
+              <p className="text-[15px] sm:text-[18px] font-extrabold text-[#064E3B] dark:text-white leading-tight whitespace-nowrap truncate">
                 {activePeriodExpensesTotal > 0 ? formatBDT(activePeriodExpensesTotal, lang) : '—'}
               </p>
-              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+              <p className="text-[10px] sm:text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">
                 {activePeriodExpensesTotal > 0 && activeHero.netEarned > 0
                   ? `${isBn ? 'আয়ের' : 'of earned'} ${fmtNum(
                       Math.min(999, Math.round((activePeriodExpensesTotal / activeHero.netEarned) * 100))
                     )}%`
                   : isBn
-                  ? 'খরচ রেকর্ড নেই'
-                  : 'No expenses'}
+                  ? 'খরচ নেই'
+                  : 'None'}
               </p>
             </div>
           </div>
@@ -1119,7 +1126,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ onOpenAttendance }) =>
       >
         <div
           role="tablist"
-          className="grid grid-cols-2 sm:grid-cols-5 gap-1.5"
+          className="flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:grid sm:grid-cols-5"
         >
           {sectionTabs.map((t) => {
             const Icon = t.icon;
@@ -1132,14 +1139,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ onOpenAttendance }) =>
                 aria-selected={active}
                 data-testid={`reports-tab-${t.id}`}
                 onClick={() => setActiveTab(t.id)}
-                className={`min-h-[44px] px-2.5 rounded-[14px] text-[13px] font-bold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                className={`min-h-[44px] px-3 sm:px-2.5 rounded-[14px] text-[13px] font-bold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                   active
                     ? 'bg-[#059669] text-white shadow-[0_4px_12px_rgba(5,150,105,0.25)]'
                     : 'text-[#374151] dark:text-slate-300 hover:bg-[#ECFDF5] dark:hover:bg-slate-800'
                 }`}
               >
                 <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span className="truncate">{isBn ? t.labelBn : t.labelEn}</span>
+                <span>{isBn ? t.labelBn : t.labelEn}</span>
               </button>
             );
           })}
@@ -1157,11 +1164,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ onOpenAttendance }) =>
               data-testid="reports-breakdown-card"
               className="rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_4px_20px_rgba(6,78,59,0.04)] space-y-4"
             >
-              <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#ECFDF5] dark:border-slate-800">
-                <h2 className="text-[16px] font-bold text-[#064E3B] dark:text-white">
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#ECFDF5] dark:border-slate-800 min-w-0">
+                <h2 className="text-[15px] sm:text-[16px] font-bold text-[#064E3B] dark:text-white truncate">
                   {isBn ? 'বেতন ও আয়ের বিবরণ' : 'Earnings Breakdown'}
                 </h2>
-                <span className="text-[13px] font-semibold text-slate-500 dark:text-slate-400">
+                <span className="text-xs sm:text-[13px] font-semibold text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
                   {activeHero.totalDaysLabel}
                 </span>
               </div>

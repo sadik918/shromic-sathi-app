@@ -15,8 +15,7 @@ export type DesktopNavItemId =
   | 'subscriptions'
   | 'support'
   | 'profile'
-  | 'settings'
-  | 'admin';
+  | 'settings';
 
 export interface DesktopNavItem {
   id: DesktopNavItemId;
@@ -164,19 +163,10 @@ export const DESKTOP_NAV_ITEMS: ReadonlyArray<DesktopNavItem> = [
     labelEn: 'Settings & Backup',
     keywords: ['সেটিংস', 'ব্যাকআপ', 'ভাষা', 'থিম', 'settings', 'backup', 'theme', 'language'],
   },
-  {
-    id: 'admin',
-    group: 'more',
-    tab: 'admin',
-    labelBn: 'অ্যাডমিন কনসোল',
-    labelEn: 'Admin Console',
-    keywords: ['অ্যাডমিন', 'কনসোল', 'admin', 'console', 'integrations'],
-    requiresAdmin: true,
-  },
 ];
 
-export function buildDesktopNavGroups(isAdminUser: boolean): DesktopNavGroup[] {
-  const visible = DESKTOP_NAV_ITEMS.filter((item) => !item.requiresAdmin || isAdminUser);
+export function buildDesktopNavGroups(_isAdminUser: boolean): DesktopNavGroup[] {
+  const visible = DESKTOP_NAV_ITEMS.filter((item) => !item.requiresAdmin);
   return [
     {
       id: 'main',
@@ -198,9 +188,6 @@ export function isDesktopNavItemActive(
   activeTab: NavTab,
   moreSubView: MoreSubView
 ): boolean {
-  if (item.tab === 'admin') {
-    return activeTab === 'admin' || (activeTab === 'more' && moreSubView === 'admin_panel');
-  }
   if (item.tab !== 'more') {
     return activeTab === item.tab;
   }
@@ -288,13 +275,6 @@ export function resolveDesktopHeaderMeta(
           subtitle: pick('আয়, খরচ, বাজেট ও সঞ্চয় লক্ষ্য একসাথে দেখুন', 'Track income, expenses, budgets & savings goals'),
         };
   }
-  if (activeTab === 'admin') {
-    return {
-      title: pick('অ্যাডমিন কনসোল', 'Admin Console'),
-      subtitle: pick('প্ল্যাটফর্ম পরিচালনা ও সেটিংস', 'Platform operations & configuration'),
-    };
-  }
-
   // More sub-views
   switch (moreSubView) {
     case 'reports':
@@ -358,10 +338,10 @@ export function resolveDesktopHeaderMeta(
 }
 
 export function buildDesktopSearchDestinations(
-  isAdminUser: boolean
+  _isAdminUser: boolean
 ): DesktopSearchDestination[] {
   const base: DesktopSearchDestination[] = DESKTOP_NAV_ITEMS.filter(
-    (item) => !item.requiresAdmin || isAdminUser
+    (item) => !item.requiresAdmin
   ).map((item) => ({
     id: item.id,
     tab: item.tab,

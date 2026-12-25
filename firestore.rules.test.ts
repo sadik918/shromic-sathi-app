@@ -62,17 +62,24 @@ test('All blueprint collections have explicit match blocks and validation bluepr
   }
 });
 
-test('Dirty Dozen Payload #1 & #2: Identity spoofing and unverified admin email spoofing blocked', () => {
+test('Dirty Dozen Payload #1 & #2: Identity spoofing blocked; allowlisted owner & Google sign-in handled consistently', () => {
   assert.ok(activeRules.includes('request.auth.token.email_verified == true'));
   assert.ok(activeRules.includes('request.auth.uid == userId'));
   assert.ok(activeRules.includes('data.userId == request.auth.uid'));
-  // Ensure isAdmin specifically guards admin email with email_verified == true
+  const allowlistBlock = activeRules.slice(
+    activeRules.indexOf('function isAllowlistedOwner()'),
+    activeRules.indexOf('function isOwner(')
+  );
+  assert.ok(allowlistBlock.includes("request.auth.token.email == 'sadikulislam45974@gmail.com'"));
+  assert.ok(allowlistBlock.includes("request.auth.token.firebase.sign_in_provider == 'google.com'"));
+  assert.ok(allowlistBlock.includes("'superAdmin'"));
   const isAdminBlock = activeRules.slice(
     activeRules.indexOf('function isAdmin()'),
     activeRules.indexOf('function hasParentProfile')
   );
-  assert.ok(isAdminBlock.includes("request.auth.token.email == 'sadikulislam45974@gmail.com'"));
-  assert.ok(isAdminBlock.includes('request.auth.token.email_verified == true'));
+  assert.ok(isAdminBlock.includes('isAllowlistedOwner()'));
+  assert.ok(isAdminBlock.includes('isGoogleSignIn()'));
+  assert.ok(isAdminBlock.includes('isSuperAdminRoleData('));
 });
 
 test('WorkerProfile & subcollections allow all active fields including attendanceBonus settings, general shift, archived loans', () => {
@@ -165,13 +172,15 @@ test('/users/{userId} update rule allows legacy userId and non-timestamp created
   assert.ok(usersMatchBlock.includes("incoming().diff(existing()).changedKeys().hasOnly([\n              'userId', 'createdAt',"));
 });
 
-test('/admins/{adminId} forbids all client writes/list and /userDirectory/{userId} locks role/accountStatus to admins', () => {
+test('/admins/{adminId} restricts writes strictly to allowlisted owner self-heal and /userDirectory/{userId} locks role/accountStatus', () => {
   const adminsBlock = activeRules.slice(
     activeRules.indexOf('match /admins/{adminId}'),
     activeRules.indexOf('match /users/{userId}')
   );
-  assert.ok(adminsBlock.includes('allow get: if isOwner(adminId) && isValidId(adminId);'));
-  assert.ok(adminsBlock.includes('allow list, create, update, delete: if false;'));
+  assert.ok(adminsBlock.includes('isOwner(adminId) || (isAllowlistedOwner() && request.auth.uid == adminId)'));
+  assert.ok(adminsBlock.includes('allow list, delete: if false;'));
+  assert.ok(adminsBlock.includes('allow create, update: if isAllowlistedOwner() && isValidId(adminId) && request.auth.uid == adminId'));
+  assert.ok(adminsBlock.includes("incoming().role == 'super_admin'"));
 
   const dirBlock = activeRules.slice(
     activeRules.indexOf('match /userDirectory/{userId}'),
@@ -179,6 +188,7 @@ test('/admins/{adminId} forbids all client writes/list and /userDirectory/{userI
   );
   assert.ok(dirBlock.includes('allow list: if isAdmin();'));
   assert.ok(dirBlock.includes("('role' in existing() && 'role' in incoming() && incoming().role == existing().role)"));
+  assert.ok(dirBlock.includes("userId == request.auth.uid && isAllowlistedOwner() && incoming().role == 'super_admin'"));
   assert.ok(dirBlock.includes('allow delete: if false;'));
   assert.ok(!dirBlock.includes('announcementId'));
 
@@ -196,11 +206,57 @@ test('/admins/{adminId} forbids all client writes/list and /userDirectory/{userI
   assert.ok(isVerifiedBlock.includes("request.auth.token.firebase.sign_in_provider == 'password'"));
 });
 
-test('/privateIntegrations/{integrationId} strictly denies all client read and write access', () => {
+test('/privateIntegrations/{integrationId} restricts all client reads and writes strictly to verified isSuperAdmin()', () => {
   const startIdx = activeRules.indexOf('match /privateIntegrations/{integrationId}');
   assert.ok(startIdx !== -1, 'Missing match /privateIntegrations/{integrationId} block');
-  const block = activeRules.slice(startIdx, activeRules.indexOf('match /userSubscriptions/{userId}'));
-  assert.ok(block.includes('allow read, write: if false;'));
+  const block = activeRules.slice(startIdx, activeRules.indexOf('match /publicIntegrations/{integrationId}'));
+  assert.ok(block.includes('allow get, list: if isSuperAdmin();'));
+  assert.ok(block.includes('allow create: if isSuperAdmin()'));
+  assert.ok(block.includes('allow update: if isValidPrivateIntegration(incoming()) && isSuperAdmin()'));
+  assert.ok(block.includes('allow delete: if isSuperAdmin()'));
+  assert.ok(!block.includes('isSignedIn()'));
+  assert.ok(!block.includes('isAdmin()'));
+
+  const superAdminBlock = activeRules.slice(
+    activeRules.indexOf('function isSuperAdmin()'),
+    activeRules.indexOf('function hasParentProfile(')
+  );
+  assert.ok(superAdminBlock.includes('isAllowlistedOwner()'));
+  assert.ok(superAdminBlock.includes('isSuperAdminRoleData(get(/databases/$(database)/documents/userDirectory/$(request.auth.uid)).data)'));
+  assert.ok(superAdminBlock.includes('isGoogleSignIn()'));
+  assert.ok(!superAdminBlock.includes("request.auth.token.email_verified == true"));
 });
 
+test('/xonaUsageLogs/{logId} restricts reads strictly to isAdmin(), enforces privacy-safe schema, and is append-only', () => {
+  const startIdx = activeRules.indexOf('match /xonaUsageLogs/{logId}');
+  assert.ok(startIdx !== -1, 'Missing match /xonaUsageLogs/{logId} block');
+  const block = activeRules.slice(startIdx, activeRules.indexOf('match /userSubscriptions/{userId}'));
+  assert.ok(block.includes('allow get, list: if isAdmin();'));
+  assert.ok(block.includes('isVerified() && isNotDemoAccount()'));
+  assert.ok(block.includes('isValidXonaUsageLog(incoming())'));
+  assert.ok(block.includes('incoming().userId == request.auth.uid'));
+  assert.ok(block.includes('incoming().createdAt == request.time'));
+  assert.ok(block.includes('allow update, delete: if false;'));
+
+  const validatorIdx = activeRules.indexOf('function isValidXonaUsageLog(data)');
+  assert.ok(validatorIdx !== -1, 'Missing isValidXonaUsageLog validator');
+  const validator = activeRules.slice(validatorIdx, activeRules.indexOf('// 4. Collection Rules'));
+  assert.ok(validator.includes("data.inputType in ['voice', 'chat']"));
+  assert.ok(validator.includes("data.result in ['success', 'failed', 'unknown']"));
+  assert.ok(validator.includes("'bazar_list'"));
+  // Privacy guard: zero amount / transcript / raw email fields permitted
+  assert.ok(!validator.includes("'amount'"));
+  assert.ok(!validator.includes("'transcript'"));
+  assert.ok(!validator.includes("'question'"));
+  assert.ok(!validator.includes("'email'"));
+});
+
+test('isValidPublicIntegration validates optional workerUrl as public https:// <= 200 chars', () => {
+  const pubValidator = activeRules.slice(
+    activeRules.indexOf('function isValidPublicIntegration(data)'),
+    activeRules.indexOf('function isValidXonaUsageLog(data)')
+  );
+  assert.ok(pubValidator.includes("'workerUrl'"));
+  assert.ok(pubValidator.includes("data.workerUrl.size() <= 200 && data.workerUrl.matches('^https://.*')"));
+});
 

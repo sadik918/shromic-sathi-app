@@ -130,18 +130,11 @@ export const MORE_NAV_ITEMS: ReadonlyArray<MoreNavMetaItem> = [
     labelBn: 'ব্যাকআপ ও সেটিংস',
     labelEn: 'Backup & Settings',
   },
-  {
-    id: 'admin_panel',
-    group: 'rules_account',
-    labelBn: 'অ্যাডমিন ড্যাশবোর্ড',
-    labelEn: 'Admin Dashboard',
-    requiresAdmin: true,
-  },
 ];
 
 export function buildGroupedMoreNav<T extends { id: MoreSubView }>(
   items: ReadonlyArray<T>,
-  isAdminUser: boolean
+  _isAdminUser: boolean
 ): GroupedMoreNavSection<T>[] {
   const itemById = new Map<MoreSubView, T>();
   for (const item of items) {
@@ -150,7 +143,7 @@ export function buildGroupedMoreNav<T extends { id: MoreSubView }>(
 
   return MORE_NAV_GROUPS.map((group) => {
     const groupMetaItems = MORE_NAV_ITEMS.filter(
-      (meta) => meta.group === group.id && (!meta.requiresAdmin || isAdminUser)
+      (meta) => meta.group === group.id && !meta.requiresAdmin
     );
     const matchedItems: T[] = [];
     for (const meta of groupMetaItems) {

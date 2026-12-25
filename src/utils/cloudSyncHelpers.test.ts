@@ -58,7 +58,7 @@ test('stripUndefinedAndMetaFields strips undefined, id, createdAt, updatedAt, an
   assert.deepEqual(cleaned.repayments, [{ id: 'r1', amount: 500 }]);
 });
 
-test('isStrictAdminSession and resolveVerifiedAdminSession enforce verified non-demo admin rules', () => {
+test('isStrictAdminSession and resolveVerifiedAdminSession allow owner & Google-verified admins while blocking non-admins and demo', () => {
   assert.equal(
     isStrictAdminSession({ email: PRIMARY_SUPER_ADMIN_EMAIL, emailVerified: true }, false),
     true
@@ -67,12 +67,12 @@ test('isStrictAdminSession and resolveVerifiedAdminSession enforce verified non-
     isStrictAdminSession({ email: 'SADIKULISLAM45974@GMAIL.COM', emailVerified: true }, false),
     true
   );
-  // Spoofed unverified email must fail
+  // Allowlisted owner MUST pass even if emailVerified flag is false (e.g. Google login edge case)
   assert.equal(
     isStrictAdminSession({ email: PRIMARY_SUPER_ADMIN_EMAIL, emailVerified: false }, false),
-    false
+    true
   );
-  // Demo mode must fail
+  // Demo mode must still fail even with owner email
   assert.equal(
     isStrictAdminSession({ email: PRIMARY_SUPER_ADMIN_EMAIL, emailVerified: true }, true),
     false
@@ -95,7 +95,20 @@ test('isStrictAdminSession and resolveVerifiedAdminSession enforce verified non-
     }),
     true
   );
-  // Unverified user with /admins doc still rejected client-side
+  // Delegated Google Sign-In user WITH /admins/{uid} doc counts as verified
+  assert.equal(
+    resolveVerifiedAdminSession({
+      user: {
+        email: 'ops.admin@shromiksathi.org',
+        emailVerified: false,
+        providerData: [{ providerId: 'google.com' }],
+      },
+      isReadOnlyDemo: false,
+      hasAdminsDoc: true,
+    }),
+    true
+  );
+  // Unverified password-only non-owner user with /admins doc still rejected client-side
   assert.equal(
     resolveVerifiedAdminSession({
       user: { email: 'ops.admin@shromiksathi.org', emailVerified: false },

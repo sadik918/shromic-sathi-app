@@ -946,8 +946,8 @@ export const SalaryView: React.FC = () => {
 
         <div className="relative space-y-4">
           {/* Top Row: Brand Logo + Month Pill */}
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
               <div className="w-9 h-9 rounded-xl bg-white p-1 border border-white/30 shadow-xs flex items-center justify-center shrink-0">
                 <img
                   src="/logo-128.png"
@@ -959,50 +959,18 @@ export const SalaryView: React.FC = () => {
                   className="w-full h-full object-contain"
                 />
               </div>
-              <p className="text-sm font-bold text-emerald-100 truncate">
+              <p className="text-xs sm:text-sm font-bold text-emerald-100 truncate">
                 {lang === 'bn' ? 'এই মাসের নিট বেতন' : "This Month's Net Salary"}
               </p>
             </div>
 
-            {/* Read-only active month label on desktop (controlled from single top header selector) */}
-            <span className="hidden lg:inline-flex items-center px-3.5 py-1.5 rounded-full bg-white/15 border border-white/25 text-xs font-bold text-white whitespace-nowrap">
+            {/* Read-only active month label (controlled from single unified month selector) */}
+            <span
+              data-testid="salary-month-pill"
+              className="inline-flex items-center px-2.5 sm:px-3 py-1 rounded-full bg-white/15 border border-white/25 text-[11px] sm:text-xs font-bold text-white whitespace-nowrap shrink-0"
+            >
               {formatMonthLabel(selectedMonth, lang)}
             </span>
-
-            {/* Month Selector Pill (mobile/tablet only) */}
-            <div
-              data-testid="salary-month-pill"
-              className="lg:hidden inline-flex items-center rounded-full bg-white/15 border border-white/25 p-1 backdrop-blur-xs"
-            >
-              <button
-                type="button"
-                aria-label={lang === 'bn' ? 'আগের মাস' : 'Previous month'}
-                onClick={() => setSelectedMonth(stepMonthISO(selectedMonth, -1))}
-                className="min-w-[40px] min-h-[40px] rounded-full hover:bg-white/15 flex items-center justify-center text-white transition-colors cursor-pointer"
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-              <select
-                aria-label={lang === 'bn' ? 'মাস নির্বাচন করুন' : 'Select month'}
-                value={selectedMonth}
-                onChange={(e) => setSelectedMonth(e.target.value)}
-                className="bg-transparent px-2 text-sm font-bold text-white focus:outline-none cursor-pointer"
-              >
-                {monthOptions.map((m) => (
-                  <option key={m} value={m} className="bg-slate-900 text-white">
-                    {formatMonthLabel(m, lang)}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                aria-label={lang === 'bn' ? 'পরের মাস' : 'Next month'}
-                onClick={() => setSelectedMonth(stepMonthISO(selectedMonth, 1))}
-                className="min-w-[40px] min-h-[40px] rounded-full hover:bg-white/15 flex items-center justify-center text-white transition-colors cursor-pointer"
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            </div>
           </div>
 
           {/* ONE Big Count-Up Number */}
@@ -1017,9 +985,9 @@ export const SalaryView: React.FC = () => {
             {/* Received % + Remaining Due / Explicit Overpayment Note */}
             <p
               data-testid="salary-hero-progress-line"
-              className="text-sm font-semibold text-emerald-100 tabular-nums flex flex-wrap items-center gap-1.5"
+              className="text-xs min-[380px]:text-sm font-semibold text-emerald-100 tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-0.5"
             >
-              <span data-testid="salary-actual-received">
+              <span data-testid="salary-actual-received" className="whitespace-nowrap">
                 {lang === 'bn'
                   ? `পেয়েছি ${formatBDT(receivedMetrics.totalReceived, 'bn')} (${formatNumber(
                       receivedMetrics.receivedPct,
@@ -1033,14 +1001,14 @@ export const SalaryView: React.FC = () => {
               {receivedMetrics.hasOverpayment ? (
                 <span
                   data-testid="salary-overpayment-note"
-                  className="text-amber-200 font-extrabold"
+                  className="text-amber-200 font-extrabold whitespace-nowrap"
                 >
                   {lang === 'bn'
                     ? `অতিরিক্ত প্রাপ্তি: ${formatBDT(receivedMetrics.overpaidAmount, 'bn')}`
                     : `Overpaid by ${formatBDT(receivedMetrics.overpaidAmount, 'en')}`}
                 </span>
               ) : (
-                <span data-testid="salary-outstanding">
+                <span data-testid="salary-outstanding" className="whitespace-nowrap">
                   {lang === 'bn'
                     ? `বাকি ${formatBDT(receivedMetrics.outstandingBalance, 'bn')}`
                     : `Due ${formatBDT(receivedMetrics.outstandingBalance, 'en')}`}
@@ -1071,13 +1039,13 @@ export const SalaryView: React.FC = () => {
         style={{ animationDelay: '60ms' }}
         className="wow-fade-rise rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_6px_24px_-10px_rgba(6,78,59,0.08)] space-y-4"
       >
-        <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
-          <div className="min-w-0">
-            <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+        <div className="flex items-center justify-between gap-2 sm:gap-3 pb-3 border-b border-slate-100 dark:border-slate-800 min-w-0">
+          <div className="min-w-0 flex-1">
+            <h2 className="text-[15px] sm:text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2 min-w-0">
               <FileText className="w-5 h-5 text-[#059669] shrink-0" />
-              <span>{lang === 'bn' ? 'বেতন বিভাজন' : 'Salary Breakdown'}</span>
+              <span className="truncate">{lang === 'bn' ? 'বেতন বিভাজন' : 'Salary Breakdown'}</span>
             </h2>
-            <p className="text-sm font-medium text-slate-700 dark:text-slate-300 tabular-nums mt-0.5">
+            <p className="text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-300 tabular-nums mt-0.5 truncate">
               {lang === 'bn'
                 ? `উপস্থিতি ${formatNumber(
                     draftComputed.attendedDaysCount,
@@ -1098,7 +1066,7 @@ export const SalaryView: React.FC = () => {
               type="button"
               data-testid="edit-salary-statement-btn"
               onClick={() => setIsEditingBreakdown(true)}
-              className="min-h-[48px] px-4 rounded-2xl bg-[#FFFBF2] dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 hover:bg-[#D1FAE5]/40 text-sm font-bold text-[#064E3B] dark:text-emerald-300 inline-flex items-center gap-2 active:scale-[0.98] transition-all cursor-pointer shrink-0"
+              className="min-h-[44px] sm:min-h-[48px] px-3 sm:px-4 rounded-2xl bg-[#FFFBF2] dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 hover:bg-[#D1FAE5]/40 text-xs sm:text-sm font-bold text-[#064E3B] dark:text-emerald-300 inline-flex items-center gap-1.5 sm:gap-2 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap shrink-0"
             >
               <Edit2 className="w-4 h-4 shrink-0" />
               <span>{isSalaryStatementConfigured ? (lang === 'bn' ? 'এডিট' : 'Edit') : lang === 'bn' ? 'সেট করুন' : 'Set Salary'}</span>
@@ -1938,8 +1906,57 @@ export const SalaryView: React.FC = () => {
               ))}
             </div>
 
-            {/* Live Line-by-Line Comparison Table */}
-            <div className="rounded-2xl border border-[#D1FAE5] dark:border-slate-800 overflow-auto max-h-[420px]">
+            {/* Mobile Card Rows (<640px) */}
+            <div className="sm:hidden space-y-2.5">
+              {checkerResult.rows.map((row) => (
+                <div
+                  key={`mobile-${row.key}`}
+                  className="rounded-2xl border border-[#D1FAE5] dark:border-slate-800 bg-[#FFFBF2] dark:bg-slate-800/60 p-3.5 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-extrabold text-slate-900 dark:text-white">
+                      {lang === 'bn' ? row.labelBn : row.labelEn}
+                    </span>
+                    <span className="text-xs font-extrabold tabular-nums">
+                      {row.status === 'empty' ? (
+                        <span className="text-slate-600 dark:text-slate-400">—</span>
+                      ) : row.status === 'match' ? (
+                        <span className="text-[#059669] dark:text-emerald-400">
+                          {lang === 'bn' ? 'মিলেছে' : 'Match'}
+                        </span>
+                      ) : (
+                        <span className="text-[#DC2626] dark:text-red-400">
+                          {lang === 'bn'
+                            ? `পার্থক্য ${formatShortSignedDiff(row.diff || 0, 'bn', formatBDT)}`
+                            : `Diff ${formatShortSignedDiff(row.diff || 0, 'en', formatBDT)}`}
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 text-xs tabular-nums pt-1 border-t border-[#D1FAE5]/70 dark:border-slate-700/70">
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400 block">
+                        {lang === 'bn' ? 'পে-স্লিপ' : 'Payslip'}
+                      </span>
+                      <span className="font-bold text-slate-900 dark:text-white">
+                        {row.payslipVal === null ? '—' : formatBDT(row.payslipVal, lang)}
+                      </span>
+                    </div>
+                    <div className="text-right">
+                      <span className="text-slate-500 dark:text-slate-400 block">
+                        {lang === 'bn' ? 'অ্যাপ' : 'App'}
+                      </span>
+                      <span className="font-bold text-slate-800 dark:text-slate-200">
+                        {formatBDT(row.appVal, lang)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Desktop/Tablet Line-by-Line Comparison Table */}
+            <div className="hidden sm:block rounded-2xl border border-[#D1FAE5] dark:border-slate-800 overflow-auto max-h-[420px]">
               <table className="w-full text-left text-sm">
                 <thead className="sticky top-0 z-10 bg-[#FFFBF2] dark:bg-slate-800 text-slate-900 dark:text-white font-extrabold border-b border-[#D1FAE5] dark:border-slate-700">
                   <tr>
@@ -2392,8 +2409,38 @@ export const SalaryView: React.FC = () => {
               </div>
             )}
 
-            {/* 12-Month Table (Real Data Only, Empty -> "ডেটা নেই") */}
-            <div className="rounded-2xl border border-[#D1FAE5] dark:border-slate-800 overflow-auto max-h-[420px]">
+            {/* Mobile 12-Month Card Rows (<640px) */}
+            <div className="sm:hidden space-y-2">
+              {yearSummary.rows.map((row) => (
+                <div
+                  key={`mobile-${row.month}`}
+                  className="rounded-2xl border border-[#D1FAE5] dark:border-slate-800 bg-[#FFFBF2] dark:bg-slate-800/60 px-3.5 py-3 flex items-center justify-between gap-2"
+                >
+                  <span className="text-sm font-extrabold text-slate-900 dark:text-white">
+                    {formatMonthLabel(row.month, lang)}
+                  </span>
+                  {row.hasRealData ? (
+                    <div className="text-right tabular-nums space-y-0.5">
+                      <p className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                        {lang === 'bn' ? 'অর্জিত: ' : 'Earned: '}
+                        {formatBDT(row.earned, lang)}
+                      </p>
+                      <p className="text-sm font-extrabold text-[#059669] dark:text-emerald-400">
+                        {lang === 'bn' ? 'পেয়েছি: ' : 'Received: '}
+                        {formatBDT(row.received, lang)}
+                      </p>
+                    </div>
+                  ) : (
+                    <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                      {lang === 'bn' ? 'ডেটা নেই' : 'No data'}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            {/* Desktop/Tablet 12-Month Table (Real Data Only, Empty -> "ডেটা নেই") */}
+            <div className="hidden sm:block rounded-2xl border border-[#D1FAE5] dark:border-slate-800 overflow-auto max-h-[420px]">
               <table className="w-full text-left text-sm">
                 <thead className="sticky top-0 z-10 bg-[#FFFBF2] dark:bg-slate-800 text-slate-900 dark:text-white font-extrabold border-b border-[#D1FAE5] dark:border-slate-700">
                   <tr>

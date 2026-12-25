@@ -162,6 +162,7 @@ import {
   buildUserSubscriptionUpgradeMutation,
   getBstTodayISO,
   isGenericWorkerPlaceholderName,
+  isGoogleAuthUser,
   isOfflineOrTransientFirestoreError,
   isStrictAdminSession,
   mapFirebaseAuthError,
@@ -173,6 +174,8 @@ import {
   sanitizeFirestorePayload,
   type SubcollectionName,
 } from '../utils/cloudSyncHelpers';
+import { ensureOwnerSuperAdminRoleDoc } from '../utils/integrationsFirestoreClient';
+import { syncOnlineAccurateTime } from '../utils/networkTime';
 import { defaultUserDirectorySyncCoordinator } from '../utils/userDirectorySync';
 import {
   formatFeedbackDateISO,
@@ -554,7 +557,7 @@ export function defaultWorkerProfile(uid: string, displayName?: string | null): 
     designation: '',
     employeeId: '',
     employmentType: 'permanent',
-    joiningDate: new Date().toISOString().slice(0, 10),
+    joiningDate: getBstTodayISO(),
     salaryGrade: '',
     basicSalary: 0,
     houseRentAllowance: 0,
@@ -588,7 +591,7 @@ export function defaultWorkerProfile(uid: string, displayName?: string | null): 
     weeklyHolidayDay: 'friday',
     expectedPayDay: 7,
     monthlyBudgetTarget: 0,
-    effectiveFrom: new Date().toISOString().slice(0, 7) + '-01',
+    effectiveFrom: `${getCurrentMonthISO(getBstTodayISO())}-01`,
     language: 'bn',
     privacyConsent: true,
   };
@@ -977,7 +980,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     noteBn: IDENTITY_PLATFORM_MFA_REQUIRED_NOTE_BN,
     noteEn: IDENTITY_PLATFORM_MFA_REQUIRED_NOTE_EN,
   });
-  const autoAlignedMonthUidRef = useRef<string | null>(null);
+  const hasUserManuallySelectedMonthRef = useRef<boolean>(false);
   const [authReady, setAuthReady] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
       if (auth.currentUser || initialCachedUser) return true;
@@ -1098,7 +1101,25 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [offlinePendingCount, setOfflinePendingCount] = useState(0);
   const [todayISO, setTodayISO] = useState<string>(() => getBstTodayISO());
   const currentMonthISO = getCurrentMonthISO(todayISO);
-  const [selectedMonth, setSelectedMonth] = useState<string>(() => getCurrentMonthISO(getBstTodayISO()));
+  const [selectedMonth, setSelectedMonthState] = useState<string>(() =>
+    getCurrentMonthISO(getBstTodayISO())
+  );
+
+  const setSelectedMonth = useCallback((month: string) => {
+    const clean = (month || '').trim().slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(clean)) return;
+    hasUserManuallySelectedMonthRef.current = true;
+    setSelectedMonthState(clean);
+  }, []);
+
+  const resetToCurrentBstMonth = useCallback(() => {
+    const nextToday = getBstTodayISO();
+    const nextMonth = getCurrentMonthISO(nextToday);
+    hasUserManuallySelectedMonthRef.current = false;
+    setTodayISO(nextToday);
+    setSelectedMonthState(nextMonth);
+  }, []);
+
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
       return localStorage.getItem('shromik_sathi_dark') === '1';
@@ -1114,28 +1135,41 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return 'bn';
   });
 
-  // Automatically keep todayISO updated in real time in Asia/Dhaka (UTC+6)
+  // Automatically keep todayISO and default selectedMonth aligned with Asia/Dhaka (UTC+6).
+  // Resets back to the current Dhaka month on day change or month rollover while the app stays open,
+  // and snaps immediately if online server time corrects a wrong local device clock on load.
   useEffect(() => {
+    let active = true;
     const syncToday = () => {
       const nextToday = getBstTodayISO();
+      const nextMonth = getCurrentMonthISO(nextToday);
       setTodayISO((prev) => {
         if (prev !== nextToday) {
-          const prevMonth = prev.slice(0, 7);
-          const nextMonth = nextToday.slice(0, 7);
-          if (prevMonth !== nextMonth) {
-            setSelectedMonth((currSel) => (currSel === prevMonth ? nextMonth : currSel));
-          }
+          hasUserManuallySelectedMonthRef.current = false;
+          setSelectedMonthState(nextMonth);
           return nextToday;
         }
         return prev;
       });
     };
+
+    const syncClockThenToday = () => {
+      syncToday();
+      void syncOnlineAccurateTime().then((synced) => {
+        if (active && synced) {
+          syncToday();
+        }
+      });
+    };
+
+    syncClockThenToday();
     const interval = window.setInterval(syncToday, 30000);
-    window.addEventListener('focus', syncToday);
+    window.addEventListener('focus', syncClockThenToday);
     document.addEventListener('visibilitychange', syncToday);
     return () => {
+      active = false;
       window.clearInterval(interval);
-      window.removeEventListener('focus', syncToday);
+      window.removeEventListener('focus', syncClockThenToday);
       document.removeEventListener('visibilitychange', syncToday);
     };
   }, []);
@@ -2025,7 +2059,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           prevAuthUidRef.current = nextUid;
           profileEnsuredRef.current = null;
           directorySyncedRef.current = null;
-          autoAlignedMonthUidRef.current = null;
+          resetToCurrentBstMonth();
           remoteKnownDocIdsRef.current = {};
           nonRetryableFailedMutationsRef.current.clear();
           setHasAdminsDoc(false);
@@ -2105,7 +2139,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setHasAdminsDoc(true);
       return;
     }
-    if (!user.emailVerified || !auth.currentUser || auth.currentUser.uid !== user.uid) {
+    if ((!user.emailVerified && !isGoogleAuthUser(user)) || !auth.currentUser || auth.currentUser.uid !== user.uid) {
       setHasAdminsDoc(false);
       return;
     }
@@ -3146,45 +3180,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     liveAuthUid,
   ]);
 
-  // Auto-align selectedMonth once per user session when cloud data loads if current selectedMonth has 0 records
-  useEffect(() => {
-    if (!user || isDemoMode || !cloudDataLoaded) return;
-    if (autoAlignedMonthUidRef.current === user.uid) return;
-
-    const hasRecordsInMonth = (m: string) =>
-      fbOvertime.some((o) => o.month === m) ||
-      fbAttendance.some((a) => a.month === m) ||
-      fbSalaryRecords.some((s) => s.month === m) ||
-      fbPayments.some((p) => p.month === m) ||
-      fbExpenses.some((e) => e.month === m);
-
-    const allDataMonths = new Set<string>();
-    for (const o of fbOvertime) if (o.month) allDataMonths.add(o.month);
-    for (const a of fbAttendance) if (a.month) allDataMonths.add(a.month);
-    for (const s of fbSalaryRecords) if (s.month) allDataMonths.add(s.month);
-    for (const p of fbPayments) if (p.month) allDataMonths.add(p.month);
-    for (const e of fbExpenses) if (e.month) allDataMonths.add(e.month);
-
-    if (allDataMonths.size === 0) return;
-
-    autoAlignedMonthUidRef.current = user.uid;
-    if (!hasRecordsInMonth(selectedMonth)) {
-      const sortedMonths = Array.from(allDataMonths).sort().reverse();
-      if (sortedMonths[0]) {
-        setSelectedMonth(sortedMonths[0]);
-      }
-    }
-  }, [
-    user,
-    isDemoMode,
-    cloudDataLoaded,
-    selectedMonth,
-    fbOvertime,
-    fbAttendance,
-    fbSalaryRecords,
-    fbPayments,
-    fbExpenses,
-  ]);
+  // Default selectedMonth always stays on the current Asia/Dhaka month on fresh login/reload.
+  // Never auto-jump to an older populated/demo/seed month when the current month has 0 records.
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -4116,7 +4113,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       prevAuthUidRef.current = uid;
       profileEnsuredRef.current = null;
       directorySyncedRef.current = null;
-      autoAlignedMonthUidRef.current = null;
+      resetToCurrentBstMonth();
       remoteKnownDocIdsRef.current = {};
       nonRetryableFailedMutationsRef.current.clear();
 
@@ -4466,9 +4463,21 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const verifyLiveAdminAuthorization = async (targetUser: User): Promise<boolean> => {
     if (isStrictAdminSession(targetUser, false)) {
+      void ensureOwnerSuperAdminRoleDoc({
+        recordAudit: (entry) => {
+          queuePendingAdminSecurityAudit({
+            actionType: entry.actionType,
+            targetId: entry.targetId,
+            targetLabel: entry.targetLabel,
+            outcome: entry.outcome || 'success',
+            reason: entry.reason,
+            metadata: entry.metadata,
+          });
+        },
+      });
       return true;
     }
-    if (!targetUser.emailVerified) {
+    if (!targetUser.emailVerified && !isGoogleAuthUser(targetUser)) {
       return false;
     }
     try {
@@ -5292,7 +5301,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         prevAuthUidRef.current = uid;
         profileEnsuredRef.current = null;
         directorySyncedRef.current = null;
-        autoAlignedMonthUidRef.current = null;
+        resetToCurrentBstMonth();
         remoteKnownDocIdsRef.current = {};
         nonRetryableFailedMutationsRef.current.clear();
 
@@ -5522,7 +5531,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     prevAuthUidRef.current = null;
     profileEnsuredRef.current = null;
     directorySyncedRef.current = null;
-    autoAlignedMonthUidRef.current = null;
+    resetToCurrentBstMonth();
     remoteKnownDocIdsRef.current = {};
     nonRetryableFailedMutationsRef.current.clear();
     mfaProbeCacheRef.current = {};
@@ -5632,9 +5641,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     // Guard: Do not allow adding or editing overtime in upcoming future months or future dates
-    const localToday = getTodayISO();
-    const bstToday = getBstTodayISO();
-    const liveToday = localToday > bstToday ? localToday : bstToday;
+    const liveToday = getBstTodayISO();
     const liveMonth = getCurrentMonthISO(liveToday);
     if (isFutureMonth(sanitized.month, liveMonth) || isFutureDate(sanitized.date, liveToday)) {
       return;
@@ -6068,9 +6075,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     // Guard: Do not allow adding or editing attendance in upcoming future months or future dates
-    const localToday = getTodayISO();
-    const bstToday = getBstTodayISO();
-    const liveToday = localToday > bstToday ? localToday : bstToday;
+    const liveToday = getBstTodayISO();
     const liveMonth = getCurrentMonthISO(liveToday);
     if (isFutureMonth(sanitized.month, liveMonth) || isFutureDate(sanitized.date, liveToday)) {
       return;

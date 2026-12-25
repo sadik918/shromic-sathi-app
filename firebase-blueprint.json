@@ -603,6 +603,71 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["facebook", "youtube", "tiktok", "whatsapp", "updatedAt"]
+    },
+    "PrivateIntegrationConfig": {
+      "title": "PrivateIntegrationConfig",
+      "description": "Super-Admin-only integration settings and credentials (strictly denied to users and moderators).",
+      "type": "object",
+      "properties": {
+        "integrationId": { "type": "string", "enum": ["payverify", "xona", "xadik_ai", "sendx_bd"] },
+        "enabled": { "type": "boolean" },
+        "apiBaseUrl": { "type": "string", "maxLength": 300 },
+        "apiKey": { "type": "string", "maxLength": 400 },
+        "storeId": { "type": "string", "maxLength": 200 },
+        "webhookSecret": { "type": "string", "maxLength": 300 },
+        "secondaryValue": { "type": "string", "maxLength": 120 },
+        "assistantNameBn": { "type": "string", "maxLength": 60 },
+        "voiceProfile": { "type": "string", "maxLength": 60 },
+        "methodsJson": { "type": "string", "maxLength": 15000 },
+        "lastTestStatus": { "type": "string", "enum": ["untested", "ok", "failed"] },
+        "lastTestMessageBn": { "type": "string", "maxLength": 400 },
+        "lastTestMessageEn": { "type": "string", "maxLength": 400 },
+        "lastTestedAt": { "type": ["string", "null"], "maxLength": 60 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["integrationId", "enabled", "lastTestStatus", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "PublicIntegrationStatus": {
+      "title": "PublicIntegrationStatus",
+      "description": "Publicly readable non-secret integration flags (ON/OFF, voice profile, public methods) — zero keys or secrets.",
+      "type": "object",
+      "properties": {
+        "integrationId": { "type": "string", "enum": ["payverify", "xona", "xadik_ai", "sendx_bd"] },
+        "enabled": { "type": "boolean" },
+        "hasCredentials": { "type": "boolean" },
+        "hasExternalAi": { "type": "boolean" },
+        "hasAnyRealMethod": { "type": "boolean" },
+        "assistantNameBn": { "type": "string", "maxLength": 60 },
+        "voiceProfile": { "type": "string", "maxLength": 60 },
+        "workerUrl": { "type": "string", "maxLength": 200, "pattern": "^https://" },
+        "methodsJson": { "type": "string", "maxLength": 15000 },
+        "lastTestStatus": { "type": "string", "enum": ["untested", "ok", "failed"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["integrationId", "enabled", "lastTestStatus", "updatedAt"]
+    },
+    "XonaUsageLog": {
+      "title": "XonaUsageLog",
+      "description": "Append-only privacy-safe Xona (জোনা) usage metadata — strictly aggregate counts, masked user label, input type, action category, tab ID, and outcome. Zero salary/expense amounts, zero transcripts, zero raw emails.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userMasked": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "inputType": { "type": "string", "enum": ["voice", "chat"] },
+        "actionCategory": {
+          "type": "string",
+          "enum": ["overtime", "attendance", "expense", "bazar_list", "report", "guide", "navigation", "income", "loan", "reminder", "alarm", "note", "unknown"]
+        },
+        "activeTab": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "result": { "type": "string", "enum": ["success", "failed", "unknown"] },
+        "dateISO": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "monthISO": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^[0-9]{4}-[0-9]{2}$" },
+        "createdAtMs": { "type": "number", "exclusiveMinimum": 0 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "userMasked", "inputType", "actionCategory", "activeTab", "result", "dateISO", "monthISO", "createdAtMs", "createdAt"]
     }
   },
   "firestore": {
@@ -689,6 +754,18 @@
     "/settings/socialLinks": {
       "schema": "SocialLinksSettings",
       "description": "Publicly readable, admin-writable social links for the login footer."
+    },
+    "/privateIntegrations/{integrationId}": {
+      "schema": "PrivateIntegrationConfig",
+      "description": "Super-Admin-only integration credentials and configuration across PayVerify, Xona, XADIK AI, and SendX BD."
+    },
+    "/publicIntegrations/{integrationId}": {
+      "schema": "PublicIntegrationStatus",
+      "description": "Publicly readable non-secret integration flags (ON/OFF, voice profile, methods) managed strictly by Super Admin."
+    },
+    "/xonaUsageLogs/{logId}": {
+      "schema": "XonaUsageLog",
+      "description": "Append-only privacy-safe Xona usage analytics logs readable strictly by verified Admins/Super Admins."
     }
   }
 }

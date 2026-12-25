@@ -28,8 +28,14 @@ import { addHoursToTime, roundCurrency } from '../utils/calculations';
 import { loadSavedAlarms, persistAlarms } from './AlarmView';
 import {
   XONA_ASSISTANT_NAME_BN,
+  XONA_DAILY_LIMIT_REPLY_BN,
+  XONA_DAILY_LIMIT_REPLY_EN,
+  XONA_DAILY_WORKER_LIMIT,
   XONA_DEFAULT_VOICE,
+  XONA_DEFAULT_WORKER_URL,
   XONA_VOICE_OPTIONS,
+  XONA_WORKER_DOWN_REPLY_BN,
+  XONA_WORKER_DOWN_REPLY_EN,
   answerXonaFromInAppGuide,
   formatXonaGuideReply,
   normalizeTextForXonaTts,
@@ -37,6 +43,7 @@ import {
   resolveActiveXonaGuide,
   type XonaPublicConfig,
 } from '../utils/xonaGuide';
+import { isSafeHttpsGatewayUrl } from '../utils/payverify';
 import {
   formatSavedSummary,
   parseXonaIntent,
@@ -47,6 +54,69 @@ import {
   type XonaNavigateTarget,
 } from '../utils/xonaActions';
 import { XonaActionCard, XonaUndoToast } from './XonaActionCard';
+import { fetchXonaPublicClient } from '../utils/integrationsFirestoreClient';
+import { classifyXonaActionCategory, getDhakaDateAndMonth } from '../utils/xonaAnalytics';
+import { logXonaUsageEventClient } from '../utils/xonaAnalyticsClient';
+import { auth } from '../firebase';
+
+const XONA_GUIDE_CACHE_KEY = 'shromik_sathi_xona_guide_cache_v1';
+const XONA_MAX_CACHE_ENTRIES = 60;
+
+function normalizeCacheQuestion(q: string): string {
+  return q.trim().toLowerCase().replace(/\s+/g, ' ').slice(0, 180);
+}
+
+function readXonaGuideCache(cacheKey: string): string | null {
+  try {
+    const raw = localStorage.getItem(XONA_GUIDE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Record<string, string>;
+    const hit = parsed?.[cacheKey];
+    return typeof hit === 'string' && hit.trim() ? hit : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeXonaGuideCache(cacheKey: string, reply: string): void {
+  try {
+    const raw = localStorage.getItem(XONA_GUIDE_CACHE_KEY);
+    const parsed = (raw ? JSON.parse(raw) : {}) as Record<string, string>;
+    parsed[cacheKey] = reply;
+    const keys = Object.keys(parsed);
+    if (keys.length > XONA_MAX_CACHE_ENTRIES) {
+      for (const oldKey of keys.slice(0, keys.length - XONA_MAX_CACHE_ENTRIES)) {
+        delete parsed[oldKey];
+      }
+    }
+    localStorage.setItem(XONA_GUIDE_CACHE_KEY, JSON.stringify(parsed));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function getDailyWorkerCountKey(uid: string): string {
+  const { dateISO } = getDhakaDateAndMonth();
+  return `shromik_sathi_xona_daily_${uid || 'guest'}_${dateISO}`;
+}
+
+function readDailyWorkerCount(uid: string): number {
+  try {
+    const raw = Number(localStorage.getItem(getDailyWorkerCountKey(uid)) || '0');
+    return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function incrementDailyWorkerCount(uid: string): void {
+  try {
+    const key = getDailyWorkerCountKey(uid);
+    localStorage.setItem(key, String(readDailyWorkerCount(uid) + 1));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 interface XonaChatMessage {
   id: string;
@@ -83,9 +153,9 @@ interface XonaAssistantWidgetProps {
 }
 
 const getDefaultXonaPosition = () =>
-  typeof window !== 'undefined' && window.innerWidth >= 1024
+  typeof window !== 'undefined' && window.innerWidth >= 640
     ? { right: 20, bottom: 20 }
-    : { right: 14, bottom: 146 };
+    : { right: 16, bottom: 148 };
 
 export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   userId,
@@ -139,6 +209,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     moved: boolean;
   } | null>(null);
   const recognitionRef = useRef<any>(null);
+  const pendingProposalInputRef = useRef<'voice' | 'chat'>('chat');
   const listEndRef = useRef<HTMLDivElement | null>(null);
 
   const currentGuide = useMemo(
@@ -146,13 +217,12 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     [activeTab, moreSubView]
   );
 
-  // Load public non-secret config from server (Admin OFF => button completely gone!)
+  // Load public non-secret config from Firestore publicIntegrations/xona or Express (Admin OFF => button completely gone!)
   const fetchPublicConfig = useCallback(async () => {
     try {
-      const resp = await fetch('/api/xona/public-config', { cache: 'no-store' });
-      const data = await resp.json().catch(() => ({}));
-      if (resp.ok && data.ok && data.config) {
-        setPublicConfig(data.config);
+      const cfg = await fetchXonaPublicClient();
+      if (cfg) {
+        setPublicConfig(cfg);
       }
     } catch {
       // keep previous config quietly
@@ -702,6 +772,18 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         }
 
         const savedSummary = formatSavedSummary(proposal, lang);
+        void logXonaUsageEventClient({
+          inputType: pendingProposalInputRef.current,
+          actionCategory: classifyXonaActionCategory({
+            kind: proposal.kind,
+            expenseCategory: proposal.expenseCategory,
+            activeTab: currentGuide.id,
+            hintText: `${proposal.title || ''} ${proposal.notes || ''}`,
+          }),
+          activeTab: currentGuide.id,
+          result: 'success',
+          isDemoMode: data.isDemoMode,
+        });
         setPendingProposal(null);
         setPendingClarification(null);
 
@@ -722,6 +804,17 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           runUndo: undoFn,
         });
       } catch {
+        void logXonaUsageEventClient({
+          inputType: pendingProposalInputRef.current,
+          actionCategory: classifyXonaActionCategory({
+            kind: proposal.kind,
+            expenseCategory: proposal.expenseCategory,
+            activeTab: currentGuide.id,
+          }),
+          activeTab: currentGuide.id,
+          result: 'failed',
+          isDemoMode: data.isDemoMode,
+        });
         const errMsg: XonaChatMessage = {
           id: `xona_err_${Date.now()}`,
           role: 'assistant',
@@ -775,7 +868,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   }, [currentGuide.id, isBn, pendingUndo]);
 
   const askXona = useCallback(
-    async (rawQuestion: string) => {
+    async (rawQuestion: string, inputType: 'voice' | 'chat' = 'chat') => {
       const question = rawQuestion.trim();
       if (!question || isSending) return;
       setVoiceError('');
@@ -797,6 +890,13 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       if (parsed.type === 'navigate') {
         setPendingClarification(null);
         setPendingProposal(null);
+        void logXonaUsageEventClient({
+          inputType,
+          actionCategory: 'navigation',
+          activeTab: currentGuide.id,
+          result: 'success',
+          isDemoMode: data.isDemoMode,
+        });
         const replyText = isBn ? parsed.replyBn : parsed.replyEn;
         const navMsg: XonaChatMessage = {
           id: `xona_nav_${Date.now()}`,
@@ -822,6 +922,13 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       if (parsed.type === 'protected_guide') {
         setPendingClarification(null);
         setPendingProposal(null);
+        void logXonaUsageEventClient({
+          inputType,
+          actionCategory: 'guide',
+          activeTab: currentGuide.id,
+          result: 'success',
+          isDemoMode: data.isDemoMode,
+        });
         const replyText = isBn ? parsed.replyBn : parsed.replyEn;
         const msg: XonaChatMessage = {
           id: `xona_prot_${Date.now()}`,
@@ -839,6 +946,17 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       if (parsed.type === 'query') {
         setPendingClarification(null);
         setPendingProposal(null);
+        void logXonaUsageEventClient({
+          inputType,
+          actionCategory: classifyXonaActionCategory({
+            parsedType: 'query',
+            activeTab: currentGuide.id,
+            hintText: question,
+          }),
+          activeTab: currentGuide.id,
+          result: 'success',
+          isDemoMode: data.isDemoMode,
+        });
         const replyText = isBn ? parsed.replyBn : parsed.replyEn;
         const msg: XonaChatMessage = {
           id: `xona_qry_${Date.now()}`,
@@ -856,6 +974,19 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       if (parsed.type === 'clarify') {
         setPendingClarification(parsed.clarification);
         setPendingProposal(null);
+        void logXonaUsageEventClient({
+          inputType,
+          actionCategory: classifyXonaActionCategory({
+            kind: parsed.clarification.pendingKind,
+            expenseCategory: parsed.clarification.pendingCategory,
+            activeTab: currentGuide.id,
+            hintText: question,
+            isUnknown: !parsed.clarification.pendingKind,
+          }),
+          activeTab: currentGuide.id,
+          result: 'unknown',
+          isDemoMode: data.isDemoMode,
+        });
         const qText = isBn ? parsed.clarification.questionBn : parsed.clarification.questionEn;
         const qReplies = isBn
           ? parsed.clarification.quickRepliesBn
@@ -875,8 +1006,9 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
 
       if (parsed.type === 'action') {
         setPendingClarification(null);
+        pendingProposalInputRef.current = inputType;
         setPendingProposal(parsed.proposal);
-        // Never save here — wait strictly for user confirm tap!
+        // Never save here — wait strictly for user confirm tap! (Action event logs upon confirm/fail)
         if (autoSpeak) {
           speakText(
             parsed.proposal.id,
@@ -888,38 +1020,181 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         return;
       }
 
-      // 2. Otherwise fall back to Prompt 42 grounded app guide / server AI
+      // 2. Check cached common guide answers (repeat questions never hit worker!)
       setPendingClarification(null);
+      const cacheKey = `${lang}::${currentGuide.id}::${normalizeCacheQuestion(question)}`;
+      const cachedReply = readXonaGuideCache(cacheKey);
+      if (cachedReply) {
+        void logXonaUsageEventClient({
+          inputType,
+          actionCategory: classifyXonaActionCategory({
+            activeTab: currentGuide.id,
+            isUnknown: false,
+            hintText: question,
+          }),
+          activeTab: currentGuide.id,
+          result: 'success',
+          isDemoMode: data.isDemoMode,
+        });
+        const cachedMsg: XonaChatMessage = {
+          id: `xona_cache_${Date.now()}`,
+          role: 'assistant',
+          text: cachedReply,
+          timestamp: new Date().toISOString(),
+          tabId: currentGuide.id,
+        };
+        setMessages((prev) => [...prev, cachedMsg]);
+        if (autoSpeak) speakText(cachedMsg.id, cachedMsg.text);
+        return;
+      }
+
+      // 3. Check grounded in-app guide before hitting Cloudflare Worker (saves quota)
+      const localGuide = answerXonaFromInAppGuide({ question, activeTab, moreSubView, lang });
+      if (!localGuide.isUnknown) {
+        writeXonaGuideCache(cacheKey, localGuide.reply);
+        void logXonaUsageEventClient({
+          inputType,
+          actionCategory: classifyXonaActionCategory({
+            activeTab: currentGuide.id,
+            isUnknown: false,
+            hintText: question,
+          }),
+          activeTab: currentGuide.id,
+          result: 'success',
+          isDemoMode: data.isDemoMode,
+        });
+        const guideMsg: XonaChatMessage = {
+          id: `xona_guide_${Date.now()}`,
+          role: 'assistant',
+          text: localGuide.reply,
+          timestamp: new Date().toISOString(),
+          tabId: currentGuide.id,
+        };
+        setMessages((prev) => [...prev, guideMsg]);
+        if (autoSpeak) speakText(guideMsg.id, guideMsg.text);
+        return;
+      }
+
+      // 4. Enforce per-user daily Worker call limit (friendly Bangla message when exceeded)
+      if (readDailyWorkerCount(userId) >= XONA_DAILY_WORKER_LIMIT) {
+        void logXonaUsageEventClient({
+          inputType,
+          actionCategory: 'unknown',
+          activeTab: currentGuide.id,
+          result: 'failed',
+          isDemoMode: data.isDemoMode,
+        });
+        const limitMsg: XonaChatMessage = {
+          id: `xona_limit_${Date.now()}`,
+          role: 'assistant',
+          text: isBn ? XONA_DAILY_LIMIT_REPLY_BN : XONA_DAILY_LIMIT_REPLY_EN,
+          timestamp: new Date().toISOString(),
+          tabId: currentGuide.id,
+        };
+        setMessages((prev) => [...prev, limitMsg]);
+        if (autoSpeak) speakText(limitMsg.id, limitMsg.text);
+        return;
+      }
+
+      // 5. Ask Cloudflare Worker via Express proxy first (zero CORS in dev), then direct Worker URL (static hosting)
       setIsSending(true);
       let replyText = '';
       let isUnknown = false;
+      let outcome: 'success' | 'failed' | 'unknown' = 'failed';
+      const eventId = `xev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      const targetWorkerUrl =
+        publicConfig.workerUrl && isSafeHttpsGatewayUrl(publicConfig.workerUrl)
+          ? publicConfig.workerUrl.replace(/\/+$/, '')
+          : XONA_DEFAULT_WORKER_URL;
+
       try {
-        const resp = await fetch('/api/xona/chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            question,
-            activeTab,
-            moreSubView,
-            lang,
-          }),
-        });
-        const resData = await resp.json().catch(() => ({}));
-        if (resp.ok && resData.ok && typeof resData.reply === 'string') {
-          replyText = resData.reply;
-          isUnknown = Boolean(resData.isUnknown);
-        } else {
-          const local = answerXonaFromInAppGuide({ question, activeTab, moreSubView, lang });
-          replyText = local.reply;
-          isUnknown = local.isUnknown;
+        let handledByProxy = false;
+        try {
+          const token = await auth.currentUser?.getIdToken().catch(() => null);
+          const headers: Record<string, string> = token
+            ? { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }
+            : { 'Content-Type': 'application/json' };
+          const resp = await fetch('/api/xona/chat', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              question,
+              message: question,
+              activeTab,
+              moreSubView,
+              lang,
+              inputType,
+              eventId,
+              skipLocalGuide: true,
+            }),
+          });
+          const ct = (resp.headers.get('content-type') || '').toLowerCase();
+          if (ct.includes('application/json')) {
+            const resData = await resp.json().catch(() => ({}));
+            if (resp.ok && resData.ok && typeof resData.reply === 'string' && resData.reply.trim()) {
+              handledByProxy = true;
+              replyText = resData.reply.trim();
+              isUnknown = Boolean(resData.isUnknown);
+              if (resData.source === 'external_xona') {
+                incrementDailyWorkerCount(userId);
+                writeXonaGuideCache(cacheKey, replyText);
+                outcome = 'success';
+              } else if (resData.source === 'worker_error' || resData.source === 'daily_limit') {
+                outcome = 'failed';
+              } else {
+                outcome = isUnknown ? 'unknown' : 'success';
+              }
+            }
+          }
+        } catch {
+          // Proxy unreachable — fall through to direct Worker fetch
+        }
+
+        if (!handledByProxy) {
+          const workerResp = await fetch(`${targetWorkerUrl}/xona/chat`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+            },
+            body: JSON.stringify({ message: question.slice(0, 600) }),
+          });
+          if (workerResp.ok) {
+            const wData = (await workerResp.json().catch(() => ({}))) as { reply?: string };
+            if (typeof wData.reply === 'string' && wData.reply.trim()) {
+              replyText = wData.reply.trim();
+              isUnknown = false;
+              outcome = 'success';
+              incrementDailyWorkerCount(userId);
+              writeXonaGuideCache(cacheKey, replyText);
+            }
+          }
+          if (!replyText) {
+            replyText = isBn ? XONA_WORKER_DOWN_REPLY_BN : XONA_WORKER_DOWN_REPLY_EN;
+            isUnknown = true;
+            outcome = 'failed';
+          }
         }
       } catch {
-        const local = answerXonaFromInAppGuide({ question, activeTab, moreSubView, lang });
-        replyText = local.reply;
-        isUnknown = local.isUnknown;
+        replyText = isBn ? XONA_WORKER_DOWN_REPLY_BN : XONA_WORKER_DOWN_REPLY_EN;
+        isUnknown = true;
+        outcome = 'failed';
       } finally {
         setIsSending(false);
       }
+
+      void logXonaUsageEventClient({
+        eventId,
+        inputType,
+        actionCategory: classifyXonaActionCategory({
+          activeTab: currentGuide.id,
+          isUnknown,
+          hintText: question,
+        }),
+        activeTab: currentGuide.id,
+        result: outcome,
+        isDemoMode: data.isDemoMode,
+      });
 
       const assistantMsg: XonaChatMessage = {
         id: `xona_${Date.now()}`,
@@ -939,13 +1214,16 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       autoSpeak,
       buildDataSnapshot,
       currentGuide.id,
+      data.isDemoMode,
       isBn,
       isSending,
       lang,
       moreSubView,
       onNavigate,
       pendingClarification,
+      publicConfig.workerUrl,
       speakText,
+      userId,
     ]
   );
 
@@ -986,11 +1264,18 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         const transcript = event?.results?.[0]?.[0]?.transcript || '';
         setIsListening(false);
         if (transcript.trim()) {
-          askXona(transcript.trim());
+          askXona(transcript.trim(), 'voice');
         }
       };
       rec.onerror = () => {
         setIsListening(false);
+        void logXonaUsageEventClient({
+          inputType: 'voice',
+          actionCategory: 'unknown',
+          activeTab: currentGuide.id,
+          result: 'failed',
+          isDemoMode: data.isDemoMode,
+        });
         setVoiceError(
           isBn
             ? 'মাইক্রোফোন শুনতে পারেনি। অনুমতি চেক করুন অথবা লিখে জিজ্ঞেস করুন।'
@@ -1050,9 +1335,9 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     if (!dragRef.current.moved) return;
     const vw = typeof window !== 'undefined' ? window.innerWidth : 375;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 700;
-    const minBottom = vw < 768 ? 136 : 20; // keep strictly above mobile bottom nav + quick "+"
-    const nextRight = Math.max(16, Math.min(vw - 140, dragRef.current.startRight + dx));
-    const nextBottom = Math.max(minBottom, Math.min(vh - 90, dragRef.current.startBottom + dy));
+    const minBottom = vw < 640 ? 148 : 20; // keep strictly above mobile bottom nav + quick "+"
+    const nextRight = Math.max(12, Math.min(Math.max(12, vw - 140), dragRef.current.startRight + dx));
+    const nextBottom = Math.max(minBottom, Math.min(Math.max(minBottom, vh - 88), dragRef.current.startBottom + dy));
     setPos({ right: nextRight, bottom: nextBottom });
   };
 
@@ -1094,7 +1379,11 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         <div
           data-testid="xona-floating-wrapper"
           className="fixed z-30 flex items-center gap-1.5 no-print select-none max-w-[calc(100vw-24px)]"
-          style={{ right: `${pos.right}px`, bottom: `${pos.bottom}px`, touchAction: 'none' }}
+          style={{
+            right: `${pos.right}px`,
+            bottom: `calc(${pos.bottom}px + env(safe-area-inset-bottom, 0px))`,
+            touchAction: 'none',
+          }}
         >
           <button
             type="button"
@@ -1140,7 +1429,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             onClick={() => setIsOpen(false)}
           />
 
-          <div className="relative z-10 w-full max-w-lg max-h-[84vh] rounded-t-[26px] bg-[#FFFBF2] dark:bg-slate-900 border-t border-x border-[#D1FAE5] dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
+          <div className="relative z-10 w-full max-w-lg max-h-[84dvh] rounded-t-[26px] bg-[#FFFBF2] dark:bg-slate-900 border-t border-x border-[#D1FAE5] dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
             {/* Sheet Header */}
             <div className="px-4 py-3 bg-white dark:bg-slate-900 border-b border-[#D1FAE5] dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -1248,10 +1537,17 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                         tabId: currentGuide.id,
                       };
                       setMessages((prev) => [...prev, u, a]);
+                      void logXonaUsageEventClient({
+                        inputType: 'chat',
+                        actionCategory: 'guide',
+                        activeTab: currentGuide.id,
+                        result: 'success',
+                        isDemoMode: data.isDemoMode,
+                      });
                       if (autoSpeak) speakText(a.id, a.text);
                       return;
                     }
-                    askXona(chip);
+                    askXona(chip, 'chat');
                   }}
                   className="min-h-[36px] px-3 rounded-full bg-[#ECFDF5] dark:bg-emerald-950/50 border border-[#A7F3D0] dark:border-emerald-800 text-[#064E3B] dark:text-emerald-200 text-[12.5px] font-bold whitespace-nowrap shrink-0 cursor-pointer"
                 >
@@ -1406,7 +1702,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                 e.preventDefault();
                 askXona(inputText);
               }}
-              className="px-3 py-3 bg-white dark:bg-slate-900 border-t border-[#D1FAE5] dark:border-slate-800 flex items-center gap-2 shrink-0"
+              className="px-3 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] bg-white dark:bg-slate-900 border-t border-[#D1FAE5] dark:border-slate-800 flex items-center gap-2 shrink-0"
             >
               <button
                 type="button"

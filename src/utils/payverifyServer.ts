@@ -34,6 +34,7 @@ export interface VerifiedFirebaseUser {
   email: string;
   emailVerified: boolean;
   name: string;
+  isSuperAdmin: boolean;
   isAdmin: boolean;
 }
 
@@ -52,21 +53,57 @@ interface PayVerifySecretStore {
   sourceEnvPresent: boolean;
 }
 
-function resolveFirebaseProjectId(): string {
+const KNOWN_APP_FIREBASE_PROJECTS = ['gen-lang-client-0524311670', 'shromik-sathi'] as const;
+
+export function resolveAllowedFirebaseProjectIds(): string[] {
+  const ids = new Set<string>(KNOWN_APP_FIREBASE_PROJECTS);
   const fromEnv = (process.env.FIREBASE_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT || '').trim();
-  if (fromEnv) return fromEnv;
+  if (fromEnv) ids.add(fromEnv);
   try {
     const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
     if (fs.existsSync(cfgPath)) {
       const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
       if (parsed && typeof parsed.projectId === 'string' && parsed.projectId.trim()) {
-        return parsed.projectId.trim();
+        ids.add(parsed.projectId.trim());
       }
     }
   } catch {
     // ignore read failure
   }
-  return '';
+  return Array.from(ids);
+}
+
+export function classifyVerifiedFirebaseClaims(payload: Record<string, unknown>): {
+  email: string;
+  emailVerified: boolean;
+  isSuperAdmin: boolean;
+  isAdmin: boolean;
+} {
+  const email = typeof payload.email === 'string' ? payload.email.trim().toLowerCase() : '';
+  const firebaseObj =
+    payload.firebase && typeof payload.firebase === 'object'
+      ? (payload.firebase as Record<string, unknown>)
+      : null;
+  const signInProvider =
+    typeof firebaseObj?.sign_in_provider === 'string' ? firebaseObj.sign_in_provider.trim() : '';
+  const isGoogle = signInProvider === 'google.com';
+  const emailVerified = payload.email_verified === true || isGoogle;
+  const roleClaim = typeof payload.role === 'string' ? payload.role.trim().toLowerCase() : '';
+  const isDemoEmail = email === 'demo@therate.gmail.com';
+  const isPrimarySuperAdmin = !isDemoEmail && email === PRIMARY_SUPER_ADMIN_EMAIL;
+  const isSuperAdminClaim =
+    !isDemoEmail &&
+    emailVerified &&
+    (payload.super_admin === true ||
+      payload.superAdmin === true ||
+      roleClaim === 'super_admin' ||
+      roleClaim === 'superadmin');
+  const isSuperAdmin = Boolean(isPrimarySuperAdmin || isSuperAdminClaim);
+  const isAdmin = Boolean(
+    isSuperAdmin ||
+      (!isDemoEmail && emailVerified && (payload.admin === true || roleClaim === 'admin'))
+  );
+  return { email, emailVerified, isSuperAdmin, isAdmin };
 }
 
 const cachedCerts: { certs: Record<string, string>; expiresAtMs: number } = {
@@ -110,8 +147,8 @@ export async function verifyFirebaseBearerToken(
   const parts = token.split('.');
   if (parts.length !== 3) return null;
 
-  const projectId = resolveFirebaseProjectId();
-  if (!projectId) return null;
+  const allowedProjects = resolveAllowedFirebaseProjectIds();
+  if (allowedProjects.length === 0) return null;
 
   let header: { alg?: string; kid?: string };
   let payload: Record<string, unknown>;
@@ -132,13 +169,14 @@ export async function verifyFirebaseBearerToken(
   const sub = typeof payload.sub === 'string' ? payload.sub.trim() : '';
   const aud = String(payload.aud || '');
   const iss = String(payload.iss || '');
-  const expectedIss = `https://securetoken.google.com/${projectId}`;
+  const matchedProject = allowedProjects.find(
+    (pid) => aud === pid && iss === `https://securetoken.google.com/${pid}`
+  );
 
   if (
     !sub ||
     sub.length > 128 ||
-    aud !== projectId ||
-    iss !== expectedIss ||
+    !matchedProject ||
     !Number.isFinite(exp) ||
     exp <= nowSec ||
     !Number.isFinite(iat) ||
@@ -163,22 +201,15 @@ export async function verifyFirebaseBearerToken(
     return null;
   }
 
-  const email = typeof payload.email === 'string' ? payload.email.trim().toLowerCase() : '';
-  const emailVerified = payload.email_verified === true;
-  const roleClaim = typeof payload.role === 'string' ? payload.role.toLowerCase() : '';
-  const isAdmin =
-    emailVerified &&
-    (email === PRIMARY_SUPER_ADMIN_EMAIL ||
-      payload.admin === true ||
-      roleClaim === 'admin' ||
-      roleClaim === 'super_admin');
+  const claims = classifyVerifiedFirebaseClaims(payload);
 
   return {
     uid: sub,
-    email,
-    emailVerified,
+    email: claims.email,
+    emailVerified: claims.emailVerified,
     name: typeof payload.name === 'string' ? payload.name.trim() : '',
-    isAdmin,
+    isSuperAdmin: claims.isSuperAdmin,
+    isAdmin: claims.isAdmin,
   };
 }
 

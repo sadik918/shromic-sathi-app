@@ -23,9 +23,11 @@ import {
 } from './src/utils/payverify.ts';
 import {
   buildXonaAdminStatus,
+  buildXonaAnalyticsResponse,
   buildXonaPublicConfig,
   generateXonaReply,
   getDefaultXonaState,
+  recordXonaUsageEvent,
   testXonaConnection,
   updateXonaAdminConfig,
 } from './src/utils/xonaServer.ts';
@@ -144,15 +146,16 @@ async function startServer() {
     res.json({ ok: true, config: buildPublicConfig(payverifyState) });
   });
 
-  // Admin: Read masked PayVerify status + recent audit logs
+  // Admin: Read masked PayVerify status + recent audit logs (Super Admin only)
   app.get('/api/admin/payverify/config', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const authUser = await verifyFirebaseBearerToken(req.headers.authorization);
-    if (!authUser || !authUser.isAdmin) {
+    if (!authUser || !authUser.isSuperAdmin) {
       res.status(403).json({
         ok: false,
-        error: 'ADMIN_REQUIRED',
-        messageBn: 'শুধুমাত্র ভেরিফাইড অ্যাডমিন PayVerify সেটিংস দেখতে পারেন।',
+        error: 'PERMISSION_DENIED',
+        messageBn: 'অনুমতি নেই: শুধুমাত্র যাচাইকৃত সুপার অ্যাডমিন PayVerify কী দেখতে পারবেন।',
+        messageEn: 'Permission denied: only verified Super Admins can view PayVerify keys.',
       });
       return;
     }
@@ -167,11 +170,12 @@ async function startServer() {
   app.put('/api/admin/payverify/config', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const authUser = await verifyFirebaseBearerToken(req.headers.authorization);
-    if (!authUser || !authUser.isAdmin) {
+    if (!authUser || !authUser.isSuperAdmin) {
       res.status(403).json({
         ok: false,
-        error: 'ADMIN_REQUIRED',
-        messageBn: 'অনুমতি নেই: শুধুমাত্র অ্যাডমিন PayVerify সেটিংস পরিবর্তন করতে পারেন।',
+        error: 'PERMISSION_DENIED',
+        messageBn: 'অনুমতি নেই: শুধুমাত্র যাচাইকৃত সুপার অ্যাডমিন PayVerify সেটিংস পরিবর্তন করতে পারবেন।',
+        messageEn: 'Permission denied: only verified Super Admins can modify PayVerify settings.',
       });
       return;
     }
@@ -191,11 +195,12 @@ async function startServer() {
   app.post('/api/admin/payverify/test', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const authUser = await verifyFirebaseBearerToken(req.headers.authorization);
-    if (!authUser || !authUser.isAdmin) {
+    if (!authUser || !authUser.isSuperAdmin) {
       res.status(403).json({
         ok: false,
-        error: 'ADMIN_REQUIRED',
-        messageBn: 'অনুমতি নেই।',
+        error: 'PERMISSION_DENIED',
+        messageBn: 'অনুমতি নেই: শুধুমাত্র যাচাইকৃত সুপার অ্যাডমিন সংযোগ পরীক্ষা চালাতে পারবেন।',
+        messageEn: 'Permission denied: only verified Super Admins can test gateway connections.',
       });
       return;
     }
@@ -394,7 +399,12 @@ async function startServer() {
       return;
     }
     const body = req.body || {};
-    const question = typeof body.question === 'string' ? body.question.trim() : '';
+    const question =
+      typeof body.question === 'string'
+        ? body.question.trim()
+        : typeof body.message === 'string'
+        ? body.message.trim()
+        : '';
     if (question.length > 600) {
       res.status(400).json({
         ok: false,
@@ -406,25 +416,76 @@ async function startServer() {
     const lang = body.lang === 'en' ? 'en' : 'bn';
     const activeTab = typeof body.activeTab === 'string' ? body.activeTab.slice(0, 40) : 'dashboard';
     const moreSubView = typeof body.moreSubView === 'string' ? body.moreSubView.slice(0, 40) : '';
+    const inputType = body.inputType === 'voice' ? 'voice' : 'chat';
+    const eventId = typeof body.eventId === 'string' ? body.eventId.slice(0, 80) : undefined;
+    const skipLocalGuide = Boolean(body.skipLocalGuide);
+    const authUser = await verifyFirebaseBearerToken(req.headers.authorization).catch(() => null);
 
     const result = await generateXonaReply(xonaState, {
       question,
       activeTab,
       moreSubView,
       lang,
+      inputType,
+      eventId,
+      skipLocalGuide,
+      userId: authUser?.uid || null,
+      userEmail: authUser?.email || null,
     });
     res.json(result);
   });
 
-  // Admin: Read masked Xona settings & audit logs
+  // Privacy-safe usage event logger (aggregate metadata only — zero amounts/transcripts)
+  app.post('/api/xona/event', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!xonaState.config.enabled) {
+      res.status(200).json({ ok: true, ignored: true });
+      return;
+    }
+    const body = req.body || {};
+    const authUser = await verifyFirebaseBearerToken(req.headers.authorization).catch(() => null);
+    const saved = recordXonaUsageEvent(xonaState, {
+      id: typeof body.id === 'string' ? body.id.slice(0, 80) : undefined,
+      userId: authUser?.uid || null,
+      userEmail: authUser?.email || null,
+      inputType: body.inputType,
+      actionCategory: body.actionCategory,
+      activeTab: typeof body.activeTab === 'string' ? body.activeTab.slice(0, 40) : 'dashboard',
+      result: body.result,
+    });
+    if (!saved) {
+      res.status(400).json({ ok: false, error: 'INVALID_EVENT' });
+      return;
+    }
+    res.json({ ok: true, id: saved.id });
+  });
+
+  // Admin: Aggregate & masked Xona usage analytics (verified Admin / Super Admin only)
+  app.get('/api/admin/xona/analytics', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const authUser = await verifyFirebaseBearerToken(req.headers.authorization);
+    if (!authUser || (!authUser.isAdmin && !authUser.isSuperAdmin)) {
+      res.status(403).json({
+        ok: false,
+        error: 'PERMISSION_DENIED',
+        messageBn: 'অনুমতি নেই: শুধুমাত্র যাচাইকৃত অ্যাডমিন জোনা ব্যবহারের তথ্য দেখতে পারবেন।',
+        messageEn: 'Permission denied: only verified admins can view Xona usage analytics.',
+      });
+      return;
+    }
+    res.json(buildXonaAnalyticsResponse(xonaState, req.query.filter));
+  });
+
+  // Admin: Read masked Xona settings & audit logs (Super Admin only)
   app.get('/api/admin/xona/config', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const authUser = await verifyFirebaseBearerToken(req.headers.authorization);
-    if (!authUser || !authUser.isAdmin) {
+    if (!authUser || !authUser.isSuperAdmin) {
       res.status(403).json({
         ok: false,
-        error: 'ADMIN_REQUIRED',
-        messageBn: 'শুধুমাত্র ভেরিফাইড অ্যাডমিন জোনা সেটিংস দেখতে পারেন।',
+        error: 'PERMISSION_DENIED',
+        messageBn: 'অনুমতি নেই: শুধুমাত্র যাচাইকৃত সুপার অ্যাডমিন জোনা কী দেখতে পারবেন।',
+        messageEn: 'Permission denied: only verified Super Admins can view Xona keys.',
       });
       return;
     }
@@ -439,11 +500,12 @@ async function startServer() {
   app.put('/api/admin/xona/config', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const authUser = await verifyFirebaseBearerToken(req.headers.authorization);
-    if (!authUser || !authUser.isAdmin) {
+    if (!authUser || !authUser.isSuperAdmin) {
       res.status(403).json({
         ok: false,
-        error: 'ADMIN_REQUIRED',
-        messageBn: 'অনুমতি নেই।',
+        error: 'PERMISSION_DENIED',
+        messageBn: 'অনুমতি নেই: শুধুমাত্র যাচাইকৃত সুপার অ্যাডমিন জোনা সেটিংস সংরক্ষণ করতে পারবেন।',
+        messageEn: 'Permission denied: only verified Super Admins can save Xona settings.',
       });
       return;
     }
@@ -463,8 +525,13 @@ async function startServer() {
   app.post('/api/admin/xona/test', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const authUser = await verifyFirebaseBearerToken(req.headers.authorization);
-    if (!authUser || !authUser.isAdmin) {
-      res.status(403).json({ ok: false, error: 'ADMIN_REQUIRED', messageBn: 'অনুমতি নেই।' });
+    if (!authUser || !authUser.isSuperAdmin) {
+      res.status(403).json({
+        ok: false,
+        error: 'PERMISSION_DENIED',
+        messageBn: 'অনুমতি নেই: শুধুমাত্র যাচাইকৃত সুপার অ্যাডমিন জোনা সংযোগ পরীক্ষা করতে পারবেন।',
+        messageEn: 'Permission denied: only verified Super Admins can test Xona connection.',
+      });
       return;
     }
     const status = await testXonaConnection(xonaState, authUser.uid);
@@ -493,12 +560,17 @@ async function startServer() {
     });
   });
 
-  // Admin: Unified hub overview with real usage stats & badges
+  // Admin: Unified hub overview with real usage stats & badges (Super Admin only)
   app.get('/api/admin/integrations/hub', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const authUser = await verifyFirebaseBearerToken(req.headers.authorization);
-    if (!authUser || !authUser.isAdmin) {
-      res.status(403).json({ ok: false, error: 'ADMIN_REQUIRED', messageBn: 'অনুমতি নেই।' });
+    if (!authUser || !authUser.isSuperAdmin) {
+      res.status(403).json({
+        ok: false,
+        error: 'PERMISSION_DENIED',
+        messageBn: 'অনুমতি নেই: শুধুমাত্র যাচাইকৃত সুপার অ্যাডমিন ইন্টিগ্রেশন হাব পরিচালনা করতে পারবেন।',
+        messageEn: 'Permission denied: only verified Super Admins can manage Integrations Hub.',
+      });
       return;
     }
     res.json(
@@ -514,8 +586,13 @@ async function startServer() {
   app.put('/api/admin/integrations/:id/toggle', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const authUser = await verifyFirebaseBearerToken(req.headers.authorization);
-    if (!authUser || !authUser.isAdmin) {
-      res.status(403).json({ ok: false, error: 'ADMIN_REQUIRED', messageBn: 'অনুমতি নেই।' });
+    if (!authUser || !authUser.isSuperAdmin) {
+      res.status(403).json({
+        ok: false,
+        error: 'PERMISSION_DENIED',
+        messageBn: 'অনুমতি নেই: শুধুমাত্র যাচাইকৃত সুপার অ্যাডমিন চালু/বন্ধ করতে পারবেন।',
+        messageEn: 'Permission denied: only verified Super Admins can toggle integrations.',
+      });
       return;
     }
     const id = String(req.params.id || '');
@@ -558,8 +635,13 @@ async function startServer() {
   app.post('/api/admin/integrations/:id/disconnect', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const authUser = await verifyFirebaseBearerToken(req.headers.authorization);
-    if (!authUser || !authUser.isAdmin) {
-      res.status(403).json({ ok: false, error: 'ADMIN_REQUIRED', messageBn: 'অনুমতি নেই।' });
+    if (!authUser || !authUser.isSuperAdmin) {
+      res.status(403).json({
+        ok: false,
+        error: 'PERMISSION_DENIED',
+        messageBn: 'অনুমতি নেই: শুধুমাত্র যাচাইকৃত সুপার অ্যাডমিন ডিসকানেক্ট করতে পারবেন।',
+        messageEn: 'Permission denied: only verified Super Admins can disconnect integrations.',
+      });
       return;
     }
     const id = String(req.params.id || '');
@@ -589,8 +671,13 @@ async function startServer() {
   app.get('/api/admin/integrations/extra/:id/config', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const authUser = await verifyFirebaseBearerToken(req.headers.authorization);
-    if (!authUser || !authUser.isAdmin) {
-      res.status(403).json({ ok: false, error: 'ADMIN_REQUIRED', messageBn: 'অনুমতি নেই।' });
+    if (!authUser || !authUser.isSuperAdmin) {
+      res.status(403).json({
+        ok: false,
+        error: 'PERMISSION_DENIED',
+        messageBn: 'অনুমতি নেই: শুধুমাত্র যাচাইকৃত সুপার অ্যাডমিন এই ইন্টিগ্রেশন কী দেখতে পারবেন।',
+        messageEn: 'Permission denied: only verified Super Admins can view integration keys.',
+      });
       return;
     }
     const id = String(req.params.id || '');
@@ -608,8 +695,13 @@ async function startServer() {
   app.put('/api/admin/integrations/extra/:id/config', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const authUser = await verifyFirebaseBearerToken(req.headers.authorization);
-    if (!authUser || !authUser.isAdmin) {
-      res.status(403).json({ ok: false, error: 'ADMIN_REQUIRED', messageBn: 'অনুমতি নেই।' });
+    if (!authUser || !authUser.isSuperAdmin) {
+      res.status(403).json({
+        ok: false,
+        error: 'PERMISSION_DENIED',
+        messageBn: 'অনুমতি নেই: শুধুমাত্র যাচাইকৃত সুপার অ্যাডমিন সেটিংস সংরক্ষণ করতে পারবেন।',
+        messageEn: 'Permission denied: only verified Super Admins can save integration settings.',
+      });
       return;
     }
     const id = String(req.params.id || '');
@@ -634,8 +726,13 @@ async function startServer() {
   app.post('/api/admin/integrations/extra/:id/test', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const authUser = await verifyFirebaseBearerToken(req.headers.authorization);
-    if (!authUser || !authUser.isAdmin) {
-      res.status(403).json({ ok: false, error: 'ADMIN_REQUIRED', messageBn: 'অনুমতি নেই।' });
+    if (!authUser || !authUser.isSuperAdmin) {
+      res.status(403).json({
+        ok: false,
+        error: 'PERMISSION_DENIED',
+        messageBn: 'অনুমতি নেই: শুধুমাত্র যাচাইকৃত সুপার অ্যাডমিন সংযোগ পরীক্ষা করতে পারবেন।',
+        messageEn: 'Permission denied: only verified Super Admins can test integration connections.',
+      });
       return;
     }
     const id = String(req.params.id || '');

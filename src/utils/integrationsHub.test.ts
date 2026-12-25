@@ -164,6 +164,7 @@ test('Unified Hub overview counts, public status privacy, and PayVerify/Xona dis
   pv.config.apiKey = 'pv_secret_123456';
   xona.config.enabled = true;
   xona.config.connectionKey = 'xona_secret_123456';
+  xona.config.lastTestStatus = 'ok';
 
   const overview = buildIntegrationsHubOverview({ payverify: pv, xona, hub });
   assert.equal(overview.ok, true);

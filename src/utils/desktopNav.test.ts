@@ -37,10 +37,13 @@ test('desktop sidebar groups have zero duplicate ids and no standalone overtime 
   );
 });
 
-test('admin user sees admin console entry in more group', () => {
+test('worker app sidebar and search never expose admin console entry even when isAdminUser is true', () => {
   const groups = buildDesktopNavGroups(true);
   const allItems = groups.flatMap((g) => g.items);
-  assert.equal(allItems.some((i) => i.tab === 'admin'), true);
+  assert.equal(allItems.some((i) => i.tab === 'admin'), false);
+
+  const searchDests = buildDesktopSearchDestinations(true);
+  assert.equal(searchDests.some((d) => d.tab === 'admin'), false);
 });
 
 test('active item matching covers merged sub-views', () => {

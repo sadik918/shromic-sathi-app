@@ -16,7 +16,6 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { auth } from '../firebase';
 import type { Language } from '../types';
 import type { AdminAuditLog, AdminRole } from '../utils/adminLogic';
 import { toBengaliDigits } from '../utils/calculations';
@@ -31,6 +30,12 @@ import {
   type IntegrationsHubOverviewResponse,
   type RealIntegrationId,
 } from '../utils/integrationsHub';
+import {
+  classifyIntegrationError,
+  disconnectIntegrationClient,
+  fetchIntegrationsHubClient,
+  toggleIntegrationClient,
+} from '../utils/integrationsFirestoreClient';
 import { AdminPayVerifyIntegrationTab } from './AdminPayVerifyIntegrationTab';
 import { AdminXonaIntegrationTab } from './AdminXonaIntegrationTab';
 import { AdminExtraIntegrationTab } from './AdminExtraIntegrationTab';
@@ -82,7 +87,7 @@ export const AdminIntegrationsHubSection: React.FC<AdminIntegrationsHubSectionPr
   recordAudit,
 }) => {
   const isBn = lang === 'bn';
-  const isReadOnly = effectiveRole === 'support_moderator';
+  const isReadOnly = effectiveRole !== 'super_admin';
 
   const [hub, setHub] = useState<IntegrationsHubOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -140,11 +145,6 @@ export const AdminIntegrationsHubSection: React.FC<AdminIntegrationsHubSectionPr
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
-  const getBearerHeader = useCallback(async (): Promise<Record<string, string>> => {
-    const token = await auth.currentUser?.getIdToken().catch(() => null);
-    return token ? { Authorization: `Bearer ${token}` } : {};
-  }, []);
-
   const loadHub = useCallback(async (opts?: { manual?: boolean }) => {
     const seq = ++fetchSeqRef.current;
     if (opts?.manual) {
@@ -155,46 +155,37 @@ export const AdminIntegrationsHubSection: React.FC<AdminIntegrationsHubSectionPr
     }
     setLoading(true);
     try {
-      const headers = await getBearerHeader();
-      const resp = await fetch('/api/admin/integrations/hub', {
-        headers,
-        cache: 'no-store',
+      const nextHub = await fetchIntegrationsHubClient({
+        lang,
+        readOnly: isReadOnly,
+        recordAudit,
       });
       if (seq !== fetchSeqRef.current) return;
-      const data = await resp.json().catch(() => ({}));
-      if (resp.status === 401 || resp.status === 403) {
-        const msg = isBn
-          ? data.messageBn || 'এই সেকশন দেখার অ্যাডমিন অনুমতি পাওয়া যায়নি।'
-          : 'Admin permission required to view integrations.';
-        setPermError(msg);
+      setPermError(null);
+      setLoadError(null);
+      hasReportedErrorRef.current = false;
+      setHub(nextHub);
+    } catch (err) {
+      if (seq !== fetchSeqRef.current) return;
+      const classified = classifyIntegrationError(err, lang, {
+        bn: 'ইন্টিগ্রেশন হাবের তথ্য লোড করা যায়নি।',
+        en: 'Could not load integrations hub.',
+      });
+      if (classified.isPermissionDenied) {
+        setPermError(classified.message);
         if (!hasReportedErrorRef.current) {
           hasReportedErrorRef.current = true;
-          showErrorRef.current(msg);
+          showErrorRef.current(classified.message);
         }
-        return;
-      }
-      if (resp.ok && data.ok && Array.isArray(data.cards)) {
-        setPermError(null);
-        setLoadError(null);
-        hasReportedErrorRef.current = false;
-        setHub(data as IntegrationsHubOverviewResponse);
       } else {
-        const msg = isBn
-          ? data.messageBn || 'ইন্টিগ্রেশন হাবের তথ্য লোড করা যায়নি।'
-          : 'Could not load integrations hub.';
-        setLoadError(msg);
+        setLoadError(classified.message);
       }
-    } catch {
-      if (seq !== fetchSeqRef.current) return;
-      setLoadError(
-        isBn ? 'সার্ভারের সাথে সংযোগ ব্যর্থ হয়েছে।' : 'Failed to reach server.'
-      );
     } finally {
       if (seq === fetchSeqRef.current) {
         setLoading(false);
       }
     }
-  }, [getBearerHeader, isBn]);
+  }, [isReadOnly, lang, recordAudit]);
 
   useEffect(() => {
     void loadHub();
@@ -205,7 +196,11 @@ export const AdminIntegrationsHubSection: React.FC<AdminIntegrationsHubSectionPr
     const card = hub?.cards.find((c) => c.id === id);
     if (nextEnabled && card && (!card.hasCredentials || card.lastTestStatus !== 'ok')) {
       showErrorRef.current(
-        isBn
+        id === 'xona'
+          ? isBn
+            ? 'চালু করার আগে Worker URL সংরক্ষণ ও সংযোগ টেস্ট (/health) পাস করুন।'
+            : 'Save the Worker URL and pass the /health connection test before turning ON.'
+          : isBn
           ? 'চালু করার আগে সেটিংসে গিয়ে কী সংরক্ষণ ও সংযোগ টেস্ট পাস করুন।'
           : 'Save credentials and pass connection test before turning ON.'
       );
@@ -213,36 +208,35 @@ export const AdminIntegrationsHubSection: React.FC<AdminIntegrationsHubSectionPr
     }
     setTogglingId(id);
     try {
-      const headers = await getBearerHeader();
-      const resp = await fetch(`/api/admin/integrations/${id}/toggle`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json', ...headers },
-        body: JSON.stringify({ enabled: nextEnabled }),
+      const nextHub = await toggleIntegrationClient(id, nextEnabled, {
+        lang,
+        readOnly: isReadOnly,
+        recordAudit,
       });
-      const data = await resp.json().catch(() => ({}));
-      if (resp.ok && data.ok && Array.isArray(data.cards)) {
-        setHub(data as IntegrationsHubOverviewResponse);
-        if (id === 'xona') {
-          window.dispatchEvent(new CustomEvent('shromik-xona-config-updated'));
-        }
-        const meta = REAL_INTEGRATION_CATALOG.find((c) => c.id === id);
-        showToastRef.current(
-          isBn
-            ? `${meta?.nameBn || id} ${nextEnabled ? 'চালু' : 'বন্ধ'} করা হয়েছে।`
-            : `${meta?.nameEn || id} turned ${nextEnabled ? 'ON' : 'OFF'}.`
-        );
-        recordAudit({
-          actionType: 'config_updated',
-          targetId: id,
-          targetLabel: meta?.nameEn || id,
-          outcome: 'success',
-          reason: `Toggled ${id} ${nextEnabled ? 'ON' : 'OFF'} from Integrations Hub`,
-        });
-      } else {
-        showErrorRef.current(isBn ? data.messageBn || 'পরিবর্তন করা যায়নি।' : 'Toggle failed.');
+      setHub(nextHub);
+      if (id === 'xona') {
+        window.dispatchEvent(new CustomEvent('shromik-xona-config-updated'));
       }
-    } catch {
-      showErrorRef.current(isBn ? 'নেটওয়ার্ক সমস্যার কারণে পরিবর্তন করা যায়নি।' : 'Network error.');
+      const meta = REAL_INTEGRATION_CATALOG.find((c) => c.id === id);
+      showToastRef.current(
+        isBn
+          ? `${meta?.nameBn || id} ${nextEnabled ? 'চালু' : 'বন্ধ'} করা হয়েছে।`
+          : `${meta?.nameEn || id} turned ${nextEnabled ? 'ON' : 'OFF'}.`
+      );
+      recordAudit({
+        actionType: 'config_updated',
+        targetId: id,
+        targetLabel: meta?.nameEn || id,
+        outcome: 'success',
+        reason: `Toggled ${id} ${nextEnabled ? 'ON' : 'OFF'} from Integrations Hub`,
+      });
+    } catch (err) {
+      showErrorRef.current(
+        classifyIntegrationError(err, lang, {
+          bn: 'ইন্টিগ্রেশন স্ট্যাটাস পরিবর্তন করা যায়নি।',
+          en: 'Toggle failed.',
+        }).message
+      );
     } finally {
       setTogglingId(null);
     }
@@ -252,37 +246,37 @@ export const AdminIntegrationsHubSection: React.FC<AdminIntegrationsHubSectionPr
     if (isReadOnly || disconnecting) return;
     setDisconnecting(true);
     try {
-      const headers = await getBearerHeader();
-      const resp = await fetch(`/api/admin/integrations/${id}/disconnect`, {
-        method: 'POST',
-        headers,
+      const nextHub = await disconnectIntegrationClient(id, {
+        lang,
+        readOnly: isReadOnly,
+        recordAudit,
       });
-      const data = await resp.json().catch(() => ({}));
-      if (resp.ok && data.ok && Array.isArray(data.cards)) {
-        setHub(data as IntegrationsHubOverviewResponse);
-        setDisconnectConfirmId(null);
-        if (id === 'xona') {
-          window.dispatchEvent(new CustomEvent('shromik-xona-config-updated'));
-        }
-        const meta = REAL_INTEGRATION_CATALOG.find((c) => c.id === id);
-        showToast(
-          isBn
-            ? `${meta?.nameBn || id} ডিসকানেক্ট করা হয়েছে এবং কী মুছে ফেলা হয়েছে।`
-            : `${meta?.nameEn || id} disconnected and keys cleared.`
-        );
-        recordAudit({
-          actionType: 'config_updated',
-          targetId: id,
-          targetLabel: meta?.nameEn || id,
-          outcome: 'success',
-          reason: `Disconnected ${id} from Integrations Hub`,
-        });
-        setSelectedId(null);
-      } else {
-        showError(isBn ? 'ডিসকানেক্ট করা যায়নি।' : 'Disconnect failed.');
+      setHub(nextHub);
+      setDisconnectConfirmId(null);
+      if (id === 'xona') {
+        window.dispatchEvent(new CustomEvent('shromik-xona-config-updated'));
       }
-    } catch {
-      showError(isBn ? 'সার্ভারের সাথে সংযোগ ব্যর্থ হয়েছে।' : 'Failed to reach server.');
+      const meta = REAL_INTEGRATION_CATALOG.find((c) => c.id === id);
+      showToast(
+        isBn
+          ? `${meta?.nameBn || id} ডিসকানেক্ট করা হয়েছে এবং কী মুছে ফেলা হয়েছে।`
+          : `${meta?.nameEn || id} disconnected and keys cleared.`
+      );
+      recordAudit({
+        actionType: 'config_updated',
+        targetId: id,
+        targetLabel: meta?.nameEn || id,
+        outcome: 'success',
+        reason: `Disconnected ${id} from Integrations Hub`,
+      });
+      setSelectedId(null);
+    } catch (err) {
+      showError(
+        classifyIntegrationError(err, lang, {
+          bn: 'ডিসকানেক্ট করা যায়নি।',
+          en: 'Disconnect failed.',
+        }).message
+      );
     } finally {
       setDisconnecting(false);
     }
@@ -296,14 +290,14 @@ export const AdminIntegrationsHubSection: React.FC<AdminIntegrationsHubSectionPr
 
   return (
     <div data-testid="admin-integrations-hub" className="w-full space-y-5">
-      {/* Read-only Role Lock Banner for Support Moderator (Preview label honest) */}
+      {/* Read-only Role Lock Banner for Non-Super-Admin Roles / Preview */}
       {isReadOnly && (
         <div className="rounded-[20px] bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800 px-4 py-3 text-[13px] text-amber-900 dark:text-amber-200 flex items-center gap-2.5">
           <Lock className="w-4 h-4 shrink-0" />
           <span>
             {isBn
-              ? 'সাপোর্ট মডারেটর প্রিভিউ — সেটিংস শুধু দেখার জন্য (আসল অ্যাডমিন পারমিশন অপরিবর্তিত)।'
-              : 'Support Moderator preview — read-only view (real admin permissions unchanged).'}
+              ? 'শুধুমাত্র সুপার অ্যাডমিন ইন্টিগ্রেশন কী দেখতে বা পরিবর্তন করতে পারবেন — আপনার বর্তমান রোল প্রিভিউ শুধু দেখার জন্য (আসল অ্যাডমিন পারমিশন অপরিবর্তিত)।'
+              : 'Only Super Admin can view or edit private keys — current role view is read-only (real admin permissions unchanged).'}
           </span>
         </div>
       )}
@@ -428,16 +422,21 @@ export const AdminIntegrationsHubSection: React.FC<AdminIntegrationsHubSectionPr
               {selectedId === 'payverify' ? (
                 <AdminPayVerifyIntegrationTab
                   lang={lang}
+                  readOnly={isReadOnly}
                   showToast={showToast}
                   showError={showError}
                   recordAudit={recordAudit}
+                  onStatusChanged={() => void loadHub()}
                 />
               ) : (
                 <AdminXonaIntegrationTab
                   lang={lang}
+                  readOnly={isReadOnly}
+                  canViewAnalytics={effectiveRole === 'super_admin' || effectiveRole === 'admin'}
                   showToast={showToast}
                   showError={showError}
                   recordAudit={recordAudit}
+                  onStatusChanged={() => void loadHub()}
                 />
               )}
 

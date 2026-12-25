@@ -115,7 +115,7 @@
 
 @layer components {
   :root {
-    --ss-pad-x: clamp(0.75rem, 1.4vw + 0.35rem, 1.75rem);
+    --ss-pad-x: clamp(1rem, 1.4vw + 0.35rem, 1.75rem);
     --ss-gap: clamp(0.75rem, 0.9vw + 0.4rem, 1.25rem);
     --ss-sidebar-rail: 68px;
     --ss-sidebar-full: 240px;
@@ -171,7 +171,13 @@
   .ss-kpi-grid-4 {
     display: grid;
     gap: var(--ss-gap);
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 152px), 1fr));
+  }
+
+  @media (min-width: 640px) {
+    .ss-kpi-grid-4 {
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+    }
   }
 
   .ss-card-grid {

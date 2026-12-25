@@ -94,35 +94,34 @@ test('Context-aware quick question returns current tab guide and unknown questio
   assert.ok(unknownAns.reply.includes('৯৯৯'));
 });
 
-test('Admin Xona config masks connection key, preserves key on blank edit, and hides button when OFF', async () => {
+test('Admin Xona config uses Cloudflare Worker URL with zero API key required, masks optional legacy key, and hides button when OFF', async () => {
   const state = createXonaRuntimeState();
+  assert.equal(state.config.apiBaseUrl, 'https://shromik-sathi.sadikulislam45974.workers.dev');
+
   const saved = updateXonaAdminConfig(state, 'admin_uid', {
     enabled: false,
     voiceProfile: 'soft_female_bn',
-    connectionKey: 'xona_secret_key_9876',
+    apiBaseUrl: 'https://shromik-sathi.sadikulislam45974.workers.dev',
   });
   assert.equal(saved.ok, true);
   if (!saved.ok) return;
 
   const adminStatus = buildXonaAdminStatus(state);
   assert.equal(adminStatus.hasConnectionKey, true);
-  assert.equal(adminStatus.connectionKeyMasked, '••••9876');
-  assert.ok(!JSON.stringify(adminStatus).includes('xona_secret_key_9876'));
-
-  // Blank edit preserves key
-  updateXonaAdminConfig(state, 'admin_uid', { enabled: false, connectionKey: '' });
-  assert.equal(buildXonaAdminStatus(state).connectionKeyMasked, '••••9876');
+  assert.equal(adminStatus.apiBaseUrl, 'https://shromik-sathi.sadikulislam45974.workers.dev');
 
   const pub = buildXonaPublicConfig(state);
   assert.equal(pub.enabled, false);
   assert.equal(pub.assistantNameBn, 'জোনা');
-  assert.ok(!JSON.stringify(pub).includes('xona_secret_key_9876'));
+  assert.equal(pub.workerUrl, 'https://shromik-sathi.sadikulislam45974.workers.dev');
 
-  // Missing external Base URL reports honest failure
-  const tested = await testXonaConnection(state, 'admin_uid');
-  assert.equal(tested.lastTestStatus, 'failed');
+  // Invalid / non-HTTPS Worker URL fails honestly
+  state.config.apiBaseUrl = 'http://insecure.local';
+  const badTest = await testXonaConnection(state, 'admin_uid');
+  assert.equal(badTest.lastTestStatus, 'failed');
 
-  // Grounded reply works cleanly even without external API
+  // Grounded reply works cleanly even without external Worker call
+  state.config.apiBaseUrl = 'https://shromik-sathi.sadikulislam45974.workers.dev';
   const chatRes = await generateXonaReply(state, {
     question: 'এই tab-এ কী করবো?',
     activeTab: 'more',
@@ -132,6 +131,78 @@ test('Admin Xona config masks connection key, preserves key on blank edit, and h
   assert.equal(chatRes.ok, true);
   assert.equal(chatRes.source, 'in_app_guide');
   assert.ok(chatRes.reply.includes('ডকুমেন্ট ভল্ট'));
+});
+
+test('Worker /health test, /xona/chat {message}->{reply}, honest 502 retry fallback, and daily limit work as expected', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    // 1. Mock /health ok:true
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const urlStr = String(url);
+      if (urlStr.endsWith('/health')) {
+        assert.equal(init?.headers && (init.headers as Record<string, string>)['Authorization'], undefined);
+        return new Response(JSON.stringify({ ok: true, service: 'shromik-sathi', gemini: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (urlStr.endsWith('/xona/chat')) {
+        const parsed = JSON.parse(String(init?.body || '{}'));
+        assert.equal(typeof parsed.message, 'string');
+        return new Response(JSON.stringify({ reply: 'হাজিরা ট্যাবে তারিখ বেছে উপস্থিত দিন।' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response('not found', { status: 404 });
+    }) as typeof fetch;
+
+    const state = createXonaRuntimeState();
+    const health = await testXonaConnection(state, 'admin_uid');
+    assert.equal(health.lastTestStatus, 'ok');
+    assert.ok(health.lastTestMessageBn.includes('HTTP 200'));
+
+    const workerReply = await generateXonaReply(state, {
+      question: 'হাজিরা tab-এ কীভাবে কাজ করবো?',
+      activeTab: 'attendance',
+      lang: 'bn',
+      userId: 'worker_1',
+      skipLocalGuide: true,
+    });
+    assert.equal(workerReply.source, 'external_xona');
+    assert.equal(workerReply.reply, 'হাজিরা ট্যাবে তারিখ বেছে উপস্থিত দিন।');
+
+    // 2. Daily limit hit returns friendly Bangla message
+    const todayKey = Object.keys(state.dailyWorkerCounts)[0];
+    state.dailyWorkerCounts[todayKey] = 25;
+    const limited = await generateXonaReply(state, {
+      question: 'একটি সম্পূর্ণ নতুন প্রশ্ন',
+      activeTab: 'dashboard',
+      lang: 'bn',
+      userId: 'worker_1',
+      skipLocalGuide: true,
+    });
+    assert.equal(limited.source, 'daily_limit');
+    assert.ok(limited.reply.includes('সীমা'));
+
+    // 3. Worker 502 error returns honest retry message without throwing
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ error: 'Gemini error' }), {
+        status: 502,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch;
+    const down = await generateXonaReply(state, {
+      question: 'আরেকটি প্রশ্ন',
+      activeTab: 'dashboard',
+      lang: 'bn',
+      userId: 'worker_2',
+      skipLocalGuide: true,
+    });
+    assert.equal(down.source, 'worker_error');
+    assert.ok(down.reply.includes('আবার চেষ্টা করুন'));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test('Soft female voice picker prefers matching Bengali female voices', () => {

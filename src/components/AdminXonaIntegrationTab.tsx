@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  BarChart3,
   Edit2,
-  KeyRound,
-  Lock,
+  Globe,
   RefreshCw,
   Save,
   ShieldCheck,
@@ -11,10 +11,10 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import { auth } from '../firebase';
 import {
   XONA_ASSISTANT_NAME_BN,
   XONA_DEFAULT_VOICE,
+  XONA_DEFAULT_WORKER_URL,
   XONA_VOICE_OPTIONS,
   normalizeTextForXonaTts,
   pickXonaFemaleVoice,
@@ -23,15 +23,28 @@ import {
 } from '../utils/xonaGuide';
 import { getUnifiedIntegrationStatusMeta } from '../utils/integrationsHub';
 import { isSafeHttpsGatewayUrl } from '../utils/payverify';
+import {
+  classifyIntegrationError,
+  fetchXonaAdminClient,
+  sanitizeIntegrationAuditReason,
+  saveXonaAdminClient,
+  testXonaAdminClient,
+} from '../utils/integrationsFirestoreClient';
+import { AdminXonaUsageAnalytics } from './AdminXonaUsageAnalytics';
 
 interface AdminXonaIntegrationTabProps {
   lang: 'bn' | 'en';
+  readOnly?: boolean;
+  /** True only for verified Admin or Super Admin — shows Usage (ব্যবহার) analytics tab. */
+  canViewAnalytics?: boolean;
   showToast: (msg: string) => void;
   showError: (msg: string) => void;
+  onStatusChanged?: () => void;
   recordAudit?: (params: {
     actionType: any;
     targetId: string;
     targetLabel: string;
+    outcome?: 'success' | 'denied' | 'failed';
     reason: string;
     metadata?: Record<string, any>;
   }) => any;
@@ -41,24 +54,28 @@ const EMPTY_XONA_STATUS: XonaAdminStatus = {
   enabled: false,
   assistantNameBn: XONA_ASSISTANT_NAME_BN,
   voiceProfile: XONA_DEFAULT_VOICE,
-  apiBaseUrl: '',
-  hasConnectionKey: false,
+  apiBaseUrl: XONA_DEFAULT_WORKER_URL,
+  hasConnectionKey: true,
   connectionKeyMasked: '',
   lastTestStatus: 'untested',
   lastTestMessageBn: 'এখনো সংযোগ পরীক্ষা করা হয়নি।',
   lastTestMessageEn: 'Connection has not been tested yet.',
   lastTestedAt: null,
   updatedAt: null,
-  persistenceMode: 'runtime_memory',
+  persistenceMode: 'firestore',
 };
 
 export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = ({
   lang,
+  readOnly = false,
+  canViewAnalytics = false,
   showToast,
   showError,
+  onStatusChanged,
   recordAudit,
 }) => {
   const isBn = lang === 'bn';
+  const [activeSubTab, setActiveSubTab] = useState<'settings' | 'usage'>('settings');
   const [status, setStatus] = useState<XonaAdminStatus>(EMPTY_XONA_STATUS);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -68,8 +85,7 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
 
   const [draftEnabled, setDraftEnabled] = useState(false);
   const [draftVoice, setDraftVoice] = useState<XonaVoiceProfileId>(XONA_DEFAULT_VOICE);
-  const [draftApiBaseUrl, setDraftApiBaseUrl] = useState('');
-  const [draftConnectionKey, setDraftConnectionKey] = useState('');
+  const [draftApiBaseUrl, setDraftApiBaseUrl] = useState(XONA_DEFAULT_WORKER_URL);
 
   const showErrorRef = useRef(showError);
   const showToastRef = useRef(showToast);
@@ -84,24 +100,8 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
   const hydrateDraft = useCallback((next: XonaAdminStatus) => {
     setDraftEnabled(next.enabled);
     setDraftVoice(next.voiceProfile || XONA_DEFAULT_VOICE);
-    setDraftApiBaseUrl(next.apiBaseUrl || '');
-    setDraftConnectionKey('');
+    setDraftApiBaseUrl(next.apiBaseUrl || XONA_DEFAULT_WORKER_URL);
   }, []);
-
-  const getBearerHeaders = useCallback(async () => {
-    const token = await auth.currentUser?.getIdToken().catch(() => null);
-    if (!token) {
-      throw new Error(
-        isBn
-          ? 'অ্যাডমিন সেশন যাচাই করা যায়নি। আবার লগইন করুন।'
-          : 'Could not verify admin session. Please sign in again.'
-      );
-    }
-    return {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    };
-  }, [isBn]);
 
   const fetchStatus = useCallback(
     async (opts?: { manual?: boolean }) => {
@@ -112,31 +112,22 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
       setIsLoading(true);
       setLoadError('');
       try {
-        const headers = await getBearerHeaders();
-        const resp = await fetch('/api/admin/xona/config', {
-          headers,
-          cache: 'no-store',
+        const nextStatus = await fetchXonaAdminClient({
+          lang,
+          readOnly,
+          recordAudit,
         });
-        const data = await resp.json().catch(() => ({}));
         if (seq !== fetchSeqRef.current) return;
-        if (!resp.ok || !data.ok) {
-          throw new Error(
-            data.messageBn ||
-              (isBn ? 'জোনা সেটিংস লোড করা যায়নি।' : 'Failed to load Xona settings.')
-          );
-        }
-        setStatus(data.status);
-        hydrateDraft(data.status);
-        setIsEditing(!data.status.hasConnectionKey);
+        setStatus(nextStatus);
+        hydrateDraft(nextStatus);
+        setIsEditing(!readOnly && !nextStatus.apiBaseUrl);
         hasReportedRef.current = false;
       } catch (err) {
         if (seq !== fetchSeqRef.current) return;
-        const msg =
-          err instanceof Error
-            ? err.message
-            : isBn
-            ? 'সার্ভারে সংযোগ ব্যর্থ।'
-            : 'Connection failed.';
+        const msg = classifyIntegrationError(err, lang, {
+          bn: 'জোনা সেটিংস লোড করা যায়নি।',
+          en: 'Failed to load Xona settings.',
+        }).message;
         setLoadError(msg);
         if (!hasReportedRef.current) {
           hasReportedRef.current = true;
@@ -148,7 +139,7 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
         }
       }
     },
-    [getBearerHeaders, hydrateDraft, isBn]
+    [hydrateDraft, lang, readOnly, recordAudit]
   );
 
   useEffect(() => {
@@ -162,34 +153,33 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
   };
 
   const handleToggleQuick = async () => {
+    if (readOnly || isSaving) return;
     const nextEnabled = !status.enabled;
-    if (nextEnabled && (!status.hasConnectionKey || status.lastTestStatus !== 'ok')) {
+    if (nextEnabled && (!status.apiBaseUrl || !isSafeHttpsGatewayUrl(status.apiBaseUrl) || status.lastTestStatus !== 'ok')) {
       showErrorRef.current(
         isBn
-          ? 'চালু করার আগে কী সংরক্ষণ ও সংযোগ পরীক্ষা পাস করুন।'
-          : 'Save a connection key and pass the connection test before turning ON.'
+          ? 'চালু করার আগে Worker URL সংরক্ষণ ও সংযোগ পরীক্ষা (/health) পাস করুন।'
+          : 'Save the Worker URL and pass the /health connection test before turning ON.'
       );
       return;
     }
     setIsSaving(true);
     try {
-      const headers = await getBearerHeaders();
-      const resp = await fetch('/api/admin/xona/config', {
-        method: 'PUT',
-        headers,
-        body: JSON.stringify({ enabled: nextEnabled }),
+      const nextStatus = await saveXonaAdminClient({
+        lang,
+        readOnly,
+        payload: { enabled: nextEnabled },
+        recordAudit,
       });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok || !data.ok) {
-        throw new Error(data.messageBn || (isBn ? 'পরিবর্তন ব্যর্থ।' : 'Failed.'));
-      }
-      setStatus(data.status);
-      setDraftEnabled(data.status.enabled);
+      setStatus(nextStatus);
+      setDraftEnabled(nextStatus.enabled);
       notifyPublicConfigChanged();
+      onStatusChanged?.();
       recordAudit?.({
         actionType: 'settings_updated',
         targetId: 'xona_assistant',
         targetLabel: 'Xona (জোনা) Assistant Toggle',
+        outcome: 'success',
         reason: nextEnabled ? 'Enabled Xona assistant' : 'Disabled Xona assistant',
       });
       showToastRef.current(
@@ -202,7 +192,12 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
           : 'Xona disabled — floating button hidden.'
       );
     } catch (err) {
-      showErrorRef.current(err instanceof Error ? err.message : isBn ? 'ব্যর্থ হয়েছে।' : 'Failed.');
+      showErrorRef.current(
+        classifyIntegrationError(err, lang, {
+          bn: 'জোনা স্ট্যাটাস পরিবর্তন ব্যর্থ হয়েছে।',
+          en: 'Failed to update Xona toggle.',
+        }).message
+      );
     } finally {
       setIsSaving(false);
     }
@@ -210,68 +205,95 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (draftApiBaseUrl.trim() && !isSafeHttpsGatewayUrl(draftApiBaseUrl.trim())) {
+    if (readOnly || isSaving) return;
+    const cleanUrl = (draftApiBaseUrl || XONA_DEFAULT_WORKER_URL).trim().replace(/\/+$/, '');
+    if (!isSafeHttpsGatewayUrl(cleanUrl)) {
       showError(
         isBn
-          ? 'API Base URL অবশ্যই সঠিক public https:// ঠিকানা হতে হবে।'
-          : 'API Base URL must be a safe public https:// URL.'
+          ? 'Worker URL অবশ্যই সঠিক public https:// ঠিকানা হতে হবে।'
+          : 'Worker URL must be a safe public https:// URL.'
       );
       return;
     }
 
     setIsSaving(true);
     try {
-      const headers = await getBearerHeaders();
-      const resp = await fetch('/api/admin/xona/config', {
-        method: 'PUT',
-        headers,
-        body: JSON.stringify({
+      const nextStatus = await saveXonaAdminClient({
+        lang,
+        readOnly,
+        payload: {
           enabled: draftEnabled,
           voiceProfile: draftVoice,
-          apiBaseUrl: draftApiBaseUrl.trim(),
-          connectionKey: draftConnectionKey.trim() || undefined,
-        }),
+          apiBaseUrl: cleanUrl,
+        },
+        recordAudit,
       });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok || !data.ok) {
-        throw new Error(data.messageBn || (isBn ? 'সংরক্ষণ ব্যর্থ।' : 'Save failed.'));
-      }
-      setStatus(data.status);
-      hydrateDraft(data.status);
+      setStatus(nextStatus);
+      hydrateDraft(nextStatus);
       setIsEditing(false);
       notifyPublicConfigChanged();
+      onStatusChanged?.();
       recordAudit?.({
         actionType: 'settings_updated',
         targetId: 'xona_assistant_config',
-        targetLabel: 'Xona (জোনা) Configuration',
-        reason: `Updated Xona voice/key settings (enabled: ${data.status.enabled})`,
+        targetLabel: 'Xona (জোনা) Worker Config',
+        outcome: 'success',
+        reason: sanitizeIntegrationAuditReason(
+          `Updated Xona Worker URL & voice settings (enabled: ${nextStatus.enabled})`
+        ),
       });
       showToast(
         isBn
-          ? 'জোনা সেটিংস নিরাপদে সংরক্ষিত ও লক করা হয়েছে।'
-          : 'Xona settings saved securely and locked.'
+          ? 'জোনা Worker সেটিংস সংরক্ষিত হয়েছে।'
+          : 'Xona Worker settings saved.'
       );
     } catch (err) {
-      showError(err instanceof Error ? err.message : isBn ? 'সংরক্ষণ ব্যর্থ।' : 'Save failed.');
+      showError(
+        classifyIntegrationError(err, lang, {
+          bn: 'জোনা সেটিংস সংরক্ষণ ব্যর্থ হয়েছে।',
+          en: 'Failed to save Xona settings.',
+        }).message
+      );
     } finally {
       setIsSaving(false);
     }
   };
 
   const handleTestConnection = async () => {
+    if (readOnly || isTesting) return;
+    const cleanUrl = (draftApiBaseUrl || status.apiBaseUrl || XONA_DEFAULT_WORKER_URL).trim().replace(/\/+$/, '');
+    if (!isSafeHttpsGatewayUrl(cleanUrl)) {
+      showError(
+        isBn
+          ? 'সঠিক public https:// Worker URL প্রদান করুন।'
+          : 'Provide a valid public https:// Worker URL.'
+      );
+      return;
+    }
     setIsTesting(true);
     try {
-      const headers = await getBearerHeaders();
-      const resp = await fetch('/api/admin/xona/test', { method: 'POST', headers });
-      const data = await resp.json().catch(() => ({}));
-      if (data.status) setStatus(data.status);
-      if (data.ok) {
-        showToast(data.status?.lastTestMessageBn || (isBn ? 'সংযোগ সফল!' : 'Connected!'));
+      const nextStatus = await testXonaAdminClient({
+        lang,
+        readOnly,
+        workerUrlOverride: cleanUrl,
+        recordAudit,
+      });
+      setStatus(nextStatus);
+      hydrateDraft(nextStatus);
+      notifyPublicConfigChanged();
+      onStatusChanged?.();
+      if (nextStatus.lastTestStatus === 'ok') {
+        showToast(isBn ? nextStatus.lastTestMessageBn : nextStatus.lastTestMessageEn);
       } else {
-        showError(data.status?.lastTestMessageBn || (isBn ? 'পরীক্ষা ব্যর্থ।' : 'Test failed.'));
+        showError(isBn ? nextStatus.lastTestMessageBn : nextStatus.lastTestMessageEn);
       }
-    } catch {
-      showError(isBn ? 'সংযোগ পরীক্ষা ব্যর্থ হয়েছে।' : 'Connection test failed.');
+    } catch (err) {
+      showError(
+        classifyIntegrationError(err, lang, {
+          bn: 'জোনা সংযোগ পরীক্ষা ব্যর্থ হয়েছে।',
+          en: 'Connection test failed.',
+        }).message
+      );
     } finally {
       setIsTesting(false);
     }
@@ -304,10 +326,58 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
 
   const unifiedStatus = getUnifiedIntegrationStatusMeta({
     enabled: status.enabled,
-    hasCredentials: status.hasConnectionKey,
+    hasCredentials: Boolean(status.apiBaseUrl && isSafeHttpsGatewayUrl(status.apiBaseUrl)),
     lastTestStatus: status.lastTestStatus,
     lang,
   });
+
+  const subTabBar = canViewAnalytics ? (
+    <div
+      role="tablist"
+      aria-label={isBn ? 'জোনা বিভাগ' : 'Xona sections'}
+      className="inline-flex w-full sm:w-auto items-center p-1 rounded-2xl bg-slate-100 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 gap-1"
+    >
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeSubTab === 'settings'}
+        data-testid="xona-subtab-settings"
+        onClick={() => setActiveSubTab('settings')}
+        className={`flex-1 sm:flex-none min-h-[40px] px-4 rounded-xl text-[13px] font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+          activeSubTab === 'settings'
+            ? 'bg-white dark:bg-slate-900 text-emerald-800 dark:text-emerald-300 shadow-xs'
+            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+        }`}
+      >
+        <Sparkles className="w-4 h-4 shrink-0" />
+        <span>{isBn ? 'সেটিংস' : 'Settings'}</span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeSubTab === 'usage'}
+        data-testid="xona-subtab-usage"
+        onClick={() => setActiveSubTab('usage')}
+        className={`flex-1 sm:flex-none min-h-[40px] px-4 rounded-xl text-[13px] font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+          activeSubTab === 'usage'
+            ? 'bg-white dark:bg-slate-900 text-emerald-800 dark:text-emerald-300 shadow-xs'
+            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+        }`}
+      >
+        <BarChart3 className="w-4 h-4 shrink-0" />
+        <span>{isBn ? 'ব্যবহার' : 'Usage'}</span>
+      </button>
+    </div>
+  ) : null;
+
+  if (canViewAnalytics && activeSubTab === 'usage') {
+    return (
+      <div data-testid="admin-xona-tab" className="space-y-5 min-h-[420px]">
+        {subTabBar}
+        <AdminXonaUsageAnalytics lang={lang} canViewAnalytics={canViewAnalytics} />
+      </div>
+    );
+  }
 
   if (isLoading) {
     return (
@@ -317,6 +387,7 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
         aria-busy="true"
         aria-label={isBn ? 'জোনা সেটিংস লোড হচ্ছে' : 'Loading Xona settings'}
       >
+        {subTabBar}
         <div className={`${cardSurface} p-4 sm:p-5 space-y-4 animate-pulse`}>
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-start gap-3">
@@ -346,6 +417,7 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
 
   return (
     <div data-testid="admin-xona-tab" className="space-y-5 min-h-[420px]">
+      {subTabBar}
       <div className={`${cardSurface} p-4 sm:p-5 space-y-4`}>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start gap-3 min-w-0">
@@ -375,7 +447,7 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
           <button
             type="button"
             data-testid="xona-enabled-toggle"
-            disabled={isSaving}
+            disabled={isSaving || readOnly}
             onClick={handleToggleQuick}
             className={`min-h-[44px] px-4 rounded-xl text-sm font-bold transition-colors shrink-0 cursor-pointer disabled:opacity-60 ${
               unifiedStatus.canShowAsLive
@@ -413,8 +485,8 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
           <ShieldCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
           <p className="leading-relaxed">
             {isBn
-              ? 'কানেকশন কী শুধু সার্ভারে সংরক্ষিত থাকে (privateIntegrations/xona ক্লায়েন্ট রুল দ্বারা লকড)। জোনা শুধুমাত্র অ্যাপের নিজস্ব গাইড থেকে উত্তর দেয়—কখনো বেতন বা আইনের সংখ্যা বানিয়ে বলে না।'
-              : 'Connection key stays strictly server-side (privateIntegrations/xona denied to clients). Xona answers strictly from the app’s own guide and never invents salary or law numbers.'}
+              ? 'এই অ্যাপ বা অ্যাডমিন ফর্মে কোনো API Key রাখা হয় না — গোপন কী শুধুমাত্র Cloudflare Worker সিক্রেটে সংরক্ষিত থাকে। সংযোগ পরীক্ষা সরাসরি Worker-এর /health এন্ডপয়েন্ট যাচাই করে।'
+              : 'No API key is stored in the app or admin form — secrets live strictly in the Cloudflare Worker. Connection test checks the live /health endpoint.'}
           </p>
         </div>
 
@@ -427,7 +499,7 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
           <button
             type="button"
             data-testid="xona-test-btn"
-            disabled={isTesting}
+            disabled={isTesting || readOnly}
             onClick={handleTestConnection}
             className="min-h-[42px] px-4 rounded-xl bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 text-white text-sm font-bold inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer disabled:opacity-60"
           >
@@ -437,17 +509,17 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
         </div>
       </div>
 
-      {/* Key + Voice Profile Form */}
+      {/* Worker URL + Voice Profile Form (NO API key field) */}
       <form onSubmit={handleSave} className={`${cardSurface} p-4 sm:p-5 space-y-4`}>
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-2">
-            <KeyRound className="w-5 h-5 text-emerald-700 dark:text-emerald-400" />
+            <Globe className="w-5 h-5 text-emerald-700 dark:text-emerald-400" />
             <h4 className="text-[16px] font-bold text-slate-900 dark:text-white">
-              {isBn ? 'কানেকশন কী ও কণ্ঠস্বর সেটিংস' : 'Connection Key & Voice Settings'}
+              {isBn ? 'Worker URL ও কণ্ঠস্বর সেটিংস' : 'Worker URL & Voice Settings'}
             </h4>
           </div>
 
-          {!isEditing ? (
+          {!readOnly && !isEditing ? (
             <button
               type="button"
               data-testid="xona-edit-btn"
@@ -457,9 +529,9 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
               <Edit2 className="w-4 h-4" />
               <span>{isBn ? 'সম্পাদনা' : 'Edit'}</span>
             </button>
-          ) : (
+          ) : !readOnly ? (
             <div className="flex items-center gap-2">
-              {status.hasConnectionKey && (
+              {Boolean(status.apiBaseUrl) && (
                 <button
                   type="button"
                   data-testid="xona-cancel-btn"
@@ -483,10 +555,26 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
                 <span>{isSaving ? (isBn ? 'সংরক্ষণ হচ্ছে...' : 'Saving...') : isBn ? 'সংরক্ষণ' : 'Save'}</span>
               </button>
             </div>
-          )}
+          ) : null}
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {/* Cloudflare Worker URL (prefilled, NO API key needed) */}
+          <div className="space-y-1.5 md:col-span-2">
+            <label className="text-[13px] font-bold text-slate-700 dark:text-slate-200 block">
+              {isBn ? 'Xona Worker URL' : 'Xona Worker URL'}
+            </label>
+            <input
+              type="url"
+              data-testid="xona-base-url-input"
+              disabled={!isEditing}
+              placeholder={XONA_DEFAULT_WORKER_URL}
+              value={draftApiBaseUrl}
+              onChange={(e) => setDraftApiBaseUrl(e.target.value)}
+              className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-mono text-slate-900 dark:text-white disabled:opacity-75"
+            />
+          </div>
+
           {/* Assistant Name (locked to জোনা) */}
           <div className="space-y-1.5">
             <label className="text-[13px] font-bold text-slate-700 dark:text-slate-200 block">
@@ -511,7 +599,7 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
                 disabled={!isEditing}
                 value={draftVoice}
                 onChange={(e) => setDraftVoice(e.target.value as XonaVoiceProfileId)}
-                className="flex-1 min-w-0 min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-semibold text-slate-900 dark:text-white disabled:opacity-60"
+                className="flex-1 min-w-0 min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-semibold text-slate-900 dark:text-white disabled:opacity-75"
               >
                 {XONA_VOICE_OPTIONS.map((v) => (
                   <option key={v.id} value={v.id}>
@@ -529,64 +617,6 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
                 <Volume2 className="w-4 h-4" />
               </button>
             </div>
-          </div>
-
-          {/* Optional External API Base URL */}
-          <div className="space-y-1.5">
-            <label className="text-[13px] font-bold text-slate-700 dark:text-slate-200 block">
-              {isBn ? 'বাহ্যিক Xona API Base URL (ঐচ্ছিক)' : 'External Xona API URL (optional)'}
-            </label>
-            <input
-              type="url"
-              data-testid="xona-base-url-input"
-              disabled={!isEditing}
-              placeholder="https://api.your-xona-endpoint.com"
-              value={draftApiBaseUrl}
-              onChange={(e) => setDraftApiBaseUrl(e.target.value)}
-              className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-mono text-slate-900 dark:text-white disabled:opacity-60"
-            />
-          </div>
-
-          {/* Connection Key (masked & locked after save) */}
-          <div className="space-y-1.5">
-            <label className="text-[13px] font-bold text-slate-700 dark:text-slate-200 flex items-center justify-between gap-2">
-              <span>{isBn ? 'কানেকশন কী' : 'Connection Key'}</span>
-              {status.hasConnectionKey && (
-                <span
-                  data-testid="xona-key-set-badge"
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300 text-[11px] font-bold"
-                >
-                  <Lock className="w-3 h-3" />
-                  {isBn
-                    ? `সেট আছে (${status.connectionKeyMasked})`
-                    : `Set (${status.connectionKeyMasked})`}
-                </span>
-              )}
-            </label>
-            <input
-              type="password"
-              data-testid="xona-key-input"
-              autoComplete="new-password"
-              disabled={!isEditing}
-              placeholder={
-                status.hasConnectionKey
-                  ? isBn
-                    ? `সংরক্ষিত (${status.connectionKeyMasked}) — অপরিবর্তিত রাখতে ফাঁকা রাখুন`
-                    : `Saved (${status.connectionKeyMasked}) — leave blank to keep`
-                  : isBn
-                  ? 'আপনার Xona Connection Key লিখুন'
-                  : 'Enter Xona connection key'
-              }
-              value={
-                isEditing
-                  ? draftConnectionKey
-                  : status.hasConnectionKey
-                  ? status.connectionKeyMasked
-                  : ''
-              }
-              onChange={(e) => setDraftConnectionKey(e.target.value)}
-              className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-mono text-slate-900 dark:text-white disabled:opacity-60"
-            />
           </div>
         </div>
       </form>

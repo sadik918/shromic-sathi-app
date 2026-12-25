@@ -16,8 +16,15 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { auth, isTestEnvironment } from '../firebase';
+import { isTestEnvironment } from '../firebase';
 import { getUnifiedIntegrationStatusMeta } from '../utils/integrationsHub';
+import {
+  classifyIntegrationError,
+  fetchPayVerifyAdminClient,
+  sanitizeIntegrationAuditReason,
+  savePayVerifyAdminClient,
+  testPayVerifyAdminClient,
+} from '../utils/integrationsFirestoreClient';
 import {
   PAYVERIFY_METHOD_META,
   createDefaultPayVerifyMethods,
@@ -34,12 +41,15 @@ import {
 
 interface AdminPayVerifyIntegrationTabProps {
   lang: 'bn' | 'en';
+  readOnly?: boolean;
   showToast: (msg: string) => void;
   showError: (msg: string) => void;
+  onStatusChanged?: () => void;
   recordAudit?: (params: {
     actionType: any;
     targetId: string;
     targetLabel: string;
+    outcome?: 'success' | 'denied' | 'failed';
     reason: string;
     metadata?: Record<string, any>;
   }) => any;
@@ -61,13 +71,15 @@ const EMPTY_STATUS: PayVerifyAdminStatus = {
   lastTestMessageEn: 'Connection has not been tested yet.',
   lastTestedAt: null,
   updatedAt: null,
-  persistenceMode: 'runtime_memory',
+  persistenceMode: 'firestore',
 };
 
 export const AdminPayVerifyIntegrationTab: React.FC<AdminPayVerifyIntegrationTabProps> = ({
   lang,
+  readOnly = false,
   showToast,
   showError,
+  onStatusChanged,
   recordAudit,
 }) => {
   const isBn = lang === 'bn';
@@ -119,21 +131,6 @@ export const AdminPayVerifyIntegrationTab: React.FC<AdminPayVerifyIntegrationTab
     );
   }, []);
 
-  const getBearerHeaders = useCallback(async (): Promise<Record<string, string>> => {
-    const token = await auth.currentUser?.getIdToken().catch(() => null);
-    if (!token) {
-      throw new Error(
-        isBn
-          ? 'অ্যাডমিন সেশন যাচাই করা যায়নি। অনুগ্রহ করে আবার লগইন করুন।'
-          : 'Could not verify admin session. Please sign in again.'
-      );
-    }
-    return {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    };
-  }, [isBn]);
-
   const fetchStatus = useCallback(
     async (opts?: { manual?: boolean }) => {
       const seq = ++fetchSeqRef.current;
@@ -143,38 +140,26 @@ export const AdminPayVerifyIntegrationTab: React.FC<AdminPayVerifyIntegrationTab
       setIsLoading(true);
       setLoadError('');
       try {
-        const headers = await getBearerHeaders();
-        const resp = await fetch('/api/admin/payverify/config', {
-          method: 'GET',
-          headers,
-          cache: 'no-store',
+        const res = await fetchPayVerifyAdminClient({
+          lang,
+          readOnly,
+          recordAudit,
         });
-        const data = await resp.json().catch(() => ({}));
         if (seq !== fetchSeqRef.current) return;
-        if (!resp.ok || !data.ok) {
-          throw new Error(
-            data.messageBn ||
-              data.messageEn ||
-              (isBn ? 'PayVerify সেটিংস লোড করা যায়নি।' : 'Failed to load PayVerify settings.')
-          );
-        }
-        const nextStatus: PayVerifyAdminStatus = data.status;
+        const nextStatus = res.status;
         setStatus(nextStatus);
-        setAuditLogs(Array.isArray(data.auditLogs) ? data.auditLogs : []);
+        setAuditLogs(Array.isArray(res.auditLogs) ? res.auditLogs : []);
         hydrateDraftFromStatus(nextStatus);
-        // Lock automatically once any credentials are saved
         const anySaved =
           nextStatus.hasStoreId || nextStatus.hasApiKey || nextStatus.hasWebhookSecret;
-        setIsEditing(!anySaved);
+        setIsEditing(!readOnly && !anySaved);
         hasReportedRef.current = false;
       } catch (err) {
         if (seq !== fetchSeqRef.current) return;
-        const msg =
-          err instanceof Error
-            ? err.message
-            : isBn
-            ? 'সার্ভারের সাথে সংযোগ করা যায়নি।'
-            : 'Unable to reach server.';
+        const msg = classifyIntegrationError(err, lang, {
+          bn: 'PayVerify সেটিংস লোড করা যায়নি।',
+          en: 'Failed to load PayVerify settings.',
+        }).message;
         setLoadError(msg);
         if (!hasReportedRef.current) {
           hasReportedRef.current = true;
@@ -186,7 +171,7 @@ export const AdminPayVerifyIntegrationTab: React.FC<AdminPayVerifyIntegrationTab
         }
       }
     },
-    [getBearerHeaders, hydrateDraftFromStatus, isBn]
+    [hydrateDraftFromStatus, lang, readOnly, recordAudit]
   );
 
   useEffect(() => {
@@ -200,6 +185,7 @@ export const AdminPayVerifyIntegrationTab: React.FC<AdminPayVerifyIntegrationTab
 
   const handleSaveConfig = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (readOnly || isSaving) return;
     if (draftApiBaseUrl.trim() && !isSafeHttpsGatewayUrl(draftApiBaseUrl.trim())) {
       showError(
         isBn
@@ -209,7 +195,6 @@ export const AdminPayVerifyIntegrationTab: React.FC<AdminPayVerifyIntegrationTab
       return;
     }
 
-    // Validate enabled methods carry real BD numbers
     for (const m of draftMethods) {
       if (m.enabled) {
         const norm = normalizeBdWalletNumber(m.accountNumber);
@@ -226,11 +211,10 @@ export const AdminPayVerifyIntegrationTab: React.FC<AdminPayVerifyIntegrationTab
 
     setIsSaving(true);
     try {
-      const headers = await getBearerHeaders();
-      const resp = await fetch('/api/admin/payverify/config', {
-        method: 'PUT',
-        headers,
-        body: JSON.stringify({
+      const res = await savePayVerifyAdminClient({
+        lang,
+        readOnly,
+        payload: {
           enabled: draftEnabled,
           apiBaseUrl: draftApiBaseUrl.trim(),
           storeId: draftStoreId.trim() || undefined,
@@ -242,26 +226,24 @@ export const AdminPayVerifyIntegrationTab: React.FC<AdminPayVerifyIntegrationTab
               ? normalizeBdWalletNumber(m.accountNumber)
               : '',
           })),
-        }),
+        },
+        recordAudit,
       });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok || !data.ok) {
-        throw new Error(
-          data.messageBn ||
-            data.messageEn ||
-            (isBn ? 'সংরক্ষণ ব্যর্থ হয়েছে।' : 'Save failed.')
-        );
-      }
-      const nextStatus: PayVerifyAdminStatus = data.status;
+      const nextStatus: PayVerifyAdminStatus = res.status;
       setStatus(nextStatus);
-      setAuditLogs(Array.isArray(data.auditLogs) ? data.auditLogs : []);
+      setAuditLogs(Array.isArray(res.auditLogs) ? res.auditLogs : []);
       hydrateDraftFromStatus(nextStatus);
       setIsEditing(false);
+      onStatusChanged?.();
       recordAudit?.({
         actionType: 'settings_updated',
         targetId: 'payverify_integration',
         targetLabel: 'PayVerify Payment Integration',
-        reason: `Saved PayVerify settings (enabled: ${nextStatus.enabled})`,
+        outcome: 'success',
+        reason: sanitizeIntegrationAuditReason(
+          `Saved PayVerify settings (enabled: ${nextStatus.enabled})`,
+          [draftStoreId, draftApiKey, draftWebhookSecret]
+        ),
         metadata: {
           enabled: nextStatus.enabled,
           hasStoreId: nextStatus.hasStoreId,
@@ -276,11 +258,10 @@ export const AdminPayVerifyIntegrationTab: React.FC<AdminPayVerifyIntegrationTab
       );
     } catch (err) {
       showError(
-        err instanceof Error
-          ? err.message
-          : isBn
-          ? 'PayVerify সেটিংস সংরক্ষণ ব্যর্থ হয়েছে।'
-          : 'Could not save PayVerify settings.'
+        classifyIntegrationError(err, lang, {
+          bn: 'PayVerify সেটিংস সংরক্ষণ ব্যর্থ হয়েছে।',
+          en: 'Could not save PayVerify settings.',
+        }).message
       );
     } finally {
       setIsSaving(false);
@@ -288,6 +269,7 @@ export const AdminPayVerifyIntegrationTab: React.FC<AdminPayVerifyIntegrationTab
   };
 
   const handleToggleEnabledQuick = async () => {
+    if (readOnly || isSaving) return;
     const nextEnabled = !status.enabled;
     const hasCoreCreds = status.hasStoreId && status.hasApiKey;
     if (nextEnabled && (!hasCoreCreds || status.lastTestStatus !== 'ok')) {
@@ -300,20 +282,17 @@ export const AdminPayVerifyIntegrationTab: React.FC<AdminPayVerifyIntegrationTab
     }
     setIsSaving(true);
     try {
-      const headers = await getBearerHeaders();
-      const resp = await fetch('/api/admin/payverify/config', {
-        method: 'PUT',
-        headers,
-        body: JSON.stringify({ enabled: nextEnabled }),
+      const res = await savePayVerifyAdminClient({
+        lang,
+        readOnly,
+        payload: { enabled: nextEnabled },
+        recordAudit,
       });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok || !data.ok) {
-        throw new Error(data.messageBn || (isBn ? 'পরিবর্তন ব্যর্থ হয়েছে।' : 'Update failed.'));
-      }
-      const nextStatus: PayVerifyAdminStatus = data.status;
+      const nextStatus: PayVerifyAdminStatus = res.status;
       setStatus(nextStatus);
-      setAuditLogs(Array.isArray(data.auditLogs) ? data.auditLogs : []);
+      setAuditLogs(Array.isArray(res.auditLogs) ? res.auditLogs : []);
       setDraftEnabled(nextStatus.enabled);
+      onStatusChanged?.();
       showToastRef.current(
         nextEnabled
           ? isBn
@@ -324,43 +303,42 @@ export const AdminPayVerifyIntegrationTab: React.FC<AdminPayVerifyIntegrationTab
           : 'PayVerify disabled.'
       );
     } catch (err) {
-      showErrorRef.current(err instanceof Error ? err.message : isBn ? 'ব্যর্থ হয়েছে।' : 'Failed.');
+      showErrorRef.current(
+        classifyIntegrationError(err, lang, {
+          bn: 'PayVerify স্ট্যাটাস পরিবর্তন ব্যর্থ হয়েছে।',
+          en: 'Update failed.',
+        }).message
+      );
     } finally {
       setIsSaving(false);
     }
   };
 
   const handleTestConnection = async () => {
+    if (readOnly || isTesting) return;
     setIsTesting(true);
     try {
-      const headers = await getBearerHeaders();
-      const resp = await fetch('/api/admin/payverify/test', {
-        method: 'POST',
-        headers,
+      const res = await testPayVerifyAdminClient({
+        lang,
+        readOnly,
+        recordAudit,
       });
-      const data = await resp.json().catch(() => ({}));
-      if (data.status) {
-        setStatus(data.status);
+      setStatus(res.status);
+      if (Array.isArray(res.auditLogs)) {
+        setAuditLogs(res.auditLogs);
       }
-      if (Array.isArray(data.auditLogs)) {
-        setAuditLogs(data.auditLogs);
-      }
-      if (data.ok) {
-        showToast(data.status?.lastTestMessageBn || (isBn ? 'সংযোগ সফল!' : 'Connected!'));
+      onStatusChanged?.();
+      if (res.status.lastTestStatus === 'ok') {
+        showToast(isBn ? res.status.lastTestMessageBn : res.status.lastTestMessageEn);
       } else {
-        showError(
-          data.status?.lastTestMessageBn ||
-            data.messageBn ||
-            (isBn ? 'সংযোগ পরীক্ষা ব্যর্থ হয়েছে।' : 'Connection test failed.')
-        );
+        showError(isBn ? res.status.lastTestMessageBn : res.status.lastTestMessageEn);
       }
     } catch (err) {
       showError(
-        err instanceof Error
-          ? err.message
-          : isBn
-          ? 'সংযোগ পরীক্ষা করতে সমস্যা হয়েছে।'
-          : 'Connection test error.'
+        classifyIntegrationError(err, lang, {
+          bn: 'সংযোগ পরীক্ষা করতে সমস্যা হয়েছে।',
+          en: 'Connection test error.',
+        }).message
       );
     } finally {
       setIsTesting(false);
@@ -513,7 +491,7 @@ export const AdminPayVerifyIntegrationTab: React.FC<AdminPayVerifyIntegrationTab
           <button
             type="button"
             data-testid="payverify-enabled-toggle"
-            disabled={isSaving}
+            disabled={isSaving || readOnly}
             onClick={handleToggleEnabledQuick}
             className={`min-h-[44px] px-4 rounded-xl text-sm font-bold transition-colors shrink-0 cursor-pointer disabled:opacity-60 ${
               unifiedStatus.canShowAsLive
@@ -552,8 +530,8 @@ export const AdminPayVerifyIntegrationTab: React.FC<AdminPayVerifyIntegrationTab
           <ShieldCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
           <p className="leading-relaxed">
             {isBn
-              ? 'প্রাইভেট ডক (privateIntegrations/payverify) ক্লায়েন্ট রুল দ্বারা সম্পূর্ণ লক করা আছে (allow read, write: if false)। স্থায়ীভাবে রিস্টার্ট-নিরাপদ রাখতে সার্ভার Secrets-এ PAYVERIFY_STORE_ID, PAYVERIFY_API_KEY ও PAYVERIFY_WEBHOOK_SECRET সেট করুন।'
-              : 'Private doc (privateIntegrations/payverify) is denied to all clients via Firestore rules. For restart-safe persistence, also configure PAYVERIFY_STORE_ID, PAYVERIFY_API_KEY, and PAYVERIFY_WEBHOOK_SECRET in server environment secrets.'}
+              ? 'প্রাইভেট ডক (privateIntegrations/payverify) শুধুমাত্র যাচাইকৃত সুপার অ্যাডমিন রুল দ্বারা সুরক্ষিত — সাধারণ ইউজার ও মডারেটরের জন্য সম্পূর্ণ লকড।'
+              : 'Private doc (privateIntegrations/payverify) is protected strictly for verified Super Admins — denied to ordinary users & moderators.'}
           </p>
         </div>
 
@@ -573,7 +551,7 @@ export const AdminPayVerifyIntegrationTab: React.FC<AdminPayVerifyIntegrationTab
           <button
             type="button"
             data-testid="payverify-test-btn"
-            disabled={isTesting}
+            disabled={isTesting || readOnly}
             onClick={handleTestConnection}
             className="min-h-[44px] px-4 rounded-xl bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 dark:hover:bg-slate-600 text-white text-sm font-bold inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer disabled:opacity-60"
           >
@@ -601,7 +579,7 @@ export const AdminPayVerifyIntegrationTab: React.FC<AdminPayVerifyIntegrationTab
             </h4>
           </div>
 
-          {!isEditing ? (
+          {!readOnly && !isEditing ? (
             <button
               type="button"
               data-testid="payverify-edit-btn"
@@ -611,7 +589,7 @@ export const AdminPayVerifyIntegrationTab: React.FC<AdminPayVerifyIntegrationTab
               <Edit2 className="w-4 h-4" />
               <span>{isBn ? 'সম্পাদনা করুন' : 'Edit'}</span>
             </button>
-          ) : (
+          ) : !readOnly ? (
             <div className="flex items-center gap-2">
               {hasSavedSecrets && (
                 <button
@@ -634,7 +612,7 @@ export const AdminPayVerifyIntegrationTab: React.FC<AdminPayVerifyIntegrationTab
                 <span>{isSaving ? (isBn ? 'সংরক্ষণ হচ্ছে...' : 'Saving...') : isBn ? 'সংরক্ষণ করুন' : 'Save'}</span>
               </button>
             </div>
-          )}
+          ) : null}
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

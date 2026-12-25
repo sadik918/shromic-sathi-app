@@ -67,9 +67,11 @@ import {
   mapFirestoreUserDirectoryDoc,
   mapWorkerProfileDocToDirectoryEntry,
   mergeUserDirectories,
+  isAllowlistedOwnerEmail,
   resolveBestUserDisplayName,
   type ClassifiedFirestoreReadError,
 } from '../utils/cloudSyncHelpers';
+import { ensureOwnerSuperAdminRoleDoc } from '../utils/integrationsFirestoreClient';
 import { AdminSubscriptionSection } from './AdminSubscriptionSection';
 import { AdminSupportSection } from './AdminSupportSection';
 import { AdminSettingsSection } from './AdminSettingsSection';
@@ -441,9 +443,25 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
   }, []);
 
   // Role simulation for RBAC verification (defaults to super_admin when authorized)
-  const [simulatedRole, setSimulatedRole] = useState<AdminRole | 'ordinary_worker'>(() =>
-    isAdminUser ? 'super_admin' : 'ordinary_worker'
+  const hasManuallySwitchedRoleRef = useRef(false);
+  const [simulatedRole, setSimulatedRoleState] = useState<AdminRole | 'ordinary_worker'>(() =>
+    isAdminUser || isAllowlistedOwnerEmail(user?.email) ? 'super_admin' : 'ordinary_worker'
   );
+  const setSimulatedRole = useCallback((nextRole: AdminRole | 'ordinary_worker') => {
+    hasManuallySwitchedRoleRef.current = true;
+    setSimulatedRoleState(nextRole);
+  }, []);
+
+  // Ensure role never stays stuck at 'ordinary_worker' when admin verification finishes after mount
+  useEffect(() => {
+    if (
+      (isAdminUser || isAllowlistedOwnerEmail(user?.email)) &&
+      simulatedRole === 'ordinary_worker' &&
+      !hasManuallySwitchedRoleRef.current
+    ) {
+      setSimulatedRoleState('super_admin');
+    }
+  }, [isAdminUser, user?.email, simulatedRole]);
 
   // Interactive Role Feature Access Matrix State
   const [roleFeatureMatrix, setRoleFeatureMatrix] = useState<
@@ -887,6 +905,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
   const actorEmail = user?.email || PRIMARY_SUPER_ADMIN_EMAIL;
   const actorUid = user?.uid || 'admin_super_01';
 
+  const hasHealedOwnerRoleRef = useRef(false);
   const toastTimerRef = useRef<number | null>(null);
   const errorTimerRef = useRef<number | null>(null);
 
@@ -933,7 +952,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
       targetId: params.targetId,
       targetLabel: params.targetLabel,
       outcome: params.outcome || 'success',
-      reason: params.reason.slice(0, 400),
+      reason: params.reason
+        .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
+        .replace(/\b(?:sk|pk|rk|xona|pv|xadik|sendx)_[A-Za-z0-9\-_]{6,}\b/gi, '[REDACTED]')
+        .slice(0, 400),
       metadata: sanitizeAuditMetadata(params.metadata || {}),
     };
 
@@ -951,6 +973,30 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
 
     return entry;
   };
+
+  // Self-heal allowlisted owner's /admins/{uid} role doc once per session (audit-logged, no secrets)
+  useEffect(() => {
+    if (!user || isDemoMode || hasHealedOwnerRoleRef.current) return;
+    if (!isAllowlistedOwnerEmail(user.email)) return;
+    hasHealedOwnerRoleRef.current = true;
+    void ensureOwnerSuperAdminRoleDoc({
+      recordAudit: (entry) => {
+        const created = recordAudit({
+          actionType: entry.actionType,
+          targetId: entry.targetId,
+          targetLabel: entry.targetLabel,
+          outcome: entry.outcome || 'success',
+          reason: entry.reason,
+          metadata: entry.metadata,
+        });
+        setStore((prev) => ({
+          ...prev,
+          auditLogs: [created, ...prev.auditLogs].slice(0, 200),
+        }));
+      },
+    });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.uid, user?.email, isDemoMode]);
 
   // Log real admin_login audit event + flush pending security events once per authenticated session
   useEffect(() => {
@@ -2632,7 +2678,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
           onWheel={handleDesktopFixedChromeWheel}
           className={`sticky ${
             isTestHostname() ? 'top-8' : 'top-0'
-          } z-20 shrink-0 h-14 lg:h-16 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800`}
+          } z-20 shrink-0 h-[calc(56px+env(safe-area-inset-top,0px))] pt-[env(safe-area-inset-top,0px)] sm:h-16 sm:pt-0 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800`}
         >
           <div className="ss-container h-full flex items-center justify-between gap-2 min-w-0">
           <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -2668,7 +2714,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
             </p>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 flex-wrap lg:flex-nowrap justify-end">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 flex-nowrap justify-end">
             {/* Role Preview Simulator (Desktop Inline — NEVER changes real role/permissions) */}
             <div
               className={`hidden lg:flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border ${

@@ -48,6 +48,7 @@ import type {
   PayVerifyVerifiedSubscription,
 } from '../utils/payverify';
 import { PayVerifyPaymentPage } from './PayVerifyPaymentPage';
+import { fetchPayVerifyPublicClient } from '../utils/integrationsFirestoreClient';
 
 interface UserSubscriptionViewProps {
   onBack?: () => void;
@@ -117,10 +118,9 @@ export const UserSubscriptionView: React.FC<UserSubscriptionViewProps> = ({
 
   const loadPayVerifyState = React.useCallback(async () => {
     try {
-      const cfgResp = await fetch('/api/payverify/public-config', { cache: 'no-store' });
-      const cfgData = await cfgResp.json().catch(() => ({}));
-      if (cfgResp.ok && cfgData.ok && cfgData.config) {
-        setPayverifyConfig(cfgData.config);
+      const cfg = await fetchPayVerifyPublicClient();
+      if (cfg) {
+        setPayverifyConfig(cfg);
       }
     } catch {
       // silent fallback
