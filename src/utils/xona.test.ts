@@ -5,26 +5,47 @@ import {
   XONA_DEFAULT_VOICE,
   XONA_TAB_GUIDES,
   XONA_UNKNOWN_REPLY_BN,
+  XONA_VOICE_OPTIONS,
+  XONA_FALLBACK_MODEL,
+  XONA_PRIMARY_MODEL,
+  XONA_RETRYING_BN,
+  XONA_WORKER_DOWN_REPLY_BN,
   answerXonaFromInAppGuide,
   buildXonaCancelReply,
   buildXonaGreeting,
   buildXonaSavedReply,
+  clampXonaVoiceRate,
+  clearXonaQueue,
   detectXonaReplyLanguage,
+  dismissXonaBnVoiceNote,
+  enqueueXonaMessage,
+  fetchWithXonaRetry,
   formatXonaGuideReply,
   getXonaHiddenStorageKey,
   hasBengaliScript,
+  isBanglaVoiceAvailable,
+  isXonaBnVoiceNoteDismissed,
   isXonaGuideQuestion,
   isXonaNavStubReply,
+  listAvailableXonaVoices,
   normalizeTextForXonaTts,
   pickXonaFemaleVoice,
+  readXonaAdminDeviceVoice,
   readXonaHiddenPreference,
+  readXonaQueue,
+  readXonaVoicePrefs,
+  removeXonaQueuedMessage,
   resolveActiveXonaGuide,
   resolveGuideNavTarget,
+  sanitizeXonaErrorForUser,
   splitReadySentences,
+  writeXonaAdminDeviceVoice,
   writeXonaHiddenPreference,
+  writeXonaVoicePrefs,
 } from './xonaGuide.ts';
 import {
   buildXonaAdminStatus,
+  buildXonaHealthResponse,
   buildXonaPublicConfig,
   createXonaRuntimeState,
   generateXonaReply,
@@ -405,7 +426,258 @@ test('Prompt 60: rich guide formatting, TTS markdown stripping, and sentence-by-
   );
   assert.deepEqual(step2.ready, ['পরের বাক্য এখনো চলছে এবং শেষ হলো!']);
 });
+test('Prompt 62: language mirror detects Bangla, Banglish, English, and dominant mixed text regardless of app UI lang', () => {
+  // Bangla script always mirrors to 'bn' even when fallback ('en' app UI) is English
+  assert.equal(detectXonaReplyLanguage('হাজিরা tab-এ কীভাবে কাজ করবো?', 'en'), 'bn');
+  assert.equal(detectXonaReplyLanguage('বেতন কত?', 'en'), 'bn');
 
+  // Banglish (Roman Bangla) mirrors to 'bn' even when app UI fallback is 'en'
+  assert.equal(detectXonaReplyLanguage('amar beton koto?', 'en'), 'bn');
+  assert.equal(detectXonaReplyLanguage('ajke 2 ghonta overtime', 'en'), 'bn');
+  assert.equal(detectXonaReplyLanguage('hajira tab kivabe kaj korbo?', 'en'), 'bn');
+  assert.equal(detectXonaReplyLanguage('bazar 500 taka', 'en'), 'bn');
+  assert.equal(detectXonaReplyLanguage('amar salary koto hoy?', 'en'), 'bn');
+
+  // Pure or dominant English mirrors to 'en' even when fallback is 'bn'
+  assert.equal(detectXonaReplyLanguage('How does salary work?', 'bn'), 'en');
+  assert.equal(detectXonaReplyLanguage('Open attendance tab', 'bn'), 'en');
+  assert.equal(detectXonaReplyLanguage('Today 2 hours overtime', 'bn'), 'en');
+  assert.equal(detectXonaReplyLanguage('How do I check my বেতন?', 'bn'), 'en');
+  assert.equal(detectXonaReplyLanguage('Hello', 'bn'), 'en');
+
+  // Neutral / numbers-only keeps fallback (default 'bn')
+  assert.equal(detectXonaReplyLanguage('1500'), 'bn');
+  assert.equal(detectXonaReplyLanguage('2026-12-25', 'bn'), 'bn');
+
+  // Banglish guide question routes directly to grounded Bangla guide
+  assert.equal(isXonaGuideQuestion('hajira tab kivabe kaj korbo?'), true);
+  const banglishGuide = answerXonaFromInAppGuide({
+    question: 'hajira tab kivabe kaj korbo?',
+    activeTab: 'dashboard',
+    lang: detectXonaReplyLanguage('hajira tab kivabe kaj korbo?', 'en'),
+  });
+  assert.equal(banglishGuide.isUnknown, false);
+  assert.equal(banglishGuide.matchedTabId, 'attendance');
+  assert.ok(banglishGuide.reply.includes('হাজিরা'));
+
+  // Default greeting stays Bangla when lang is 'bn' (default session state)
+  const greetingBn = buildXonaGreeting({
+    guideLabelBn: 'হোম',
+    guideLabelEn: 'Home',
+    lang: 'bn',
+    seed: 0,
+  });
+  assert.equal(hasBengaliScript(greetingBn), true);
+});
+
+test('Prompt 64: Bangla female voice ranking, rate 0.95/pitch 1.05, natural date/taka TTS, and voice prefs persistence', () => {
+  // Default Bangla preset uses natural soft rate 0.95 & pitch 1.05
+  const def = XONA_VOICE_OPTIONS.find((v) => v.id === 'soft_female_bn');
+  assert.equal(def?.langPref, 'bn-BD');
+  assert.equal(def?.rate, 0.95);
+  assert.equal(def?.pitch, 1.05);
+
+  const voices = [
+    { name: 'Google US English', lang: 'en-US', voiceURI: 'en-us' },
+    { name: 'Microsoft Bashkar Online (Natural) - Bengali (India)', lang: 'bn-IN', voiceURI: 'bn-in-male' },
+    { name: 'Microsoft Tanishaa Online (Natural) - Bengali (India)', lang: 'bn-IN', voiceURI: 'bn-in-tanishaa' },
+    { name: 'Microsoft Nabanita Online (Natural) - Bengali (Bangladesh)', lang: 'bn-BD', voiceURI: 'bn-bd-nabanita' },
+    { name: 'Microsoft Pradeep Online (Natural) - Bengali (Bangladesh)', lang: 'bn-BD', voiceURI: 'bn-bd-pradeep' },
+  ] as unknown as SpeechSynthesisVoice[];
+
+  // Picks bn-BD female Nabanita over male Pradeep/Bashkar
+  assert.equal(pickXonaFemaleVoice(voices, 'soft_female_bn', 'bn')?.name, 'Microsoft Nabanita Online (Natural) - Bengali (Bangladesh)');
+  // Honors bn-IN profile preference with female Tanishaa (never male Bashkar)
+  assert.equal(pickXonaFemaleVoice(voices, 'clear_female_bn', 'bn')?.name, 'Microsoft Tanishaa Online (Natural) - Bengali (India)');
+  // Honors explicit admin device voice selection when Bangla
+  assert.equal(
+    pickXonaFemaleVoice(voices, 'soft_female_bn', 'bn', 'Microsoft Tanishaa Online (Natural) - Bengali (India)')?.name,
+    'Microsoft Tanishaa Online (Natural) - Bengali (India)'
+  );
+  // Ignores English explicit voice for Bangla replies & returns null when no Bangla voice exists
+  assert.equal(isBanglaVoiceAvailable(voices), true);
+  const enOnly = [{ name: 'Google US English', lang: 'en-US', voiceURI: 'en-us' }] as unknown as SpeechSynthesisVoice[];
+  assert.equal(isBanglaVoiceAvailable(enOnly), false);
+  assert.equal(pickXonaFemaleVoice(enOnly, 'soft_female_bn', 'bn'), null);
+
+  // Sorted list puts Bangla female voices first
+  const listed = listAvailableXonaVoices(voices);
+  assert.equal(listed[0].isBangla, true);
+  assert.equal(listed[0].isFemale, true);
+
+  // Natural Bangla numbers, dates, currency & zero duplicate "টাকা টাকা"
+  const spoken1 = normalizeTextForXonaTts('আজ ২৫ ডিসেম্বর, শুক্রবার — ওটি আয় ৳১২৮ টাকা।', 'bn');
+  assert.ok(spoken1.includes('২৫ ডিসেম্বর'));
+  assert.ok(spoken1.includes('১২৮ টাকা'));
+  assert.ok(!spoken1.includes('৳'));
+  assert.ok(!spoken1.includes('টাকা টাকা'));
+
+  const spoken2 = normalizeTextForXonaTts('মোট ৳1,500 এবং ৭৫% উপস্থিতি (**২ ঘণ্টা**)', 'bn');
+  assert.ok(spoken2.includes('১৫০০ টাকা'));
+  assert.ok(spoken2.includes('৭৫ শতাংশ'));
+  assert.ok(!spoken2.includes('**'));
+  assert.ok(!spoken2.includes('৳'));
+
+  // Clamp user speed safely
+  assert.equal(clampXonaVoiceRate(0.2), 0.75);
+  assert.equal(clampXonaVoiceRate(2.0), 1.25);
+  assert.equal(clampXonaVoiceRate(0.95), 0.95);
+
+  // Persist user voice prefs & admin device voice cleanly with mock localStorage
+  const store = new Map<string, string>();
+  const origLocalStorage = (globalThis as any).localStorage;
+  (globalThis as any).localStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => store.set(k, v),
+    removeItem: (k: string) => store.delete(k),
+  };
+  try {
+    writeXonaVoicePrefs('u_voice_test', { enabled: false, rate: 0.85 });
+    const loaded = readXonaVoicePrefs('u_voice_test');
+    assert.deepEqual(loaded, { enabled: false, rate: 0.85 });
+
+    writeXonaAdminDeviceVoice('Microsoft Nabanita Online (Natural) - Bengali (Bangladesh)');
+    assert.equal(readXonaAdminDeviceVoice(), 'Microsoft Nabanita Online (Natural) - Bengali (Bangladesh)');
+  } finally {
+    (globalThis as any).localStorage = origLocalStorage;
+  }
+});
+
+test('Prompt 65: auto-retry (2x), flash->flash-lite fallback, offline guide, accurate health, error sanitization, and message queue', async () => {
+  const originalFetch = globalThis.fetch;
+  const origLocalStorage = (globalThis as any).localStorage;
+  const store = new Map<string, string>();
+  (globalThis as any).localStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => store.set(k, v),
+    removeItem: (k: string) => store.delete(k),
+  };
+
+  try {
+    // 1. Friendly Bangla retrying label & raw error sanitizer
+    assert.equal(XONA_RETRYING_BN, 'একটু অপেক্ষা করুন, আবার চেষ্টা করছি…');
+    assert.equal(sanitizeXonaErrorForUser('Server temporarily unavailable (503)', 'bn'), XONA_WORKER_DOWN_REPLY_BN);
+    assert.equal(sanitizeXonaErrorForUser('Failed to fetch', 'bn'), XONA_WORKER_DOWN_REPLY_BN);
+    assert.equal(sanitizeXonaErrorForUser('HTTP 429 quota exceeded', 'bn'), XONA_WORKER_DOWN_REPLY_BN);
+    assert.equal(sanitizeXonaErrorForUser('আজকে কাজ সুন্দর হয়েছে।', 'bn'), 'আজকে কাজ সুন্দর হয়েছে।');
+
+    // 2. fetchWithXonaRetry retries twice on 429 & 503 and falls back flash -> flash-lite
+    const seenModels: string[] = [];
+    const retryEvents: number[] = [];
+    let callIdx = 0;
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      callIdx += 1;
+      const body = JSON.parse(String(init?.body || '{}'));
+      seenModels.push(String(body.model || ''));
+      if (callIdx === 1) return new Response('rate limit', { status: 429 });
+      if (callIdx === 2) return new Response('unavailable', { status: 503 });
+      return new Response(JSON.stringify({ reply: 'অবশ্যই সাহায্য করছি!', model: body.model }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const retryRes = await fetchWithXonaRetry({
+      url: 'https://shromik-sathi.sadikulislam45974.workers.dev/xona/chat',
+      init: { method: 'POST', headers: { 'Content-Type': 'application/json' } },
+      getBodyForAttempt: (_attempt, model) =>
+        JSON.stringify({ message: 'হ্যালো', model, fallbackModel: XONA_FALLBACK_MODEL }),
+      retryDelaysMs: [1, 1],
+      timeoutMs: 2000,
+      onRetry: (info) => retryEvents.push(info.attempt),
+    });
+    assert.equal(retryRes.response?.ok, true);
+    assert.equal(retryRes.attempts, 3);
+    assert.equal(retryRes.retriedCount, 2);
+    assert.deepEqual(retryEvents, [1, 2]);
+    assert.deepEqual(seenModels, [XONA_PRIMARY_MODEL, XONA_FALLBACK_MODEL, XONA_FALLBACK_MODEL]);
+
+    // 3. Server completely down: guide works offline (0 fetch calls), free chat retries 2x then returns Bangla
+    let serverHits = 0;
+    globalThis.fetch = (async () => {
+      serverHits += 1;
+      return new Response(JSON.stringify({ error: 'Gemini temporarily unavailable' }), {
+        status: 503,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const state = createXonaRuntimeState();
+    const offlineGuide = await generateXonaReply(state, {
+      question: 'বেতন tab-এ কীভাবে কাজ করবো?',
+      activeTab: 'salary',
+      lang: 'bn',
+      retryDelaysMs: [1, 1],
+    });
+    assert.equal(offlineGuide.source, 'in_app_guide');
+    assert.equal(serverHits, 0);
+
+    const freeDown = await generateXonaReply(state, {
+      question: 'আজকে আবহাওয়া কেমন থাকবে?',
+      activeTab: 'dashboard',
+      lang: 'bn',
+      userId: 'worker_offline_test',
+      skipLocalGuide: true,
+      retryDelaysMs: [1, 1],
+    });
+    assert.equal(serverHits, 3);
+    assert.equal(freeDown.source, 'worker_error');
+    assert.equal(freeDown.retriedCount, 2);
+    assert.equal(freeDown.retryableError, true);
+    assert.ok(hasBengaliScript(freeDown.reply));
+    assert.ok(!/temporarily unavailable|503|gemini/i.test(freeDown.reply));
+
+    // 4. Health check accurately flags gemini:false as failed
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ ok: true, service: 'shromik-sathi', gemini: false }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch;
+    const unhealthy = await testXonaConnection(state, 'admin_uid');
+    assert.equal(unhealthy.lastTestStatus, 'failed');
+    assert.ok(unhealthy.lastTestMessageBn.includes('অফলাইন গাইড'));
+
+    const healthPayload = buildXonaHealthResponse(state);
+    assert.equal(healthPayload.offlineGuideReady, true);
+    assert.deepEqual(healthPayload.models, [XONA_PRIMARY_MODEL, XONA_FALLBACK_MODEL]);
+
+    // 5. Persistent offline message queue (dedupe + reload + remove + clear)
+    const q1 = enqueueXonaMessage('u_q_test', {
+      text: 'আমার একটা সাধারণ প্রশ্ন',
+      inputType: 'chat',
+      replyLang: 'bn',
+      tabId: 'dashboard',
+    });
+    const qDup = enqueueXonaMessage('u_q_test', {
+      text: 'আমার একটা সাধারণ প্রশ্ন',
+      inputType: 'chat',
+      replyLang: 'bn',
+      tabId: 'dashboard',
+    });
+    assert.equal(q1.id, qDup.id);
+    assert.equal(readXonaQueue('u_q_test').length, 1);
+
+    removeXonaQueuedMessage('u_q_test', q1.id);
+    assert.equal(readXonaQueue('u_q_test').length, 0);
+
+    enqueueXonaMessage('u_q_test', {
+      text: 'আরেকটি প্রশ্ন',
+      inputType: 'voice',
+      replyLang: 'bn',
+      tabId: 'attendance',
+    });
+    clearXonaQueue('u_q_test');
+    assert.equal(readXonaQueue('u_q_test').length, 0);
+
+    // 6. Prompt 66: missing Bangla voice note dismissal persists permanently
+    assert.equal(isXonaBnVoiceNoteDismissed(), false);
+    dismissXonaBnVoiceNote();
+    assert.equal(isXonaBnVoiceNoteDismissed(), true);
+  } finally {
+    globalThis.fetch = originalFetch;
+    (globalThis as any).localStorage = origLocalStorage;
+  }
+});
 
 
 

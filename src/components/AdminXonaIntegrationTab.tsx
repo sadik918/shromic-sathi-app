@@ -8,6 +8,7 @@ import {
   Save,
   ShieldCheck,
   Sparkles,
+  Square,
   Volume2,
   X,
 } from 'lucide-react';
@@ -15,9 +16,15 @@ import {
   XONA_ASSISTANT_NAME_BN,
   XONA_DEFAULT_VOICE,
   XONA_DEFAULT_WORKER_URL,
+  XONA_NO_BN_VOICE_NOTE_BN,
+  XONA_NO_BN_VOICE_NOTE_EN,
   XONA_VOICE_OPTIONS,
+  isBanglaVoiceAvailable,
+  listAvailableXonaVoices,
   normalizeTextForXonaTts,
   pickXonaFemaleVoice,
+  readXonaAdminDeviceVoice,
+  writeXonaAdminDeviceVoice,
   type XonaAdminStatus,
   type XonaVoiceProfileId,
 } from '../utils/xonaGuide';
@@ -85,7 +92,31 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
 
   const [draftEnabled, setDraftEnabled] = useState(false);
   const [draftVoice, setDraftVoice] = useState<XonaVoiceProfileId>(XONA_DEFAULT_VOICE);
+  const [draftDeviceVoice, setDraftDeviceVoice] = useState<string>(() => readXonaAdminDeviceVoice());
+  const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [isPreviewingVoice, setIsPreviewingVoice] = useState(false);
   const [draftApiBaseUrl, setDraftApiBaseUrl] = useState(XONA_DEFAULT_WORKER_URL);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const syncVoices = () => {
+      try {
+        setAvailableVoices(window.speechSynthesis.getVoices() || []);
+      } catch {
+        setAvailableVoices([]);
+      }
+    };
+    syncVoices();
+    window.speechSynthesis.addEventListener?.('voiceschanged', syncVoices);
+    return () => {
+      window.speechSynthesis.removeEventListener?.('voiceschanged', syncVoices);
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore
+      }
+    };
+  }, []);
 
   const showErrorRef = useRef(showError);
   const showToastRef = useRef(showToast);
@@ -100,6 +131,7 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
   const hydrateDraft = useCallback((next: XonaAdminStatus) => {
     setDraftEnabled(next.enabled);
     setDraftVoice(next.voiceProfile || XONA_DEFAULT_VOICE);
+    setDraftDeviceVoice(readXonaAdminDeviceVoice());
     setDraftApiBaseUrl(next.apiBaseUrl || XONA_DEFAULT_WORKER_URL);
   }, []);
 
@@ -228,6 +260,7 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
         },
         recordAudit,
       });
+      writeXonaAdminDeviceVoice(draftDeviceVoice);
       setStatus(nextStatus);
       hydrateDraft(nextStatus);
       setIsEditing(false);
@@ -304,20 +337,39 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
       showError(isBn ? 'এই ব্রাউজারে ভয়েস পড়া সমর্থিত নয়।' : 'Speech synthesis not supported.');
       return;
     }
+    if (isPreviewingVoice) {
+      window.speechSynthesis.cancel();
+      setIsPreviewingVoice(false);
+      return;
+    }
+    const voices =
+      availableVoices.length > 0 ? availableVoices : window.speechSynthesis.getVoices() || [];
     const profile =
       XONA_VOICE_OPTIONS.find((v) => v.id === draftVoice) || XONA_VOICE_OPTIONS[0];
+    const spokenLang: 'bn' | 'en' = profile.langPref.toLowerCase().startsWith('en') ? 'en' : 'bn';
     const sample = normalizeTextForXonaTts(
-      isBn
-        ? 'আসসালামু আলাইকুম, আমি জোনা। শ্রমিক সাথী অ্যাপের যেকোনো ট্যাব বুঝতে আমাকে জিজ্ঞেস করুন।'
-        : 'Hello, I am জোনা. Ask me anything about using Shromik Sathi.'
+      spokenLang === 'bn'
+        ? 'আসসালামু আলাইকুম, আমি জোনা। আজ ২৫ ডিসেম্বর, শুক্রবার — আপনার আনুমানিক ওটি আয় ৳১২৮ টাকা।'
+        : 'Hello, I am জোনা. Today is 25 December, your estimated overtime pay is ৳128.',
+      spokenLang
     );
     window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(sample);
-    const chosen = pickXonaFemaleVoice(window.speechSynthesis.getVoices(), draftVoice);
-    if (chosen) utter.voice = chosen;
-    utter.lang = chosen?.lang || profile.langPref;
-    utter.rate = profile.rate;
-    utter.pitch = profile.pitch;
+    const chosen = pickXonaFemaleVoice(voices, draftVoice, spokenLang, draftDeviceVoice || undefined);
+    if (chosen) {
+      utter.voice = chosen;
+      utter.lang = chosen.lang;
+    } else {
+      utter.lang = spokenLang === 'bn' ? 'bn-BD' : 'en-US';
+      if (spokenLang === 'bn' && voices.length > 0) {
+        showError(isBn ? XONA_NO_BN_VOICE_NOTE_BN : XONA_NO_BN_VOICE_NOTE_EN);
+      }
+    }
+    utter.rate = spokenLang === 'bn' ? 0.95 : profile.rate;
+    utter.pitch = spokenLang === 'bn' ? 1.05 : profile.pitch;
+    utter.onstart = () => setIsPreviewingVoice(true);
+    utter.onend = () => setIsPreviewingVoice(false);
+    utter.onerror = () => setIsPreviewingVoice(false);
     window.speechSynthesis.speak(utter);
   };
 
@@ -588,10 +640,10 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
             />
           </div>
 
-          {/* Voice Select */}
-          <div className="space-y-1.5">
+          {/* Voice Profile + Device Voice Select + Preview */}
+          <div className="space-y-2.5 sm:col-span-2">
             <label className="text-[13px] font-bold text-slate-700 dark:text-slate-200 block">
-              {isBn ? 'কণ্ঠস্বর নির্বাচন' : 'Voice Profile'}
+              {isBn ? 'কণ্ঠস্বর প্রোফাইল (সর্বোত্তম বাংলা নারী কণ্ঠ)' : 'Voice Profile (Bangla Female)'}
             </label>
             <div className="flex gap-2">
               <select
@@ -611,12 +663,74 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
                 type="button"
                 data-testid="xona-voice-preview-btn"
                 onClick={handlePreviewVoice}
-                title={isBn ? 'কণ্ঠস্বর শুনুন' : 'Preview voice'}
-                className="min-h-[44px] w-11 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0 cursor-pointer"
+                title={
+                  isPreviewingVoice
+                    ? isBn
+                      ? 'থামান'
+                      : 'Stop preview'
+                    : isBn
+                    ? 'কণ্ঠস্বর শুনুন'
+                    : 'Preview voice'
+                }
+                className={`min-h-[44px] px-3.5 rounded-xl border flex items-center justify-center gap-1.5 shrink-0 cursor-pointer text-[13px] font-bold whitespace-nowrap transition-colors ${
+                  isPreviewingVoice
+                    ? 'border-rose-300 dark:border-rose-700 bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-200'
+                    : 'border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                }`}
               >
-                <Volume2 className="w-4 h-4" />
+                {isPreviewingVoice ? (
+                  <>
+                    <Square className="w-3.5 h-3.5 fill-current" />
+                    <span>{isBn ? 'থামান' : 'Stop'}</span>
+                  </>
+                ) : (
+                  <>
+                    <Volume2 className="w-4 h-4" />
+                    <span>{isBn ? 'শুনুন' : 'Preview'}</span>
+                  </>
+                )}
               </button>
             </div>
+
+            {availableVoices.length > 0 && (() => {
+              const listed = listAvailableXonaVoices(availableVoices);
+              const bnCount = listed.filter((v) => v.isBangla).length;
+              return (
+                <div className="space-y-1.5 pt-1">
+                  <label className="text-[12.5px] font-semibold text-slate-600 dark:text-slate-300 block">
+                    {isBn
+                      ? `ডিভাইসে পাওয়া কণ্ঠস্বর (${listed.length}টি, বাংলা: ${bnCount}টি)`
+                      : `Available Device Voices (${listed.length}, Bangla: ${bnCount})`}
+                  </label>
+                  <select
+                    data-testid="xona-device-voice-select"
+                    disabled={!isEditing}
+                    value={draftDeviceVoice}
+                    onChange={(e) => setDraftDeviceVoice(e.target.value)}
+                    className="w-full min-w-0 min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-semibold text-slate-900 dark:text-white disabled:opacity-75"
+                  >
+                    <option value="">
+                      {isBn
+                        ? 'স্বয়ংক্রিয় (সেরা বাংলা নারী কণ্ঠ bn-BD/bn-IN)'
+                        : 'Auto (Best Bangla female voice bn-BD/bn-IN)'}
+                    </option>
+                    {listed.map((v) => (
+                      <option key={`${v.name}_${v.lang}`} value={v.name}>
+                        {isBn ? v.labelBn : v.labelEn}
+                      </option>
+                    ))}
+                  </select>
+                  {!isBanglaVoiceAvailable(availableVoices) && (
+                    <p
+                      data-testid="xona-no-bn-voice-note"
+                      className="text-[12px] font-medium text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 rounded-xl px-3 py-2 leading-snug"
+                    >
+                      {isBn ? XONA_NO_BN_VOICE_NOTE_BN : XONA_NO_BN_VOICE_NOTE_EN}
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         </div>
       </form>

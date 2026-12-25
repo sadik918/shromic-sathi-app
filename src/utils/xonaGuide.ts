@@ -52,19 +52,19 @@ export interface XonaVoiceOption {
 export const XONA_VOICE_OPTIONS: XonaVoiceOption[] = [
   {
     id: 'soft_female_bn',
-    labelBn: 'কোমল ও ভদ্র নারী কণ্ঠ (ডিফল্ট)',
-    labelEn: 'Soft Polite Female (Default)',
+    labelBn: 'কোমল ও ভদ্র বাংলা নারী কণ্ঠ (bn-BD, ডিফল্ট)',
+    labelEn: 'Soft Polite Bangla Female (bn-BD, Default)',
     langPref: 'bn-BD',
-    rate: 0.92,
-    pitch: 1.08,
+    rate: 0.95,
+    pitch: 1.05,
   },
   {
     id: 'clear_female_bn',
-    labelBn: 'স্পষ্ট বাংলা নারী কণ্ঠ',
-    labelEn: 'Clear Bangla Female',
+    labelBn: 'স্পষ্ট বাংলা নারী কণ্ঠ (bn-IN)',
+    labelEn: 'Clear Bangla Female (bn-IN)',
     langPref: 'bn-IN',
-    rate: 0.96,
-    pitch: 1.04,
+    rate: 0.95,
+    pitch: 1.05,
   },
   {
     id: 'warm_female_en',
@@ -90,9 +90,24 @@ export const XONA_DEFAULT_WORKER_URL = 'https://shromik-sathi.sadikulislam45974.
 export const XONA_DAILY_WORKER_LIMIT = 25;
 
 export const XONA_WORKER_DOWN_REPLY_BN =
-  'দুঃখিত, জোনা সার্ভার এই মুহূর্তে উত্তর দিতে পারছে না। কিছুক্ষণ পর আবার চেষ্টা করুন। অ্যাপের যেকোনো ট্যাব বুঝতে উপরের কুইক বাটন চাপুন অথবা "সাপোর্ট" ট্যাবে যোগাযোগ করুন।';
+  'দুঃখিত, এই মুহূর্তে জোনার সার্ভার সাড়া দিচ্ছে না। আপনার মেসেজটি সেভ রাখা হয়েছে — সংযোগ ফিরলে আবার পাঠানো হবে, অথবা চাইলে নিচে "আবার চেষ্টা করুন" চাপুন। তবে অ্যাপের গাইড, হাজিরা, বেতন ও হিসাব অফলাইনেও কাজ করে!';
 export const XONA_WORKER_DOWN_REPLY_EN =
-  'Sorry, the Xona server is temporarily unavailable. Please try again in a moment, or tap a quick chip above for instant app guidance.';
+  'Sorry, the Xona server is not responding right now. Your message is safely saved — it will be retried when back online, or tap "Retry" below. App guides, attendance, salary, and expenses still work offline!';
+
+export const XONA_RETRYING_BN = 'একটু অপেক্ষা করুন, আবার চেষ্টা করছি…';
+export const XONA_RETRYING_EN = 'Please wait a moment, trying again…';
+export const XONA_OFFLINE_QUEUED_BN =
+  'এখন ইন্টারনেট সংযোগ নেই। আপনার মেসেজটি সেভ রাখা হয়েছে — নেট ফিরলেই আবার পাঠিয়ে দেবো, অথবা নিচে "আবার চেষ্টা করুন" চাপুন। অ্যাপের গাইড, হাজিরা, বেতন ও হিসাব অফলাইনেও চালু আছে।';
+export const XONA_OFFLINE_QUEUED_EN =
+  'You appear to be offline. Your message is safely queued and will be sent automatically once connected, or tap "Retry" below. App guides, attendance, salary, and expenses still work offline.';
+export const XONA_RETRY_BUTTON_BN = 'আবার চেষ্টা করুন';
+export const XONA_RETRY_BUTTON_EN = 'Retry';
+
+export const XONA_PRIMARY_MODEL = 'gemini-2.5-flash';
+export const XONA_FALLBACK_MODEL = 'gemini-2.5-flash-lite';
+export const XONA_WORKER_MODELS = [XONA_PRIMARY_MODEL, XONA_FALLBACK_MODEL] as const;
+export const XONA_DEFAULT_MAX_RETRIES = 2;
+export const XONA_DEFAULT_RETRY_DELAYS_MS = [450, 900] as const;
 
 export const XONA_DAILY_LIMIT_REPLY_BN =
   'আজকের জন্য আপনার জোনা প্রশ্ন সীমা (২৫টি) শেষ হয়েছে। আগামীকাল আবার নতুন প্রশ্ন করতে পারবেন। তবে অ্যাপের কুইক গাইড ও হিসাব-সংরক্ষণের কমান্ড এখনো ব্যবহার করতে পারবেন!';
@@ -608,7 +623,7 @@ export function answerXonaFromInAppGuide(params: {
   lang: 'bn' | 'en';
 }): { reply: string; matchedTabId: string | null; isUnknown: boolean } {
   const { question, activeTab, moreSubView, lang } = params;
-  const q = String(question || '').trim().toLowerCase();
+  const q = normalizeBanglishForIntent(String(question || '').trim()).toLowerCase();
   const activeGuide = resolveActiveXonaGuide(activeTab, moreSubView);
 
   if (!q) {
@@ -756,20 +771,302 @@ export function answerXonaFromInAppGuide(params: {
   };
 }
 
-/** Detects reply language from the user's own question (Bangla script -> Bangla, English only -> English). */
+const NEUTRAL_APP_WORDS = new Set([
+  'tab',
+  'tabs',
+  'page',
+  'app',
+  'id',
+  'sms',
+  'pdf',
+  'ot',
+  'trxid',
+  'bkash',
+  'nagad',
+  'rocket',
+  'xona',
+  'jona',
+  'ok',
+  'okay',
+  'bdt',
+  'api',
+]);
+
+const BANGLISH_WORDS = new Set([
+  'kivabe',
+  'kibhabe',
+  'kemne',
+  'korte',
+  'korbo',
+  'kore',
+  'kori',
+  'koro',
+  'koren',
+  'koto',
+  'koydin',
+  'koy',
+  'ki',
+  'kono',
+  'keno',
+  'kothay',
+  'kokhon',
+  'hobe',
+  'hoy',
+  'holo',
+  'hoise',
+  'hoyeche',
+  'hoyni',
+  'amar',
+  'amader',
+  'apnar',
+  'apni',
+  'tomar',
+  'tumi',
+  'ami',
+  'aj',
+  'aaj',
+  'ajke',
+  'kal',
+  'gotokal',
+  'gatokal',
+  'agamikal',
+  'beton',
+  'betoner',
+  'hajira',
+  'uposthit',
+  'onuposthit',
+  'deri',
+  'chuti',
+  'chutir',
+  'khoroch',
+  'bazar',
+  'bajar',
+  'dhar',
+  'dena',
+  'paona',
+  'hisab',
+  'hishab',
+  'taka',
+  'tk',
+  'ghonta',
+  'minit',
+  'kholo',
+  'khulun',
+  'jao',
+  'jan',
+  'dekhao',
+  'dekhun',
+  'debo',
+  'dibo',
+  'nibo',
+  'pabo',
+  'pelam',
+  'dilam',
+  'nilam',
+  'bolo',
+  'bolen',
+  'bolun',
+  'ache',
+  'nai',
+  'lagbe',
+  'dorkar',
+  'ekta',
+  'dui',
+  'tin',
+  'char',
+  'pach',
+  'choy',
+  'bhalo',
+  'valo',
+  'thik',
+  'achha',
+  'accha',
+  'shomoy',
+  'tarikh',
+  'mash',
+  'mashe',
+  'masher',
+  'bochor',
+  'shukrobar',
+  'likhbo',
+  'likhe',
+  'joma',
+  'baki',
+  'aro',
+  'shekhao',
+  'shikhao',
+  'bujhao',
+  'bujhiye',
+  'jante',
+  'parbo',
+  'kaj',
+  'kaje',
+  'kajer',
+  'dao',
+  'din',
+  'diya',
+  'diye',
+  'niye',
+  'salam',
+  'assalamu',
+  'alaikum',
+  'namaskar',
+  'nomoshkar',
+  'kemon',
+  'achen',
+  'acho',
+  'chay',
+  'chai',
+  'tarpor',
+  'aaro',
+  'rashi',
+  'rashid',
+  'rosid',
+  'poribar',
+  'vara',
+  'bhara',
+  'oshudh',
+  'chikitsha',
+  'alarm',
+  'shokal',
+  'bikal',
+  'dupoor',
+  'shondha',
+  'raat',
+  'jog',
+  'koren',
+  'bad',
+  'batil',
+]);
+
+const BANGLISH_TO_BANGLA_MAP: Record<string, string> = {
+  kivabe: 'কীভাবে',
+  kibhabe: 'কীভাবে',
+  kemne: 'কেমনে',
+  korte: 'করতে',
+  korbo: 'করবো',
+  kore: 'করে',
+  kori: 'করি',
+  koro: 'করো',
+  koren: 'করেন',
+  koto: 'কত',
+  koydin: 'কয়দিন',
+  ki: 'কি',
+  bujhiye: 'বুঝিয়ে',
+  bujhao: 'বুঝাও',
+  shekhao: 'শেখাও',
+  shikhao: 'শিখাও',
+  jante: 'জানতে',
+  chai: 'চাই',
+  kaj: 'কাজ',
+  kaje: 'কাজে',
+  aj: 'আজকে',
+  aaj: 'আজকে',
+  ajke: 'আজকে',
+  gotokal: 'গতকাল',
+  gatokal: 'গতকাল',
+  agamikal: 'আগামীকাল',
+  amar: 'আমার',
+  mash: 'মাস',
+  mashe: 'মাসে',
+  masher: 'মাসের',
+  beton: 'বেতন',
+  betoner: 'বেতন',
+  hajira: 'হাজিরা',
+  uposthit: 'উপস্থিত',
+  onuposthit: 'অনুপস্থিত',
+  deri: 'দেরি',
+  chuti: 'ছুটি',
+  chutir: 'ছুটি',
+  khoroch: 'খরচ',
+  bazar: 'বাজার',
+  bajar: 'বাজার',
+  dhar: 'ধার',
+  dena: 'দেনা',
+  paona: 'পাওনা',
+  hisab: 'হিসাব',
+  hishab: 'হিসাব',
+  taka: 'টাকা',
+  tk: 'টাকা',
+  ghonta: 'ঘণ্টা',
+  kholo: 'খোলো',
+  khulun: 'খুলুন',
+  jao: 'যাও',
+  dekhao: 'দেখাও',
+  dekhun: 'দেখুন',
+  rosid: 'রসিদ',
+  poribar: 'পরিবার',
+  vara: 'ভাড়া',
+  bhara: 'ভাড়া',
+  oshudh: 'ওষুধ',
+  chikitsha: 'চিকিৎসা',
+  shokal: 'সকাল',
+  bikal: 'বিকাল',
+  shondha: 'সন্ধ্যা',
+  raat: 'রাত',
+  jog: 'যোগ',
+  shukrobar: 'শুক্রবার',
+  baki: 'বাকি',
+  joma: 'জমা',
+  aro: 'আরও',
+  aaro: 'আরও',
+  tarpor: 'তারপর',
+};
+
+/**
+ * Maps common Roman Bangla (Banglish) words to Bangla equivalents strictly for
+ * intent/guide matching. Never alters displayed user text or pure English words.
+ */
+export function normalizeBanglishForIntent(text: string): string {
+  const raw = String(text || '');
+  if (!raw || !/[A-Za-z]/.test(raw)) return raw;
+  return raw.replace(/[A-Za-z]+/g, (word) => {
+    const mapped = BANGLISH_TO_BANGLA_MAP[word.toLowerCase()];
+    return mapped || word;
+  });
+}
+
+/**
+ * Detects reply language per user message based on dominant language:
+ * - Bangla script or Roman Bangla (Banglish) -> 'bn'
+ * - English dominant -> 'en'
+ * - Neutral / numbers-only / empty -> fallbackLang (defaults to 'bn', never forced by app UI)
+ */
 export function detectXonaReplyLanguage(
   question: string,
   fallbackLang: 'bn' | 'en' = 'bn'
 ): 'bn' | 'en' {
   const text = String(question || '').trim();
-  if (/[\u0980-\u09FF]/.test(text)) return 'bn';
-  if (/[A-Za-z]/.test(text)) return 'en';
-  return fallbackLang;
+  if (!text) return fallbackLang;
+  const tokens = text.match(/[\u0980-\u09FF]+|[A-Za-z]+/g) || [];
+  let banglaWords = 0;
+  let banglishWords = 0;
+  let englishWords = 0;
+
+  for (const tok of tokens) {
+    if (/[\u0980-\u09FF]/.test(tok)) {
+      banglaWords += 1;
+      continue;
+    }
+    const low = tok.toLowerCase();
+    if (NEUTRAL_APP_WORDS.has(low)) continue;
+    if (BANGLISH_WORDS.has(low)) {
+      banglishWords += 1;
+    } else {
+      englishWords += 1;
+    }
+  }
+
+  const bnScore = banglaWords + banglishWords;
+  const enScore = englishWords;
+  if (bnScore === 0 && enScore === 0) return fallbackLang;
+  if (enScore > bnScore) return 'en';
+  return 'bn';
 }
 
 /** True when a user is asking a how-to / guide question (ALWAYS answered as guide — never entry, never navigate). */
 export function isXonaGuideQuestion(question: string): boolean {
-  const q = String(question || '').trim().toLowerCase();
+  const q = normalizeBanglishForIntent(String(question || '').trim()).toLowerCase();
   if (!q) return false;
   return /(কীভাবে|কিভাবে|কী\s*করে|কি\s*করে|কেমনে|বুঝিয়ে|বুঝিয়ে|বুঝাও|শেখাও|শিখাও|কী\s*করব|কি\s*করব|কী\s*কাজ|কি\s*কাজ|কাজ\s*করব|ব্যবহার|জানতে\s*চাই|ব্যাখ্যা|গাইড|কী\s*হয়|কি\s*হয়|কী\s*হয়|কি\s*হয়|সম্পর্কে|(?:tab|ট্যাব|পেজ|page)\s*(?:কী|কি)|how\s*to|how\s*do|how\s*can|how\s*does|what\s*(?:is|does|can)|explain|tutorial|guide)/.test(
     q
@@ -835,38 +1132,101 @@ export function resolveGuideNavTarget(
   }
 }
 
+const BN_DIGIT_MAP = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
+const EN_TO_BN_DIGITS = (s: string) => s.replace(/\d/g, (d) => BN_DIGIT_MAP[Number(d)] ?? d);
+const BN_TO_EN_DIGITS = (s: string) =>
+  s.replace(/[০-৯]/g, (ch) => String('০১২৩৪৫৬৭৮৯'.indexOf(ch)));
+
 /**
- * Ensures TTS pronounces the assistant name as "জোনা" (NOT "সোনা" or "Zonal/Xona").
- * Also strips markdown syntax (headings, bold, tables, dividers, quotes, bullets)
- * so spoken output sounds soft, clean, and natural.
+ * Ensures TTS pronounces the assistant name as "জোনা" (NOT "সোনা" or "Xona"),
+ * strips all markdown/emoji/symbols, and expands Bangla currency, percentages,
+ * dates, and numbers naturally (e.g. "৳১২৮ টাকা" -> "১২৮ টাকা", "৳1,500" -> "১৫০০ টাকা").
  */
-export function normalizeTextForXonaTts(text: string): string {
-  return String(text || '')
+export function normalizeTextForXonaTts(text: string, spokenLang: 'bn' | 'en' = 'bn'): string {
+  let out = String(text || '')
     .replace(/\b[Xx]ona\b/g, 'জোনা')
     .replace(/সোনা/g, 'জোনা')
     // Remove markdown table separator rows and divider rules
     .replace(/^\s*\|?[\s:|\-]{3,}\|?\s*$/gm, ' ')
     .replace(/^\s*[-*_]{3,}\s*$/gm, ' ')
-    // Strip markdown heading markers, blockquotes, list markers, and pipes
+    // Strip markdown heading markers, blockquotes, list markers, and URLs
     .replace(/^\s{0,3}#{1,6}\s*/gm, '')
     .replace(/^\s*>\s?/gm, '')
     .replace(/^\s*[-*•]\s+/gm, '')
+    .replace(/https?:\/\/\S+/g, '')
+    // Remove symbols/emojis that TTS reads awkwardly aloud
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ')
     .replace(/\|/g, ', ')
     .replace(/[*#_`~]/g, '')
-    .replace(/https?:\/\/\S+/g, '')
+    // Natural pauses for dashes, arrows, dots, and colons
+    .replace(/\s*[—–]\s*/g, ', ')
+    .replace(/\s*(?:→|->)\s*/g, ', ')
+    .replace(/\s*·\s*/g, ', ')
+    .replace(/:/g, ', ');
+
+  // Strip commas inside formatted numbers so TTS reads them as one number (e.g. 1,500 -> 1500)
+  out = out.replace(/([0-9০-৯]),([0-9০-৯]{2,3})/g, '$1$2');
+  out = out.replace(/([0-9০-৯]),([0-9০-৯]{2,3})/g, '$1$2');
+
+  if (spokenLang === 'bn') {
+    // Expand ৳128 or ৳১২৮ or ৳128.50 cleanly without duplicating "টাকা টাকা"
+    out = out.replace(
+      /৳\s*([0-9০-৯]+)(?:[.]([0-9০-৯]+))?(?:\s*(?:টাকা|taka|tk))?/gi,
+      (_m, whole: string, frac?: string) => {
+        const w = EN_TO_BN_DIGITS(whole);
+        const f = frac && Number(BN_TO_EN_DIGITS(frac)) > 0 ? ` দশমিক ${EN_TO_BN_DIGITS(frac)}` : '';
+        return `${w}${f} টাকা`;
+      }
+    );
+    // Avoid "টাকা টাকা" when original had extra spacing
+    out = out.replace(/টাকা\s+টাকা/g, 'টাকা');
+    // Convert "500 tk" / "500 taka" / "128/ঘণ্টা" naturally
+    out = out.replace(/([0-9০-৯]+)\s*(?:tk|taka)\b/gi, (_m, n: string) => `${EN_TO_BN_DIGITS(n)} টাকা`);
+    out = out.replace(/\/\s*ঘণ্টা/g, ' প্রতি ঘণ্টা');
+    out = out.replace(/\/\s*hr\b/gi, ' প্রতি ঘণ্টা');
+    out = out.replace(/([0-9০-৯]+)\s*%/g, (_m, n: string) => `${EN_TO_BN_DIGITS(n)} শতাংশ`);
+    out = out.replace(/\s*÷\s*/g, ' ভাগ ');
+    out = out.replace(/\s*×\s*/g, ' গুণ ');
+    // Convert remaining ASCII digits attached to Bangla month/day/time words into Bangla digits
+    out = out.replace(
+      /(\d+)\s*(জানুয়ারি|জানুয়ারি|ফেব্রুয়ারি|ফেব্রুয়ারি|মার্চ|এপ্রিল|মে|জুন|জুলাই|আগস্ট|সেপ্টেম্বর|অক্টোবর|নভেম্বর|ডিসেম্বর|ঘণ্টা|দিন|মাস|বছর|টাকা|মিনিট)/g,
+      (_m, n: string, unit: string) => `${EN_TO_BN_DIGITS(n)} ${unit}`
+    );
+    // Convert decimal points inside Bangla numbers for smooth reading
+    out = out.replace(/([০-৯]+)\.([০-৯]+)/g, (_m, w: string, f: string) =>
+      Number(BN_TO_EN_DIGITS(f)) === 0 ? w : `${w} দশমিক ${f}`
+    );
+    // Convert parenthetical remarks into brief spoken pauses
+    out = out.replace(/\(\s*/g, ', ').replace(/\s*\)/g, ', ');
+  } else {
+    out = out.replace(/৳\s*([0-9০-৯]+)(?:\.([0-9০-৯]+))?(?:\s*(?:taka|tk))?/gi, (_m, w: string, f?: string) => {
+      const whole = BN_TO_EN_DIGITS(w);
+      const frac = f && Number(BN_TO_EN_DIGITS(f)) > 0 ? `.${BN_TO_EN_DIGITS(f)}` : '';
+      return `${whole}${frac} taka`;
+    });
+    out = out.replace(/([0-9]+)\s*%/g, '$1 percent');
+    out = out.replace(/\s*÷\s*/g, ' divided by ');
+    out = out.replace(/\s*×\s*/g, ' times ');
+  }
+
+  return out
     .replace(/,\s*,+/g, ',')
+    .replace(/\s*,\s*([।!?])/g, '$1')
+    .replace(/^,\s*/, '')
+    .replace(/,\s*$/, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
 /**
- * Splits a growing streamed reply into completed sentences ready to speak aloud
+ * Splits a growing streamed reply into short, natural completed sentences ready to speak aloud
  * immediately while keeping the unfinished trailing fragment buffered.
  */
 export function splitReadySentences(
   fullText: string,
   consumedLength: number,
-  flushAll = false
+  flushAll = false,
+  spokenLang: 'bn' | 'en' = 'bn'
 ): { ready: string[]; nextConsumed: number } {
   const safeStart = Math.max(0, Math.min(consumedLength, fullText.length));
   const pending = fullText.slice(safeStart);
@@ -875,51 +1235,159 @@ export function splitReadySentences(
   const ready: string[] = [];
   let cursor = 0;
 
+  const pushShortChunks = (rawSlice: string) => {
+    const cleaned = normalizeTextForXonaTts(rawSlice, spokenLang);
+    if (cleaned.length < 2) return;
+    // Break overly long sentences at commas/semicolons so TTS breathes naturally
+    if (cleaned.length <= 155) {
+      ready.push(cleaned);
+      return;
+    }
+    const parts = cleaned.split(/(?<=[,;])\s+/);
+    let buf = '';
+    for (const part of parts) {
+      if (!buf) {
+        buf = part;
+      } else if ((buf + ' ' + part).length <= 145) {
+        buf = `${buf} ${part}`;
+      } else {
+        ready.push(buf);
+        buf = part;
+      }
+    }
+    if (buf) ready.push(buf);
+  };
+
   // Match sentence-ending punctuation (।, ., !, ?) followed by whitespace/newline, or a blank/newline break
   const boundaryRe = /([।!?]|\.(?=\s|\n|$))\s+|\n+/g;
   let match: RegExpExecArray | null;
   while ((match = boundaryRe.exec(pending)) !== null) {
     const endIdx = match.index + match[0].length;
     const rawSlice = pending.slice(cursor, endIdx).trim();
-    const cleaned = normalizeTextForXonaTts(rawSlice);
-    if (cleaned.length >= 2) {
-      ready.push(cleaned);
-    }
+    pushShortChunks(rawSlice);
     cursor = endIdx;
   }
 
   if (flushAll && cursor < pending.length) {
-    const cleanedTail = normalizeTextForXonaTts(pending.slice(cursor));
-    if (cleanedTail.length >= 1) {
-      ready.push(cleanedTail);
-    }
+    pushShortChunks(pending.slice(cursor));
     cursor = pending.length;
   }
 
   return { ready, nextConsumed: safeStart + cursor };
 }
 
-/** Picks the best available soft female browser SpeechSynthesisVoice, prioritizing Bangla female voices when speaking Bangla. */
+const FEMALE_VOICE_HINT =
+  /(female|woman|girl|zira|samantha|nabanita|tanisha|kalpana|heera|nabila|priya|aditi|lekha|veena|shreya|neerja|nisha|mira|rupa|sonia|natural|neural)/i;
+const MALE_VOICE_HINT =
+  /\b(male|man|boy|pradeep|bashkar|tanmay|david|mark|daniel|rishi|hemanth|alex|fred|george)\b/i;
+
+export interface XonaListedVoice {
+  name: string;
+  lang: string;
+  isBangla: boolean;
+  isFemale: boolean;
+  isLikelyMale: boolean;
+  labelBn: string;
+  labelEn: string;
+}
+
+export function isBanglaVoice(voice: Pick<SpeechSynthesisVoice, 'name' | 'lang' | 'voiceURI'>): boolean {
+  const lang = String(voice?.lang || '').toLowerCase();
+  const meta = `${voice?.name || ''} ${voice?.voiceURI || ''}`;
+  return lang.startsWith('bn') || /(bangla|bengali|বাংলা)/i.test(meta);
+}
+
+/** True when at least one Bangla (bn-BD / bn-IN / bn-*) voice is installed on the device. */
+export function isBanglaVoiceAvailable(voices: SpeechSynthesisVoice[]): boolean {
+  return Array.isArray(voices) && voices.some((v) => isBanglaVoice(v));
+}
+
+/** Returns device voices sorted cleanly with Bangla female voices first for Admin dropdown display. */
+export function listAvailableXonaVoices(voices: SpeechSynthesisVoice[]): XonaListedVoice[] {
+  if (!Array.isArray(voices) || voices.length === 0) return [];
+  const mapped: XonaListedVoice[] = voices.map((v) => {
+    const bn = isBanglaVoice(v);
+    const meta = `${v.name || ''} ${v.voiceURI || ''}`;
+    const likelyMale = MALE_VOICE_HINT.test(meta);
+    const female = FEMALE_VOICE_HINT.test(meta) && !likelyMale;
+    const region = v.lang.toLowerCase() === 'bn-bd' ? 'bn-BD' : v.lang.toLowerCase() === 'bn-in' ? 'bn-IN' : v.lang;
+    return {
+      name: v.name,
+      lang: v.lang,
+      isBangla: bn,
+      isFemale: female,
+      isLikelyMale: likelyMale,
+      labelBn: bn
+        ? `${female ? 'বাংলা নারী' : likelyMale ? 'বাংলা পুরুষ' : 'বাংলা'} — ${v.name} (${region})`
+        : `${female ? 'নারী' : likelyMale ? 'পুরুষ' : 'ভয়েস'} — ${v.name} (${region})`,
+      labelEn: bn
+        ? `Bangla ${female ? 'Female' : likelyMale ? 'Male' : ''} — ${v.name} (${region})`.replace(/\s+—/, ' —')
+        : `${v.name} (${region})`,
+    };
+  });
+
+  const rank = (item: XonaListedVoice): number => {
+    const l = item.lang.toLowerCase();
+    if (item.isBangla && l === 'bn-bd' && item.isFemale) return 0;
+    if (item.isBangla && l === 'bn-in' && item.isFemale) return 1;
+    if (item.isBangla && item.isFemale) return 2;
+    if (item.isBangla && l === 'bn-bd' && !item.isLikelyMale) return 3;
+    if (item.isBangla && l === 'bn-in' && !item.isLikelyMale) return 4;
+    if (item.isBangla && !item.isLikelyMale) return 5;
+    if (item.isBangla) return 6;
+    if (item.isFemale) return 7;
+    if (!item.isLikelyMale) return 8;
+    return 9;
+  };
+
+  return mapped.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+}
+
+/**
+ * Picks the best available soft female browser SpeechSynthesisVoice:
+ * - For Bangla: strictly prefers bn-BD/bn-IN female/non-male Bangla voices and
+ *   NEVER falls back to a robotic English voice (returns null so utter.lang='bn-BD' applies cleanly).
+ * - Honors preferredVoiceName when it matches a valid voice for the target language.
+ */
 export function pickXonaFemaleVoice(
   voices: SpeechSynthesisVoice[],
   profileId: XonaVoiceProfileId,
-  spokenLang?: 'bn' | 'en'
+  spokenLang?: 'bn' | 'en',
+  preferredVoiceName?: string
 ): SpeechSynthesisVoice | null {
   if (!Array.isArray(voices) || voices.length === 0) return null;
   const profile = XONA_VOICE_OPTIONS.find((v) => v.id === profileId) || XONA_VOICE_OPTIONS[0];
-  const femaleHint = /(female|woman|girl|zira|samantha|nabanita|tanisha|kalpana|heera|nabila|priya|aditi|lekha|veena|shreya|neerja|natural|neural)/i;
+  const isBanglaTarget =
+    spokenLang === 'bn' || (!spokenLang && profile.langPref.toLowerCase().startsWith('bn'));
 
-  const isBanglaTarget = spokenLang === 'bn' || (!spokenLang && profile.langPref.toLowerCase().startsWith('bn'));
+  const pickBest = (pool: SpeechSynthesisVoice[]) => {
+    const femaleNonMale = pool.find((v) => {
+      const meta = `${v.name} ${v.voiceURI}`;
+      return FEMALE_VOICE_HINT.test(meta) && !MALE_VOICE_HINT.test(meta);
+    });
+    if (femaleNonMale) return femaleNonMale;
+    const nonMale = pool.find((v) => !MALE_VOICE_HINT.test(`${v.name} ${v.voiceURI}`));
+    return nonMale || pool[0] || null;
+  };
 
-  if (spokenLang === 'bn') {
-    const isBnVoice = (v: SpeechSynthesisVoice) =>
-      v.lang.toLowerCase().startsWith('bn') || /(bangla|bengali|বাংলা)/i.test(`${v.name} ${v.voiceURI}`);
+  // Honor explicit admin/device voice selection if compatible with target language
+  if (preferredVoiceName) {
+    const explicit = voices.find((v) => v.name === preferredVoiceName);
+    if (explicit) {
+      if (!isBanglaTarget || isBanglaVoice(explicit)) {
+        return explicit;
+      }
+    }
+  }
+
+  if (isBanglaTarget) {
     const bnBD = voices.filter((v) => v.lang.toLowerCase() === 'bn-bd');
-    const bnAny = voices.filter(isBnVoice);
-    const findFemaleFirst = (pool: SpeechSynthesisVoice[]) =>
-      pool.find((v) => femaleHint.test(`${v.name} ${v.voiceURI}`)) || pool[0] || null;
-    // Never fall back to an English voice when speaking Bangla — return null so utter.lang='bn-BD' applies cleanly.
-    return findFemaleFirst(bnBD) || findFemaleFirst(bnAny) || null;
+    const bnIN = voices.filter((v) => v.lang.toLowerCase() === 'bn-in');
+    const bnAny = voices.filter((v) => isBanglaVoice(v));
+    const preferIN = profile.langPref.toLowerCase() === 'bn-in';
+    const firstPool = preferIN ? bnIN : bnBD;
+    const secondPool = preferIN ? bnBD : bnIN;
+    return pickBest(firstPool) || pickBest(secondPool) || pickBest(bnAny) || null;
   }
 
   const targetPref = spokenLang === 'en' ? 'en-US' : profile.langPref;
@@ -929,18 +1397,10 @@ export function pickXonaFemaleVoice(
   );
   const sameLangVoices = voices.filter((v) => v.lang.toLowerCase().startsWith(langPrefix));
 
-  const findPreferred = (pool: SpeechSynthesisVoice[]) =>
-    pool.find((v) => femaleHint.test(`${v.name} ${v.voiceURI}`)) || pool[0] || null;
-
-  if (isBanglaTarget) {
-    return findPreferred(exactLangVoices) || findPreferred(sameLangVoices) || null;
-  }
-
   return (
-    findPreferred(exactLangVoices) ||
-    findPreferred(sameLangVoices) ||
-    voices.find((v) => femaleHint.test(`${v.name} ${v.voiceURI}`)) ||
-    voices[0] ||
+    pickBest(exactLangVoices) ||
+    pickBest(sameLangVoices) ||
+    pickBest(voices) ||
     null
   );
 }
@@ -1050,4 +1510,433 @@ export function writeXonaHiddenPreference(userId: string | null | undefined, hid
   }
 }
 
+export const XONA_VOICE_PREFS_EVENT = 'shromik-xona-voice-prefs-updated';
+export const XONA_ADMIN_DEVICE_VOICE_KEY = 'shromik_sathi_xona_admin_device_voice_v1';
+export const XONA_NO_BN_VOICE_NOTE_BN =
+  'এই ডিভাইসে আলাদা বাংলা ভয়েস নেই — সেরা ব্রাউজার ফলব্যাক দিয়ে পড়া হচ্ছে, তবে বাংলা লেখা সবসময় নিচে আছে।';
+export const XONA_NO_BN_VOICE_NOTE_EN =
+  'No dedicated Bangla voice is installed on this device — using the best browser fallback while keeping text visible below.';
+
+export interface XonaUserVoicePrefs {
+  enabled: boolean;
+  rate: number;
+}
+
+export const XONA_VOICE_SPEED_OPTIONS: Array<{ value: number; labelBn: string; labelEn: string }> = [
+  { value: 0.85, labelBn: 'ধীর (০.৮৫×)', labelEn: 'Slow (0.85x)' },
+  { value: 0.95, labelBn: 'স্বাভাবিক (০.৯৫×)', labelEn: 'Natural (0.95x)' },
+  { value: 1.1, labelBn: 'দ্রুত (১.১×)', labelEn: 'Fast (1.1x)' },
+];
+
+export function clampXonaVoiceRate(rate: number): number {
+  const num = Number(rate);
+  if (!Number.isFinite(num)) return 0.95;
+  return Math.max(0.75, Math.min(1.25, Math.round(num * 100) / 100));
+}
+
+export function getXonaVoicePrefsStorageKey(userId?: string | null): string {
+  return `shromik_sathi_xona_voice_prefs_${userId || 'guest'}`;
+}
+
+export function readXonaVoicePrefs(userId?: string | null): XonaUserVoicePrefs {
+  try {
+    const raw = localStorage.getItem(getXonaVoicePrefsStorageKey(userId));
+    if (!raw) return { enabled: true, rate: 0.95 };
+    const parsed = JSON.parse(raw) as Partial<XonaUserVoicePrefs>;
+    return {
+      enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : true,
+      rate: clampXonaVoiceRate(typeof parsed.rate === 'number' ? parsed.rate : 0.95),
+    };
+  } catch {
+    return { enabled: true, rate: 0.95 };
+  }
+}
+
+export function writeXonaVoicePrefs(
+  userId: string | null | undefined,
+  prefs: XonaUserVoicePrefs
+): XonaUserVoicePrefs {
+  const clean: XonaUserVoicePrefs = {
+    enabled: Boolean(prefs.enabled),
+    rate: clampXonaVoiceRate(prefs.rate),
+  };
+  try {
+    localStorage.setItem(getXonaVoicePrefsStorageKey(userId), JSON.stringify(clean));
+  } catch {
+    // ignore storage errors
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent(XONA_VOICE_PREFS_EVENT, {
+        detail: { userId: userId || 'guest', prefs: clean },
+      })
+    );
+  }
+  return clean;
+}
+
+export function readXonaAdminDeviceVoice(): string {
+  try {
+    return (localStorage.getItem(XONA_ADMIN_DEVICE_VOICE_KEY) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function writeXonaAdminDeviceVoice(voiceName: string): void {
+  try {
+    const clean = (voiceName || '').trim();
+    if (clean) {
+      localStorage.setItem(XONA_ADMIN_DEVICE_VOICE_KEY, clean);
+    } else {
+      localStorage.removeItem(XONA_ADMIN_DEVICE_VOICE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+// =============================================================================
+// Prompt 65: Retry, Model Fallback, Error Sanitization & Offline Message Queue
+// =============================================================================
+
+export const XONA_QUEUE_EVENT = 'shromik-xona-queue-updated';
+const XONA_MAX_QUEUE_ITEMS = 15;
+
+export interface XonaQueuedMessage {
+  id: string;
+  text: string;
+  inputType: 'voice' | 'chat';
+  replyLang: 'bn' | 'en';
+  tabId: string;
+  createdAt: string;
+}
+
+export function isRetryableXonaStatus(status: number): boolean {
+  return status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
+}
+
+export function isRetryableXonaError(err: unknown): boolean {
+  if (!err) return true;
+  if (typeof err === 'object') {
+    const name = String((err as { name?: unknown }).name || '');
+    if (name === 'AbortError' || name === 'TimeoutError' || name === 'TypeError') return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return /(timeout|timed\s*out|abort|network|failed\s*to\s*fetch|fetch\s*failed|econnreset|etimedout|socket|unavailable|quota|rate\s*limit|429|500|502|503|504)/i.test(
+    msg
+  );
+}
+
+/**
+ * Ensures raw English/HTTP/Gemini error strings never reach the user in Bangla mode
+ * (and always returns a warm, helpful message instead of technical codes).
+ */
+export function sanitizeXonaErrorForUser(raw: string | null | undefined, lang: 'bn' | 'en'): string {
+  const clean = String(raw || '').trim();
+  const isRawTech =
+    !clean ||
+    /(temporarily unavailable|server unavailable|failed to fetch|network\s*error|internal server error|service unavailable|gemini\s*error|quota\s*exceeded|rate\s*limit|bad\s*gateway|gateway\s*timeout|http\s*(4\d\d|5\d\d)|\b(429|500|502|503|504)\b|abort|timed?\s*out|econnreset|syntaxerror|typeerror)/i.test(
+      clean
+    );
+  if (isRawTech) {
+    return lang === 'bn' ? XONA_WORKER_DOWN_REPLY_BN : XONA_WORKER_DOWN_REPLY_EN;
+  }
+  if (lang === 'bn' && !hasBengaliScript(clean) && /[a-z]{4,}/i.test(clean)) {
+    return XONA_WORKER_DOWN_REPLY_BN;
+  }
+  return clean;
+}
+
+export function resolveXonaModelForAttempt(attemptIndex: number): string {
+  return attemptIndex <= 0 ? XONA_PRIMARY_MODEL : XONA_FALLBACK_MODEL;
+}
+
+function combineAbortSignals(
+  outerSignal: AbortSignal | undefined,
+  timeoutMs: number
+): { signal: AbortSignal; cleanup: () => void; didTimeout: () => boolean } {
+  const inner = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    inner.abort(new DOMException('TimeoutError', 'TimeoutError'));
+  }, Math.max(100, timeoutMs));
+
+  const onOuterAbort = () => {
+    inner.abort(outerSignal?.reason);
+  };
+  if (outerSignal) {
+    if (outerSignal.aborted) {
+      onOuterAbort();
+    } else {
+      outerSignal.addEventListener('abort', onOuterAbort, { once: true });
+    }
+  }
+
+  return {
+    signal: inner.signal,
+    didTimeout: () => timedOut,
+    cleanup: () => {
+      clearTimeout(timer);
+      outerSignal?.removeEventListener('abort', onOuterAbort);
+    },
+  };
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+export interface FetchXonaRetryOptions {
+  url: string;
+  init?: Omit<RequestInit, 'signal' | 'body'>;
+  getBodyForAttempt?: (attemptIndex: number, model: string) => BodyInit | undefined;
+  body?: BodyInit;
+  signal?: AbortSignal;
+  maxRetries?: number;
+  retryDelaysMs?: readonly number[];
+  timeoutMs?: number;
+  onRetry?: (info: {
+    attempt: number; // 1-based retry number (1 or 2)
+    maxRetries: number;
+    status?: number;
+    reason: 'status' | 'timeout' | 'network';
+    nextModel: string;
+  }) => void;
+}
+
+export interface FetchXonaRetryResult {
+  response: Response | null;
+  attempts: number;
+  retriedCount: number;
+  usedModel: string;
+  lastStatus: number | null;
+  lastError: unknown;
+  abortedByCaller: boolean;
+}
+
+/**
+ * Fetches a Xona Worker/proxy endpoint with automatic retries on 429/500/502/503/504/timeout,
+ * per-attempt timeout guard, caller abort support, and flash -> flash-lite model fallback.
+ */
+export async function fetchWithXonaRetry(
+  options: FetchXonaRetryOptions
+): Promise<FetchXonaRetryResult> {
+  const maxRetries = Math.max(0, options.maxRetries ?? XONA_DEFAULT_MAX_RETRIES);
+  const delays = options.retryDelaysMs ?? XONA_DEFAULT_RETRY_DELAYS_MS;
+  const timeoutMs = options.timeoutMs ?? 10000;
+  let lastStatus: number | null = null;
+  let lastError: unknown = null;
+  let retriedCount = 0;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    if (options.signal?.aborted) {
+      return {
+        response: null,
+        attempts: attempt,
+        retriedCount,
+        usedModel: resolveXonaModelForAttempt(Math.max(0, attempt - 1)),
+        lastStatus,
+        lastError,
+        abortedByCaller: true,
+      };
+    }
+
+    const model = resolveXonaModelForAttempt(attempt);
+    const { signal, cleanup, didTimeout } = combineAbortSignals(options.signal, timeoutMs);
+    try {
+      const reqBody = options.getBodyForAttempt
+        ? options.getBodyForAttempt(attempt, model)
+        : options.body;
+      const response = await fetch(options.url, {
+        ...options.init,
+        body: reqBody,
+        signal,
+      });
+      lastStatus = response.status;
+
+      if (!isRetryableXonaStatus(response.status) || attempt >= maxRetries) {
+        return {
+          response,
+          attempts: attempt + 1,
+          retriedCount,
+          usedModel: model,
+          lastStatus,
+          lastError: null,
+          abortedByCaller: false,
+        };
+      }
+
+      // Drain body cleanly before retry to avoid dangling sockets
+      await response.text().catch(() => '');
+      retriedCount += 1;
+      const nextModel = resolveXonaModelForAttempt(attempt + 1);
+      options.onRetry?.({
+        attempt: retriedCount,
+        maxRetries,
+        status: response.status,
+        reason: 'status',
+        nextModel,
+      });
+      const delayMs = delays[Math.min(attempt, delays.length - 1)] ?? 450;
+      await sleepAbortable(delayMs, options.signal);
+    } catch (err) {
+      if (options.signal?.aborted && !didTimeout()) {
+        return {
+          response: null,
+          attempts: attempt + 1,
+          retriedCount,
+          usedModel: model,
+          lastStatus,
+          lastError: err,
+          abortedByCaller: true,
+        };
+      }
+      lastError = err;
+      const isTimeout = didTimeout();
+      if ((!isTimeout && !isRetryableXonaError(err)) || attempt >= maxRetries) {
+        return {
+          response: null,
+          attempts: attempt + 1,
+          retriedCount,
+          usedModel: model,
+          lastStatus,
+          lastError: err,
+          abortedByCaller: false,
+        };
+      }
+      retriedCount += 1;
+      const nextModel = resolveXonaModelForAttempt(attempt + 1);
+      options.onRetry?.({
+        attempt: retriedCount,
+        maxRetries,
+        reason: isTimeout ? 'timeout' : 'network',
+        nextModel,
+      });
+      const delayMs = delays[Math.min(attempt, delays.length - 1)] ?? 450;
+      await sleepAbortable(delayMs, options.signal);
+    } finally {
+      cleanup();
+    }
+  }
+
+  return {
+    response: null,
+    attempts: maxRetries + 1,
+    retriedCount,
+    usedModel: resolveXonaModelForAttempt(maxRetries),
+    lastStatus,
+    lastError,
+    abortedByCaller: false,
+  };
+}
+
+export function getXonaQueueStorageKey(userId?: string | null): string {
+  return `shromik_sathi_xona_queue_v1_${userId || 'guest'}`;
+}
+
+export function readXonaQueue(userId?: string | null): XonaQueuedMessage[] {
+  try {
+    const raw = localStorage.getItem(getXonaQueueStorageKey(userId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is XonaQueuedMessage =>
+          Boolean(item) &&
+          typeof item.id === 'string' &&
+          typeof item.text === 'string' &&
+          item.text.trim().length > 0
+      )
+      .slice(0, XONA_MAX_QUEUE_ITEMS);
+  } catch {
+    return [];
+  }
+}
+
+function writeXonaQueue(userId: string | null | undefined, items: XonaQueuedMessage[]): void {
+  try {
+    localStorage.setItem(
+      getXonaQueueStorageKey(userId),
+      JSON.stringify(items.slice(-XONA_MAX_QUEUE_ITEMS))
+    );
+  } catch {
+    // ignore storage errors
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent(XONA_QUEUE_EVENT, {
+        detail: { userId: userId || 'guest', count: items.length },
+      })
+    );
+  }
+}
+
+export function enqueueXonaMessage(
+  userId: string | null | undefined,
+  entry: Omit<XonaQueuedMessage, 'id' | 'createdAt'>
+): XonaQueuedMessage {
+  const cleanText = entry.text.trim();
+  const current = readXonaQueue(userId);
+  const existing = current.find(
+    (m) => m.text.trim().toLowerCase() === cleanText.toLowerCase()
+  );
+  if (existing) return existing;
+
+  const created: XonaQueuedMessage = {
+    id: `xq_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    text: cleanText,
+    inputType: entry.inputType === 'voice' ? 'voice' : 'chat',
+    replyLang: entry.replyLang === 'en' ? 'en' : 'bn',
+    tabId: entry.tabId || 'dashboard',
+    createdAt: new Date().toISOString(),
+  };
+  writeXonaQueue(userId, [...current, created]);
+  return created;
+}
+
+export function removeXonaQueuedMessage(
+  userId: string | null | undefined,
+  id: string
+): XonaQueuedMessage[] {
+  const next = readXonaQueue(userId).filter((m) => m.id !== id);
+  writeXonaQueue(userId, next);
+  return next;
+}
+
+export function clearXonaQueue(userId?: string | null): void {
+  writeXonaQueue(userId, []);
+}
+
+export const XONA_BN_VOICE_NOTE_DISMISSED_KEY =
+  'shromik_sathi_xona_bn_voice_note_dismissed_v1';
+
+export function isXonaBnVoiceNoteDismissed(): boolean {
+  try {
+    return localStorage.getItem(XONA_BN_VOICE_NOTE_DISMISSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function dismissXonaBnVoiceNote(): void {
+  try {
+    localStorage.setItem(XONA_BN_VOICE_NOTE_DISMISSED_KEY, '1');
+  } catch {
+    // ignore storage errors
+  }
+}
 

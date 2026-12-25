@@ -554,11 +554,25 @@ body::-webkit-scrollbar,
   animation-delay: 0.32s;
 }
 
+@keyframes xonaTourRingPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.92), 0 0 0 9px rgba(16, 185, 129, 0.28);
+  }
+  50% {
+    box-shadow: 0 0 0 3px rgba(5, 150, 105, 1), 0 0 0 14px rgba(16, 185, 129, 0.14);
+  }
+}
+
+.xona-tour-ring {
+  animation: xonaTourRingPulse 1.8s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .xona-pulse-ring,
   .xona-pulse-ring-delay,
   .xona-wave-bar,
-  .xona-dot {
+  .xona-dot,
+  .xona-tour-ring {
     animation: none !important;
   }
 }

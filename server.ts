@@ -24,6 +24,7 @@ import {
 import {
   buildXonaAdminStatus,
   buildXonaAnalyticsResponse,
+  buildXonaHealthResponse,
   buildXonaPublicConfig,
   generateXonaReply,
   getDefaultXonaState,
@@ -385,6 +386,12 @@ async function startServer() {
   app.get('/api/xona/public-config', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json({ ok: true, config: buildXonaPublicConfig(xonaState) });
+  });
+
+  // Accurate non-secret Xona health endpoint (reports Worker status, fallback models & offline guide readiness)
+  app.get('/api/xona/health', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(buildXonaHealthResponse(xonaState));
   });
 
   // Grounded chat endpoint (uses app help content ONLY; never invents salary/law numbers)

@@ -3,16 +3,20 @@ import {
   ArrowRight,
   EyeOff,
   HelpCircle,
+  Layers,
   MessageSquare,
   Mic,
   MicOff,
   Phone,
   PhoneOff,
+  Play,
+  RefreshCw,
   Send,
   Square,
   Trash2,
   Volume2,
   VolumeX,
+  WifiOff,
   X,
 } from 'lucide-react';
 import type {
@@ -34,28 +38,57 @@ import {
   XONA_DAILY_LIMIT_REPLY_BN,
   XONA_DAILY_LIMIT_REPLY_EN,
   XONA_DAILY_WORKER_LIMIT,
+  XONA_DEFAULT_MAX_RETRIES,
+  XONA_DEFAULT_RETRY_DELAYS_MS,
   XONA_DEFAULT_VOICE,
   XONA_DEFAULT_WORKER_URL,
+  XONA_FALLBACK_MODEL,
+  XONA_NO_BN_VOICE_NOTE_BN,
+  XONA_NO_BN_VOICE_NOTE_EN,
+  XONA_OFFLINE_QUEUED_BN,
+  XONA_OFFLINE_QUEUED_EN,
+  XONA_QUEUE_EVENT,
+  XONA_RETRYING_BN,
+  XONA_RETRYING_EN,
+  XONA_RETRY_BUTTON_BN,
+  XONA_RETRY_BUTTON_EN,
   XONA_VISIBILITY_EVENT,
   XONA_VOICE_OPTIONS,
+  XONA_VOICE_PREFS_EVENT,
   XONA_WORKER_DOWN_REPLY_BN,
   XONA_WORKER_DOWN_REPLY_EN,
   answerXonaFromInAppGuide,
   buildXonaCancelReply,
   buildXonaGreeting,
   buildXonaSavedReply,
+  clampXonaVoiceRate,
+  clearXonaQueue,
   detectXonaReplyLanguage,
+  dismissXonaBnVoiceNote,
+  enqueueXonaMessage,
+  fetchWithXonaRetry,
   formatXonaGuideReply,
+  getXonaVoicePrefsStorageKey,
   hasBengaliScript,
+  isBanglaVoiceAvailable,
+  isXonaBnVoiceNoteDismissed,
   isXonaGuideQuestion,
   isXonaNavStubReply,
   normalizeTextForXonaTts,
   pickXonaFemaleVoice,
+  readXonaAdminDeviceVoice,
   readXonaHiddenPreference,
+  readXonaQueue,
+  readXonaVoicePrefs,
+  removeXonaQueuedMessage,
   resolveActiveXonaGuide,
   resolveGuideNavTarget,
+  sanitizeXonaErrorForUser,
   splitReadySentences,
   writeXonaHiddenPreference,
+  writeXonaVoicePrefs,
+  type XonaQueuedMessage,
+  type XonaUserVoicePrefs,
   type XonaPublicConfig,
   type XonaRichBlock,
 } from '../utils/xonaGuide';
@@ -69,8 +102,11 @@ import {
   type XonaNavHint,
   type XonaNavigateTarget,
 } from '../utils/xonaActions';
-import { XonaActionCard, XonaUndoToast } from './XonaActionCard';
+import { XonaActionCard, XonaSavedCard, XonaUndoToast } from './XonaActionCard';
 import { XonaRichMessage } from './XonaRichMessage';
+import { XonaChatDemoCard } from './XonaChatDemoCard';
+import { XonaDemoTourOverlay } from './XonaDemoTourOverlay';
+import { resolveXonaDemoTour, type XonaTourDefinition } from '../utils/xonaDemoTour';
 import { fetchXonaPublicClient } from '../utils/integrationsFirestoreClient';
 import { classifyXonaActionCategory, getDhakaDateAndMonth } from '../utils/xonaAnalytics';
 import { logXonaUsageEventClient } from '../utils/xonaAnalyticsClient';
@@ -83,7 +119,13 @@ type XonaViewMode = 'chat' | 'call';
 type XonaCallPhase = 'idle' | 'listening' | 'thinking' | 'speaking' | 'confirming' | 'error';
 
 function normalizeCacheQuestion(q: string): string {
-  return q.trim().toLowerCase().replace(/\s+/g, ' ').slice(0, 180);
+  return q
+    .trim()
+    .toLowerCase()
+    .replace(/[?!।.,;:]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 180);
 }
 
 function readXonaGuideCache(cacheKey: string): string | null {
@@ -221,6 +263,18 @@ interface XonaChatMessage {
   quickReplies?: string[];
   richBlocks?: XonaRichBlock[];
   isStreaming?: boolean;
+  demoTourTabId?: string;
+  showChatDemo?: boolean;
+  savedCard?: {
+    title: string;
+    summary: string;
+    undoId: string;
+    isUndone?: boolean;
+  };
+  retryPromptText?: string;
+  retryInputType?: 'voice' | 'chat';
+  isQueued?: boolean;
+  queuedId?: string;
 }
 
 interface XonaPendingUndo {
@@ -277,6 +331,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
 
   const [isOpen, setIsOpen] = useState(false);
   const [viewMode, setViewMode] = useState<XonaViewMode>('chat');
+  const [sessionReplyLang, setSessionReplyLang] = useState<'bn' | 'en'>('bn');
   const [callPhase, setCallPhase] = useState<XonaCallPhase>('idle');
   const [liveTranscript, setLiveTranscript] = useState('');
   const [lastCallReply, setLastCallReply] = useState<{
@@ -291,18 +346,33 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   const [messages, setMessages] = useState<XonaChatMessage[]>([]);
   const [inputText, setInputText] = useState('');
   const [isSending, setIsSending] = useState(false);
+  const [retryStatus, setRetryStatus] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
   const [isExecutingAction, setIsExecutingAction] = useState(false);
+  const [queuedMessages, setQueuedMessages] = useState<XonaQueuedMessage[]>(() =>
+    readXonaQueue(userId)
+  );
+  const [isOffline, setIsOffline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine === false : false
+  );
   const [pendingProposal, setPendingProposal] = useState<XonaActionProposal | null>(null);
   const [pendingClarification, setPendingClarification] = useState<XonaClarificationPrompt | null>(
     null
   );
   const [pendingUndo, setPendingUndo] = useState<XonaPendingUndo | null>(null);
-  const [autoSpeak, setAutoSpeak] = useState(true);
+  const [autoSpeak, setAutoSpeak] = useState<boolean>(() => readXonaVoicePrefs(userId).enabled);
+  const [userVoiceRate, setUserVoiceRate] = useState<number>(() => readXonaVoicePrefs(userId).rate);
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const [isListening, setIsListening] = useState(false);
   const [voiceError, setVoiceError] = useState('');
+  const [showBnVoiceNote, setShowBnVoiceNote] = useState(false);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [activeTour, setActiveTour] = useState<{
+    tour: XonaTourDefinition;
+    stepIndex: number;
+    returnTab: NavTab;
+    returnSub: MoreSubView;
+  } | null>(null);
 
   const [pos, setPos] = useState<{ right: number; bottom: number }>(() =>
     getDefaultXonaPosition()
@@ -315,6 +385,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     moved: boolean;
   } | null>(null);
   const recognitionRef = useRef<any>(null);
+  const voiceLangFallbackRef = useRef(false);
+  const bnVoiceNoteShownRef = useRef(false);
   const voicesRef = useRef<SpeechSynthesisVoice[]>([]);
   const callModeRef = useRef(false);
   const autoSpeakRef = useRef(autoSpeak);
@@ -391,8 +463,29 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       fetchPublicConfig();
     };
     window.addEventListener('shromik-xona-config-updated', onConfigUpdated);
-    return () => window.removeEventListener('shromik-xona-config-updated', onConfigUpdated);
-  }, [fetchPublicConfig]);
+    const onVoicePrefsUpdated = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ userId?: string; prefs?: XonaUserVoicePrefs }>).detail;
+      if (!detail || detail.userId === (userId || 'guest')) {
+        const next = detail?.prefs || readXonaVoicePrefs(userId);
+        setAutoSpeak(next.enabled);
+        setUserVoiceRate(next.rate);
+      }
+    };
+    const onVoiceStorage = (evt: StorageEvent) => {
+      if (evt.key === getXonaVoicePrefsStorageKey(userId)) {
+        const next = readXonaVoicePrefs(userId);
+        setAutoSpeak(next.enabled);
+        setUserVoiceRate(next.rate);
+      }
+    };
+    window.addEventListener(XONA_VOICE_PREFS_EVENT, onVoicePrefsUpdated);
+    window.addEventListener('storage', onVoiceStorage);
+    return () => {
+      window.removeEventListener('shromik-xona-config-updated', onConfigUpdated);
+      window.removeEventListener(XONA_VOICE_PREFS_EVENT, onVoicePrefsUpdated);
+      window.removeEventListener('storage', onVoiceStorage);
+    };
+  }, [fetchPublicConfig, userId]);
 
   // Restore per-user history, hidden state & drag position
   useEffect(() => {
@@ -411,6 +504,19 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       setIsHidden(readXonaHiddenPreference(userId));
     } catch {
       setIsHidden(false);
+    }
+    try {
+      const vp = readXonaVoicePrefs(userId);
+      setAutoSpeak(vp.enabled);
+      setUserVoiceRate(vp.rate);
+    } catch {
+      setAutoSpeak(true);
+      setUserVoiceRate(0.95);
+    }
+    try {
+      setQueuedMessages(readXonaQueue(userId));
+    } catch {
+      setQueuedMessages([]);
     }
     try {
       const rawPos = localStorage.getItem(posStorageKey);
@@ -577,6 +683,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       streamMsgIdRef.current = null;
     }
     stopSpeaking();
+    setRetryStatus('');
     setIsSending(false);
     setIsStreaming(false);
     if (callModeRef.current && !pendingProposalRef.current) {
@@ -624,7 +731,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   const speakText = useCallback(
     (msgId: string, text: string, spokenLang?: 'bn' | 'en', onFinished?: () => void) => {
       const targetLang: 'bn' | 'en' =
-        spokenLang || (hasBengaliScript(text) ? 'bn' : isBn ? 'bn' : 'en');
+        spokenLang || detectXonaReplyLanguage(text, sessionReplyLang);
       if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
         setVoiceError(
           targetLang === 'bn'
@@ -641,22 +748,33 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         const profile =
           XONA_VOICE_OPTIONS.find((v) => v.id === publicConfig.voiceProfile) ||
           XONA_VOICE_OPTIONS[0];
-        const spoken = normalizeTextForXonaTts(text);
+        const spoken = normalizeTextForXonaTts(text, targetLang);
         const utter = new SpeechSynthesisUtterance(spoken);
-        const voice = pickXonaFemaleVoice(availableVoices, publicConfig.voiceProfile, targetLang);
+        const preferredName = readXonaAdminDeviceVoice() || undefined;
+        const voice = pickXonaFemaleVoice(
+          availableVoices,
+          publicConfig.voiceProfile,
+          targetLang,
+          preferredName
+        );
         if (voice) {
           utter.voice = voice;
           utter.lang = voice.lang;
         } else {
           utter.lang = targetLang === 'bn' ? 'bn-BD' : 'en-US';
-          if (targetLang === 'bn' && availableVoices.length > 0) {
-            setVoiceError(
-              'এই ডিভাইসে আলাদা বাংলা ভয়েস নেই — ব্রাউজার ডিফল্টে পড়া হচ্ছে, তবে বাংলা লেখা সবসময় নিচে আছে।'
-            );
+          if (
+            targetLang === 'bn' &&
+            availableVoices.length > 0 &&
+            !isBanglaVoiceAvailable(availableVoices) &&
+            !bnVoiceNoteShownRef.current &&
+            !isXonaBnVoiceNoteDismissed()
+          ) {
+            bnVoiceNoteShownRef.current = true;
+            setShowBnVoiceNote(true);
           }
         }
-        utter.rate = targetLang === 'bn' ? Math.min(0.95, profile.rate) : profile.rate;
-        utter.pitch = targetLang === 'bn' ? Math.max(1.04, profile.pitch) : profile.pitch;
+        utter.rate = clampXonaVoiceRate(userVoiceRate || profile.rate);
+        utter.pitch = targetLang === 'bn' ? 1.05 : profile.pitch;
 
         let settled = false;
         const finishOnce = () => {
@@ -675,16 +793,20 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         onFinished?.();
       }
     },
-    [isBn, publicConfig.voiceProfile]
+    [publicConfig.voiceProfile, sessionReplyLang, userVoiceRate]
   );
 
   // Ref holder so speech recognition callback always calls the freshest askXona
   const askXonaRef = useRef<
-    (rawQuestion: string, inputType?: 'voice' | 'chat', opts?: { fromCall?: boolean }) => Promise<void>
+    (
+      rawQuestion: string,
+      inputType?: 'voice' | 'chat',
+      opts?: { fromCall?: boolean; skipUserEcho?: boolean; queuedId?: string }
+    ) => Promise<void>
   >(async () => {});
 
   const startRecognition = useCallback(
-    (forCall: boolean) => {
+    (forCall: boolean, forceEnFallback = false) => {
       setVoiceError('');
       const SpeechRec =
         typeof window !== 'undefined'
@@ -692,9 +814,10 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           : null;
 
       if (!SpeechRec) {
-        const msg = isBn
-          ? 'এই ব্রাউজারে ভয়েস শোনা সমর্থিত নয়। চ্যাটে লিখে জোনাকে জিজ্ঞেস করুন।'
-          : 'Voice recognition is not supported in this browser. Please switch to Chat.';
+        const msg =
+          sessionReplyLang === 'bn'
+            ? 'এই ব্রাউজারে ভয়েস শোনা সমর্থিত নয়। চ্যাটে লিখে জোনাকে জিজ্ঞেস করুন।'
+            : 'Voice recognition is not supported in this browser. Please switch to Chat.';
         setVoiceError(msg);
         setIsListening(false);
         if (forCall) setCallPhase('error');
@@ -711,8 +834,9 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         }
 
         const rec = new SpeechRec();
-        // Bangla speech recognition by default!
-        rec.lang = isBn ? 'bn-BD' : 'en-US';
+        // Auto bn-BD first regardless of app UI language; fall back to en-US only if unsupported
+        voiceLangFallbackRef.current = forceEnFallback;
+        rec.lang = forceEnFallback ? 'en-US' : 'bn-BD';
         rec.interimResults = true;
         rec.maxAlternatives = 1;
         let finalTranscript = '';
@@ -723,7 +847,13 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           if (forCall && callModeRef.current) setCallPhase('listening');
         };
 
+        rec.onspeechstart = () => {
+          // Barge-in: immediately stop জোনা speaking the moment the user starts talking
+          stopSpeaking();
+        };
+
         rec.onresult = (event: any) => {
+          stopSpeaking();
           let interim = '';
           for (let i = event.resultIndex || 0; i < (event.results?.length || 0); i++) {
             const res = event.results[i];
@@ -747,9 +877,15 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           recognitionRef.current = null;
           if (errCode === 'aborted') return;
 
+          if (errCode === 'language-not-supported' && !voiceLangFallbackRef.current) {
+            voiceLangFallbackRef.current = true;
+            window.setTimeout(() => startRecognition(forCall, true), 120);
+            return;
+          }
+
           if (errCode === 'not-allowed' || errCode === 'service-not-allowed') {
             setVoiceError(
-              isBn
+              sessionReplyLang === 'bn'
                 ? 'মাইক্রোফোন অনুমতি দেওয়া হয়নি। ব্রাউজার সেটিংস থেকে অনুমতি দিন অথবা চ্যাটে লিখে জিজ্ঞেস করুন।'
                 : 'Microphone permission was denied. Allow mic access or switch to Chat.'
             );
@@ -761,7 +897,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             // Natural quiet pause — listen again softly
             restartTimerRef.current = window.setTimeout(() => {
               if (callModeRef.current && !pendingProposalRef.current) {
-                startRecognition(true);
+                startRecognition(true, voiceLangFallbackRef.current);
               }
             }, 450);
             return;
@@ -775,7 +911,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             isDemoMode: data.isDemoMode,
           });
           setVoiceError(
-            isBn
+            sessionReplyLang === 'bn'
               ? 'কণ্ঠ স্পষ্ট শোনা যায়নি। আবার চেষ্টা করুন অথবা লিখে জিজ্ঞেস করুন।'
               : 'Could not hear clearly. Please try again or type your message.'
           );
@@ -800,14 +936,14 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         setIsListening(false);
         recognitionRef.current = null;
         setVoiceError(
-          isBn
+          sessionReplyLang === 'bn'
             ? 'মাইক্রোফোন চালু করা যায়নি। চ্যাটে লিখে প্রশ্ন করতে পারবেন।'
             : 'Could not start microphone. Please use Chat instead.'
         );
         if (forCall) setCallPhase('error');
       }
     },
-    [clearRestartTimer, currentGuide.id, data.isDemoMode, isBn, stopSpeaking]
+    [clearRestartTimer, currentGuide.id, data.isDemoMode, sessionReplyLang, stopSpeaking]
   );
 
   // Schedule auto-listen again cleanly after জোনা finishes speaking in Call Mode
@@ -879,15 +1015,31 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         XONA_VOICE_OPTIONS.find((v) => v.id === publicConfig.voiceProfile) ||
         XONA_VOICE_OPTIONS[0];
       const utter = new SpeechSynthesisUtterance(nextSentence);
-      const voice = pickXonaFemaleVoice(availableVoices, publicConfig.voiceProfile, q.lang);
+      const preferredName = readXonaAdminDeviceVoice() || undefined;
+      const voice = pickXonaFemaleVoice(
+        availableVoices,
+        publicConfig.voiceProfile,
+        q.lang,
+        preferredName
+      );
       if (voice) {
         utter.voice = voice;
         utter.lang = voice.lang;
       } else {
         utter.lang = q.lang === 'bn' ? 'bn-BD' : 'en-US';
+        if (
+          q.lang === 'bn' &&
+          availableVoices.length > 0 &&
+          !isBanglaVoiceAvailable(availableVoices) &&
+          !bnVoiceNoteShownRef.current &&
+          !isXonaBnVoiceNoteDismissed()
+        ) {
+          bnVoiceNoteShownRef.current = true;
+          setShowBnVoiceNote(true);
+        }
       }
-      utter.rate = q.lang === 'bn' ? Math.min(0.95, profile.rate) : profile.rate;
-      utter.pitch = q.lang === 'bn' ? Math.max(1.04, profile.pitch) : profile.pitch;
+      utter.rate = clampXonaVoiceRate(userVoiceRate || profile.rate);
+      utter.pitch = q.lang === 'bn' ? 1.05 : profile.pitch;
 
       q.speaking = true;
       setSpeakingMsgId(q.msgId);
@@ -908,7 +1060,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       q.speaking = false;
       pumpTtsQueue();
     }
-  }, [maybeResumeCallListen, publicConfig.voiceProfile]);
+  }, [maybeResumeCallListen, publicConfig.voiceProfile, userVoiceRate]);
 
   const initStreamingTts = useCallback((msgId: string, spokenLang: 'bn' | 'en', fromCall: boolean) => {
     stopSpeaking();
@@ -936,8 +1088,13 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       richBlocks?: XonaRichBlock[];
       isUnknown?: boolean;
       quickReplies?: string[];
+      demoTourTabId?: string;
       fromCall: boolean;
       existingId?: boolean;
+      retryPromptText?: string;
+      retryInputType?: 'voice' | 'chat';
+      isQueued?: boolean;
+      queuedId?: string;
     }) => {
       const {
         id,
@@ -947,13 +1104,19 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         richBlocks,
         isUnknown,
         quickReplies,
+        demoTourTabId,
         fromCall,
         existingId = false,
+        retryPromptText,
+        retryInputType,
+        isQueued,
+        queuedId,
       } = params;
 
       clearStreamTimer();
       streamStoppedRef.current = false;
       streamMsgIdRef.current = id;
+      setRetryStatus('');
       setIsSending(false);
       setIsStreaming(true);
 
@@ -974,7 +1137,12 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         navTarget,
         quickReplies,
         richBlocks,
+        demoTourTabId,
         isStreaming: true,
+        retryPromptText,
+        retryInputType,
+        isQueued,
+        queuedId,
       };
       if (!existingId) {
         setMessages((prev) => [...prev, initialMsg]);
@@ -1027,7 +1195,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           const { ready, nextConsumed } = splitReadySentences(
             isDone ? safeText : partial,
             consumedLen,
-            isDone
+            isDone,
+            replyLang
           );
           consumedLen = nextConsumed;
           if (ready.length > 0) {
@@ -1069,7 +1238,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       const introText = buildXonaGreeting({
         guideLabelBn: currentGuide.labelBn,
         guideLabelEn: currentGuide.labelEn,
-        lang: isBn ? 'bn' : 'en',
+        lang: sessionReplyLang,
         userName: data.profile.fullName,
         seed: prev.length,
       });
@@ -1081,7 +1250,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           text: introText,
           timestamp: new Date().toISOString(),
           tabId: currentGuide.id,
-          replyLang: isBn ? 'bn' : 'en',
+          replyLang: sessionReplyLang,
         },
       ];
     });
@@ -1141,10 +1310,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       }
 
       const actionLang: 'bn' | 'en' = proposal.rawTranscript
-        ? detectXonaReplyLanguage(proposal.rawTranscript, isBn ? 'bn' : 'en')
-        : isBn
-        ? 'bn'
-        : 'en';
+        ? detectXonaReplyLanguage(proposal.rawTranscript, sessionReplyLang)
+        : sessionReplyLang;
       const isActionBn = actionLang === 'bn';
 
       setIsExecutingAction(true);
@@ -1482,6 +1649,27 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         pendingProposalRef.current = null;
         setPendingClarification(null);
 
+        const undoId = `undo_${Date.now()}`;
+        const kindLabel =
+          proposal.kind === 'overtime'
+            ? isActionBn
+              ? 'ওভারটাইম'
+              : 'Overtime'
+            : proposal.kind === 'expense'
+            ? proposal.items && proposal.items.length >= 2
+              ? isActionBn
+                ? 'বাজার'
+                : 'Bazar'
+              : isActionBn
+              ? 'খরচ'
+              : 'Expense'
+            : proposal.kind === 'attendance'
+            ? isActionBn
+              ? 'হাজিরা'
+              : 'Attendance'
+            : isActionBn
+            ? 'রেকর্ড'
+            : 'Entry';
         const doneText = buildXonaSavedReply(savedSummary, actionLang, Date.now());
         const doneMsg: XonaChatMessage = {
           id: `xona_done_${Date.now()}`,
@@ -1490,12 +1678,18 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           timestamp: new Date().toISOString(),
           tabId: currentGuide.id,
           replyLang: actionLang,
+          savedCard: {
+            title: kindLabel,
+            summary: savedSummary,
+            undoId,
+            isUndone: false,
+          },
         };
         setMessages((prev) => [...prev, doneMsg]);
         speakAndMaybeResume(doneMsg.id, doneMsg.text, actionLang, callModeRef.current);
 
         setPendingUndo({
-          id: `undo_${Date.now()}`,
+          id: undoId,
           message: savedSummary,
           secondsLeft: 8,
           runUndo: undoFn,
@@ -1528,15 +1722,13 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         setIsExecutingAction(false);
       }
     },
-    [currentGuide.id, data, isBn, isExecutingAction, speakAndMaybeResume]
+    [currentGuide.id, data, isExecutingAction, sessionReplyLang, speakAndMaybeResume]
   );
 
   const handleCancelProposal = useCallback(() => {
     const cancelLang: 'bn' | 'en' = pendingProposal?.rawTranscript
-      ? detectXonaReplyLanguage(pendingProposal.rawTranscript, isBn ? 'bn' : 'en')
-      : isBn
-      ? 'bn'
-      : 'en';
+      ? detectXonaReplyLanguage(pendingProposal.rawTranscript, sessionReplyLang)
+      : sessionReplyLang;
     setPendingProposal(null);
     pendingProposalRef.current = null;
     const cancelText = buildXonaCancelReply(cancelLang, Date.now());
@@ -1550,53 +1742,69 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     };
     setMessages((prev) => [...prev, cancelMsg]);
     speakAndMaybeResume(cancelMsg.id, cancelMsg.text, cancelLang, callModeRef.current);
-  }, [currentGuide.id, isBn, pendingProposal, speakAndMaybeResume]);
+  }, [currentGuide.id, pendingProposal, sessionReplyLang, speakAndMaybeResume]);
 
   const handleRunUndo = useCallback(async () => {
     if (!pendingUndo) return;
     const undoObj = pendingUndo;
     setPendingUndo(null);
+    const undoLang: 'bn' | 'en' = hasBengaliScript(undoObj.message) ? 'bn' : sessionReplyLang;
     try {
       await undoObj.runUndo();
       const undoMsg: XonaChatMessage = {
         id: `xona_undo_${Date.now()}`,
         role: 'assistant',
-        text: isBn
-          ? `আগের অবস্থায় ফিরিয়ে দিয়েছি (${undoObj.message})।`
-          : `Undone (${undoObj.message}).`,
+        text:
+          undoLang === 'bn'
+            ? `আগের অবস্থায় ফিরিয়ে দিয়েছি (${undoObj.message})।`
+            : `Undone (${undoObj.message}).`,
         timestamp: new Date().toISOString(),
         tabId: currentGuide.id,
-        replyLang: isBn ? 'bn' : 'en',
+        replyLang: undoLang,
       };
-      setMessages((prev) => [...prev, undoMsg]);
+      setMessages((prev) => [
+        ...prev.map((m) =>
+          m.savedCard?.undoId === undoObj.id
+            ? { ...m, savedCard: { ...m.savedCard, isUndone: true } }
+            : m
+        ),
+        undoMsg,
+      ]);
     } catch {
-      setVoiceError(isBn ? 'দুঃখিত, এই মুহূর্তে ফেরানো যায়নি।' : 'Could not undo right now.');
+      setVoiceError(
+        undoLang === 'bn' ? 'দুঃখিত, এই মুহূর্তে ফেরানো যায়নি।' : 'Could not undo right now.'
+      );
     }
-  }, [currentGuide.id, isBn, pendingUndo]);
+  }, [currentGuide.id, pendingUndo, sessionReplyLang]);
 
   const askXona = useCallback(
     async (
       rawQuestion: string,
       inputType: 'voice' | 'chat' = 'chat',
-      opts?: { fromCall?: boolean }
+      opts?: { fromCall?: boolean; skipUserEcho?: boolean; queuedId?: string }
     ) => {
       const fromCall = Boolean(opts?.fromCall || callModeRef.current);
       const question = rawQuestion.trim();
       if (!question || isSending || isStreaming) return;
       setVoiceError('');
       setInputText('');
+      setRetryStatus('');
 
-      const userMsg: XonaChatMessage = {
-        id: `usr_${Date.now()}`,
-        role: 'user',
-        text: question,
-        timestamp: new Date().toISOString(),
-        tabId: currentGuide.id,
-      };
-      setMessages((prev) => [...prev, userMsg]);
+      if (!opts?.skipUserEcho) {
+        const userMsg: XonaChatMessage = {
+          id: `usr_${Date.now()}`,
+          role: 'user',
+          text: question,
+          timestamp: new Date().toISOString(),
+          tabId: currentGuide.id,
+        };
+        setMessages((prev) => [...prev, userMsg]);
+      }
 
-      // Match reply language to the user's question (Bangla question -> Bangla reply always!)
-      const replyLang = detectXonaReplyLanguage(question, isBn ? 'bn' : 'en');
+      // Mirror reply language strictly to the user's message (Bangla/Banglish -> 'bn', English -> 'en').
+      // Never force reply language from app UI language.
+      const replyLang = detectXonaReplyLanguage(question, 'bn');
+      setSessionReplyLang(replyLang);
       const isReplyBn = replyLang === 'bn';
 
       // Lightweight session follow-up context ("আরও বলো", "উদাহরণ দাও", "তারপর?")
@@ -1651,6 +1859,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             fullText: cachedGuide,
             replyLang,
             navTarget: guideNavTarget,
+            demoTourTabId: guideAns.matchedTabId || currentGuide.id,
             fromCall,
           });
           return;
@@ -1671,6 +1880,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             fullText: guideAns.reply,
             replyLang,
             navTarget: guideNavTarget,
+            demoTourTabId: guideAns.matchedTabId || currentGuide.id,
             fromCall,
           });
           return;
@@ -1844,6 +2054,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           fullText: cachedReply,
           replyLang,
           navTarget: optionalNavTarget,
+          demoTourTabId: localGuide.matchedTabId || currentGuide.id,
           fromCall,
         });
         return;
@@ -1864,6 +2075,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           fullText: localGuide.reply,
           replyLang,
           navTarget: optionalNavTarget,
+          demoTourTabId: localGuide.matchedTabId || currentGuide.id,
           fromCall,
         });
         return;
@@ -1887,22 +2099,83 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         return;
       }
 
-      // 5. No built-in/cached guide -> ask Cloudflare Worker (supports live SSE/chunked stream OR word-by-word reveal)
+      // 5. No built-in/cached guide -> ask server/Worker ONLY for free conversation.
+      //    ALWAYS clear any stale entry card or clarification so a server error NEVER mixes with a wrong card!
+      setPendingClarification(null);
+      setPendingProposal(null);
+      pendingProposalRef.current = null;
+      //    Auto-retries 2x with short delay + flash -> flash-lite fallback on 429/500/502/503/504/timeout.
+      //    If offline or all retries fail, queues message safely so it is never lost.
+      const assistantMsgId = `xona_${Date.now()}`;
+      const clearMatchingQueued = () => {
+        if (opts?.queuedId) {
+          setQueuedMessages(removeXonaQueuedMessage(userId, opts.queuedId));
+        } else {
+          const hit = readXonaQueue(userId).find(
+            (m) => m.text.trim().toLowerCase() === question.toLowerCase()
+          );
+          if (hit) setQueuedMessages(removeXonaQueuedMessage(userId, hit.id));
+        }
+      };
+
+      const isDeviceOffline =
+        typeof navigator !== 'undefined' && navigator.onLine === false;
+      if (isDeviceOffline) {
+        const queuedItem = enqueueXonaMessage(userId, {
+          text: question,
+          inputType,
+          replyLang,
+          tabId: currentGuide.id,
+        });
+        setQueuedMessages(readXonaQueue(userId));
+        void logXonaUsageEventClient({
+          inputType,
+          actionCategory: classifyXonaActionCategory({
+            activeTab: currentGuide.id,
+            isUnknown: true,
+            hintText: question,
+          }),
+          activeTab: currentGuide.id,
+          result: 'failed',
+          isDemoMode: data.isDemoMode,
+        });
+        streamAssistantReply({
+          id: assistantMsgId,
+          fullText: isReplyBn ? XONA_OFFLINE_QUEUED_BN : XONA_OFFLINE_QUEUED_EN,
+          replyLang,
+          isUnknown: true,
+          navTarget: optionalNavTarget,
+          retryPromptText: question,
+          retryInputType: inputType,
+          isQueued: true,
+          queuedId: queuedItem.id,
+          fromCall,
+        });
+        return;
+      }
+
       streamStoppedRef.current = false;
       const controller = new AbortController();
       streamAbortRef.current = controller;
       setIsSending(true);
+      setRetryStatus('');
       if (fromCall) setCallPhase('thinking');
       let replyText = '';
       let isUnknown = false;
       let outcome: 'success' | 'failed' | 'unknown' = 'failed';
       let streamedLive = false;
-      const assistantMsgId = `xona_${Date.now()}`;
+      let proxyReturnedWorkerError = false;
       const eventId = `xev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
       const targetWorkerUrl =
         publicConfig.workerUrl && isSafeHttpsGatewayUrl(publicConfig.workerUrl)
           ? publicConfig.workerUrl.replace(/\/+$/, '')
           : XONA_DEFAULT_WORKER_URL;
+
+      const onRetryNotice = () => {
+        if (!streamStoppedRef.current) {
+          setRetryStatus(isReplyBn ? XONA_RETRYING_BN : XONA_RETRYING_EN);
+        }
+      };
 
       const tryConsumeLiveStream = async (resp: Response): Promise<string | null> => {
         const ct = (resp.headers.get('content-type') || '').toLowerCase();
@@ -1921,6 +2194,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         const pushPartial = (textNow: string, done: boolean) => {
           if (!createdBubble) {
             createdBubble = true;
+            setRetryStatus('');
             setIsSending(false);
             setIsStreaming(true);
             setMessages((prev) => [
@@ -1953,7 +2227,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             });
           }
           if (ttsQueue && !ttsQueue.cancelled) {
-            const { ready, nextConsumed } = splitReadySentences(textNow, consumedLen, done);
+            const { ready, nextConsumed } = splitReadySentences(textNow, consumedLen, done, replyLang);
             consumedLen = nextConsumed;
             if (ready.length > 0) {
               ttsQueue.items.push(...ready);
@@ -2014,48 +2288,62 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           const headers: Record<string, string> = token
             ? { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }
             : { 'Content-Type': 'application/json' };
-          const resp = await fetch('/api/xona/chat', {
-            method: 'POST',
-            headers,
+          const proxyResult = await fetchWithXonaRetry({
+            url: '/api/xona/chat',
+            init: { method: 'POST', headers },
+            getBodyForAttempt: (_attempt, model) =>
+              JSON.stringify({
+                question,
+                message: question,
+                activeTab,
+                moreSubView,
+                lang: replyLang,
+                inputType,
+                eventId,
+                skipLocalGuide: true,
+                stream: true,
+                model,
+                fallbackModel: XONA_FALLBACK_MODEL,
+              }),
             signal: controller.signal,
-            body: JSON.stringify({
-              question,
-              message: question,
-              activeTab,
-              moreSubView,
-              lang: replyLang,
-              inputType,
-              eventId,
-              skipLocalGuide: true,
-              stream: true,
-            }),
+            maxRetries: XONA_DEFAULT_MAX_RETRIES,
+            retryDelaysMs: XONA_DEFAULT_RETRY_DELAYS_MS,
+            timeoutMs: 12000,
+            onRetry: onRetryNotice,
           });
-          const liveText = await tryConsumeLiveStream(resp);
-          if (liveText) {
-            workerAnswered = true;
-            replyText = liveText;
-            isUnknown = false;
-            outcome = 'success';
-            incrementDailyWorkerCount(userId);
-            writeXonaGuideCache(cacheKey, replyText);
-          } else if (!streamStoppedRef.current) {
-            const ct = (resp.headers.get('content-type') || '').toLowerCase();
-            if (ct.includes('application/json')) {
-              const resData = await resp.json().catch(() => ({}));
-              const candidate = typeof resData.reply === 'string' ? resData.reply.trim() : '';
-              if (
-                resp.ok &&
-                resData.ok &&
-                resData.source === 'external_xona' &&
-                candidate &&
-                !isXonaNavStubReply(candidate)
-              ) {
-                workerAnswered = true;
-                replyText = candidate;
-                isUnknown = false;
-                outcome = 'success';
-                incrementDailyWorkerCount(userId);
-                writeXonaGuideCache(cacheKey, replyText);
+          const resp = proxyResult.response;
+          if (resp) {
+            const liveText = await tryConsumeLiveStream(resp);
+            if (liveText) {
+              workerAnswered = true;
+              replyText = liveText;
+              isUnknown = false;
+              outcome = 'success';
+              incrementDailyWorkerCount(userId);
+              writeXonaGuideCache(cacheKey, replyText);
+              clearMatchingQueued();
+            } else if (!streamStoppedRef.current) {
+              const ct = (resp.headers.get('content-type') || '').toLowerCase();
+              if (ct.includes('application/json')) {
+                const resData = await resp.json().catch(() => ({}));
+                const candidate = typeof resData.reply === 'string' ? resData.reply.trim() : '';
+                if (
+                  resp.ok &&
+                  resData.ok &&
+                  resData.source === 'external_xona' &&
+                  candidate &&
+                  !isXonaNavStubReply(candidate)
+                ) {
+                  workerAnswered = true;
+                  replyText = candidate;
+                  isUnknown = false;
+                  outcome = 'success';
+                  incrementDailyWorkerCount(userId);
+                  writeXonaGuideCache(cacheKey, replyText);
+                  clearMatchingQueued();
+                } else if (resData.source === 'worker_error') {
+                  proxyReturnedWorkerError = true;
+                }
               }
             }
           }
@@ -2063,35 +2351,61 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           // Proxy unreachable or aborted
         }
 
-        if (!workerAnswered && !streamStoppedRef.current) {
+        // Only call direct Worker when Express proxy itself was unreachable (not after proxy already retried 2x)
+        if (!workerAnswered && !proxyReturnedWorkerError && !streamStoppedRef.current) {
           try {
-            const workerResp = await fetch(`${targetWorkerUrl}/xona/chat`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Accept: 'text/event-stream, application/json',
+            const workerRes = await fetchWithXonaRetry({
+              url: `${targetWorkerUrl}/xona/chat`,
+              init: {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Accept: 'text/event-stream, application/json',
+                },
               },
+              getBodyForAttempt: (_attempt, model) =>
+                JSON.stringify({
+                  message: question.slice(0, 600),
+                  lang: replyLang,
+                  stream: true,
+                  model,
+                  fallbackModel: XONA_FALLBACK_MODEL,
+                }),
               signal: controller.signal,
-              body: JSON.stringify({ message: question.slice(0, 600), stream: true }),
+              maxRetries: XONA_DEFAULT_MAX_RETRIES,
+              retryDelaysMs: XONA_DEFAULT_RETRY_DELAYS_MS,
+              timeoutMs: 9000,
+              onRetry: onRetryNotice,
             });
-            const liveWorkerText = await tryConsumeLiveStream(workerResp);
-            if (liveWorkerText) {
-              workerAnswered = true;
-              replyText = liveWorkerText;
-              isUnknown = false;
-              outcome = 'success';
-              incrementDailyWorkerCount(userId);
-              writeXonaGuideCache(cacheKey, replyText);
-            } else if (workerResp.ok && !streamStoppedRef.current) {
-              const wData = (await workerResp.json().catch(() => ({}))) as { reply?: string };
-              const candidate = typeof wData.reply === 'string' ? wData.reply.trim() : '';
-              if (candidate && !isXonaNavStubReply(candidate)) {
+            const workerResp = workerRes.response;
+            if (workerResp) {
+              const liveWorkerText = await tryConsumeLiveStream(workerResp);
+              if (liveWorkerText) {
                 workerAnswered = true;
-                replyText = candidate;
+                replyText = liveWorkerText;
                 isUnknown = false;
                 outcome = 'success';
                 incrementDailyWorkerCount(userId);
                 writeXonaGuideCache(cacheKey, replyText);
+                clearMatchingQueued();
+              } else if (workerResp.ok && !streamStoppedRef.current) {
+                const wData = (await workerResp.json().catch(() => ({}))) as { reply?: string };
+                const candidate = typeof wData.reply === 'string' ? wData.reply.trim() : '';
+                if (candidate && !isXonaNavStubReply(candidate)) {
+                  const sanitized = sanitizeXonaErrorForUser(candidate, replyLang);
+                  const expectedFallback = isReplyBn
+                    ? XONA_WORKER_DOWN_REPLY_BN
+                    : XONA_WORKER_DOWN_REPLY_EN;
+                  if (sanitized !== expectedFallback || candidate === expectedFallback) {
+                    workerAnswered = true;
+                    replyText = candidate;
+                    isUnknown = false;
+                    outcome = 'success';
+                    incrementDailyWorkerCount(userId);
+                    writeXonaGuideCache(cacheKey, replyText);
+                    clearMatchingQueued();
+                  }
+                }
               }
             }
           } catch {
@@ -2100,24 +2414,37 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         }
 
         if (streamStoppedRef.current) {
+          setRetryStatus('');
           setIsSending(false);
           setIsStreaming(false);
           return;
         }
 
         if (!workerAnswered) {
-          replyText = isReplyBn ? XONA_WORKER_DOWN_REPLY_BN : XONA_WORKER_DOWN_REPLY_EN;
+          replyText = sanitizeXonaErrorForUser('', replyLang);
           isUnknown = true;
           outcome = 'failed';
         }
       } catch {
         if (streamStoppedRef.current) return;
-        replyText = isReplyBn ? XONA_WORKER_DOWN_REPLY_BN : XONA_WORKER_DOWN_REPLY_EN;
+        replyText = sanitizeXonaErrorForUser('', replyLang);
         isUnknown = true;
         outcome = 'failed';
       } finally {
         streamAbortRef.current = null;
+        setRetryStatus('');
         setIsSending(false);
+      }
+
+      let queuedItem: XonaQueuedMessage | null = null;
+      if (outcome === 'failed') {
+        queuedItem = enqueueXonaMessage(userId, {
+          text: question,
+          inputType,
+          replyLang,
+          tabId: currentGuide.id,
+        });
+        setQueuedMessages(readXonaQueue(userId));
       }
 
       void logXonaUsageEventClient({
@@ -2140,6 +2467,10 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           replyLang,
           isUnknown,
           navTarget: optionalNavTarget,
+          retryPromptText: outcome === 'failed' ? question : undefined,
+          retryInputType: outcome === 'failed' ? inputType : undefined,
+          isQueued: Boolean(queuedItem),
+          queuedId: queuedItem?.id,
           fromCall,
         });
       }
@@ -2151,7 +2482,6 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       currentGuide.id,
       data.isDemoMode,
       initStreamingTts,
-      isBn,
       isSending,
       isStreaming,
       moreSubView,
@@ -2168,6 +2498,40 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   useEffect(() => {
     askXonaRef.current = askXona;
   }, [askXona]);
+
+  // Listen to online/offline transitions and queue updates; auto-resend oldest queued item when back online.
+  useEffect(() => {
+    const onQueueUpdated = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ userId?: string }>).detail;
+      if (!detail || detail.userId === (userId || 'guest')) {
+        setQueuedMessages(readXonaQueue(userId));
+      }
+    };
+    const onOnline = () => {
+      setIsOffline(false);
+      const pending = readXonaQueue(userId);
+      setQueuedMessages(pending);
+      if (pending.length > 0 && !isSending && !isStreaming) {
+        const first = pending[0];
+        void askXonaRef.current?.(first.text, first.inputType, {
+          fromCall: false,
+          skipUserEcho: true,
+          queuedId: first.id,
+        });
+      }
+    };
+    const onOffline = () => {
+      setIsOffline(true);
+    };
+    window.addEventListener(XONA_QUEUE_EVENT, onQueueUpdated);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener(XONA_QUEUE_EVENT, onQueueUpdated);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [isSending, isStreaming, userId]);
 
   const handleToggleSingleMic = () => {
     if (isListening) {
@@ -2250,13 +2614,89 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     }
   };
 
+  const speakTourStep = useCallback(
+    (tour: XonaTourDefinition, stepIndex: number) => {
+      const s = tour.steps[stepIndex];
+      if (!s) return;
+      const tourLang: 'bn' | 'en' = sessionReplyLang;
+      const voiceText = tourLang === 'bn' ? s.voiceBn : s.voiceEn;
+      speakText(`tour_${tour.tabId}_${stepIndex}`, voiceText, tourLang);
+    },
+    [sessionReplyLang, speakText]
+  );
+
+  const startDemoTour = useCallback(
+    (tabId?: string) => {
+      const tour = resolveXonaDemoTour(tabId || currentGuide.id);
+      const returnTab: NavTab = activeTab === 'overtime' ? 'attendance' : activeTab;
+      const returnSub: MoreSubView = moreSubView;
+      stopStreaming();
+      stopListening();
+      setActiveTour({
+        tour,
+        stepIndex: 0,
+        returnTab,
+        returnSub,
+      });
+      // Navigate to the real tab (NEVER saves/modifies any data)
+      if (onNavigate) {
+        if (tour.tab === 'overtime') {
+          onNavigate('overtime');
+        } else {
+          onNavigate(tour.tab, tour.sub);
+        }
+      }
+      if (autoSpeakRef.current) {
+        window.setTimeout(() => speakTourStep(tour, 0), 260);
+      }
+    },
+    [activeTab, currentGuide.id, moreSubView, onNavigate, speakTourStep, stopListening, stopStreaming]
+  );
+
+  const handleTourStepChange = useCallback(
+    (nextIndex: number) => {
+      setActiveTour((prev) => {
+        if (!prev) return null;
+        const clamped = Math.max(0, Math.min(prev.tour.steps.length - 1, nextIndex));
+        if (autoSpeakRef.current) {
+          speakTourStep(prev.tour, clamped);
+        }
+        return { ...prev, stepIndex: clamped };
+      });
+    },
+    [speakTourStep]
+  );
+
+  const handleCloseTour = useCallback(
+    (reopenChat = false) => {
+      stopSpeaking();
+      setActiveTour((prev) => {
+        if (prev && onNavigate) {
+          onNavigate(prev.returnTab, prev.returnSub);
+        }
+        return null;
+      });
+      if (reopenChat) {
+        setViewMode('chat');
+        setIsOpen(true);
+      }
+    },
+    [onNavigate, stopSpeaking]
+  );
+
+  const toggleInChatDemo = useCallback((msgId: string) => {
+    setMessages((prev) =>
+      prev.map((m) => (m.id === msgId ? { ...m, showChatDemo: !m.showChatDemo } : m))
+    );
+  }, []);
+
   // OFF in admin OR suppressed on admin/payment screens => FULLY gone (no edge tab either!)
   if (!configLoaded || !publicConfig.enabled || suppressed) {
     return null;
   }
 
   // Hidden by user choice => show a compact, reversible edge tab ("জোনা") so one tap restores full button!
-  if (isHidden && !isOpen) {
+  if (isHidden && !isOpen && !activeTour) {
     return (
       <button
         type="button"
@@ -2274,27 +2714,26 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     );
   }
 
-  const quickChips = isBn ? currentGuide.quickChipsBn : currentGuide.quickChipsEn;
+  const isReplySessionBn = sessionReplyLang === 'bn';
+  const quickChips = isReplySessionBn ? currentGuide.quickChipsBn : currentGuide.quickChipsEn;
   const effectiveCardLang: 'bn' | 'en' = pendingProposal?.rawTranscript
-    ? detectXonaReplyLanguage(pendingProposal.rawTranscript, isBn ? 'bn' : 'en')
-    : isBn
-    ? 'bn'
-    : 'en';
+    ? detectXonaReplyLanguage(pendingProposal.rawTranscript, sessionReplyLang)
+    : sessionReplyLang;
 
   const callPhaseLabel = (() => {
     switch (callPhase) {
       case 'listening':
-        return isBn ? 'শুনছি… বলুন' : 'Listening… speak now';
+        return isReplySessionBn ? 'শুনছি… বলুন' : 'Listening… speak now';
       case 'thinking':
-        return isBn ? 'ভাবছি…' : 'Thinking…';
+        return retryStatus || (isReplySessionBn ? 'ভাবছি…' : 'Thinking…');
       case 'speaking':
-        return isBn ? 'বলছি…' : 'Speaking…';
+        return isReplySessionBn ? 'বলছি…' : 'Speaking…';
       case 'confirming':
-        return isBn ? 'নিচে যাচাই করুন' : 'Please confirm below';
+        return isReplySessionBn ? 'নিচে যাচাই করুন' : 'Please confirm below';
       case 'error':
-        return isBn ? 'মাইক্রোফোন চালু হয়নি' : 'Mic unavailable';
+        return isReplySessionBn ? 'মাইক্রোফোন চালু হয়নি' : 'Mic unavailable';
       default:
-        return isBn ? 'কথা বলতে মাইক চাপুন' : 'Tap mic to speak';
+        return isReplySessionBn ? 'কথা বলতে মাইক চাপুন' : 'Tap mic to speak';
     }
   })();
 
@@ -2303,7 +2742,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   return (
     <>
       {/* Draggable Gradient Floating Pill Button (safe above mobile bottom nav) */}
-      {!isOpen && (
+      {!isOpen && !activeTour && (
         <div
           data-testid="xona-floating-wrapper"
           className="fixed z-30 flex items-center gap-1.5 no-print select-none max-w-[calc(100vw-24px)]"
@@ -2348,7 +2787,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       )}
 
       {/* Mobile Bottom Sheet / Desktop Floating Side Panel */}
-      {isOpen && (
+      {isOpen && !activeTour && (
         <div
           role="dialog"
           aria-modal="true"
@@ -2411,8 +2850,10 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                       : 'Voice OFF'
                   }
                   onClick={() => {
-                    if (autoSpeak) stopSpeaking();
-                    setAutoSpeak((v) => !v);
+                    const nextEnabled = !autoSpeak;
+                    if (!nextEnabled) stopSpeaking();
+                    setAutoSpeak(nextEnabled);
+                    writeXonaVoicePrefs(userId, { enabled: nextEnabled, rate: userVoiceRate });
                   }}
                   className={`w-10 h-10 rounded-xl flex items-center justify-center cursor-pointer transition-colors ${
                     autoSpeak
@@ -2626,8 +3067,10 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                     type="button"
                     aria-label={isBn ? 'শব্দ চালু/বন্ধ' : 'Toggle speaker'}
                     onClick={() => {
-                      if (autoSpeak) stopSpeaking();
-                      setAutoSpeak((v) => !v);
+                      const nextEnabled = !autoSpeak;
+                      if (!nextEnabled) stopSpeaking();
+                      setAutoSpeak(nextEnabled);
+                      writeXonaVoicePrefs(userId, { enabled: nextEnabled, rate: userVoiceRate });
                     }}
                     className={`w-12 h-12 rounded-full border flex items-center justify-center cursor-pointer transition-colors ${
                       autoSpeak
@@ -2667,6 +3110,10 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                         if (isListening) {
                           stopListening();
                           setCallPhase('idle');
+                        } else if (callPhase === 'speaking' || speakingMsgId) {
+                          // Barge-in: stop speaking immediately and listen to the user
+                          stopSpeaking();
+                          startRecognition(true);
                         } else if (pendingProposal) {
                           setCallPhase('confirming');
                         } else {
@@ -2683,6 +3130,53 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                     </button>
                   )}
                 </div>
+
+                {/* Compact Live Chat Transcript stays visible BELOW Call Mode */}
+                {messages.length > 0 && (
+                  <div
+                    data-testid="xona-call-chat-preview"
+                    className="mt-4 pt-3 border-t border-[#D1FAE5]/80 dark:border-slate-700/80 space-y-2 max-h-[168px] overflow-y-auto shrink-0"
+                  >
+                    <p className="text-[11px] font-bold text-[#047857] dark:text-emerald-300">
+                      {isBn ? 'সাম্প্রতিক চ্যাট' : 'Recent chat'}
+                    </p>
+                    {messages.slice(-4).map((m) => {
+                      const isA = m.role === 'assistant';
+                      const mLang = m.replyLang || detectXonaReplyLanguage(m.text, sessionReplyLang);
+                      return (
+                        <div
+                          key={`call-preview-${m.id}`}
+                          className={`flex ${isA ? 'justify-start' : 'justify-end'}`}
+                        >
+                          <div
+                            className={`max-w-[90%] rounded-2xl px-3 py-1.5 text-[12.5px] leading-snug ${
+                              isA
+                                ? 'bg-white dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 text-slate-800 dark:text-slate-100'
+                                : 'bg-[#059669] text-white'
+                            }`}
+                          >
+                            {isA ? (
+                              <span className="line-clamp-3">
+                                {m.text.replace(/[#*>`|]/g, '').trim()}
+                              </span>
+                            ) : (
+                              m.text
+                            )}
+                            {isA && m.demoTourTabId && (
+                              <button
+                                type="button"
+                                onClick={() => startDemoTour(m.demoTourTabId)}
+                                className="mt-1 block text-[11.5px] font-extrabold text-[#047857] dark:text-emerald-300 underline cursor-pointer"
+                              >
+                                {mLang === 'bn' ? 'ডেমো দেখুন' : 'Watch Demo'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             ) : (
               /* =============== CHAT MODE =============== */
@@ -2696,7 +3190,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                       data-testid="xona-quick-chip"
                       onClick={() => {
                         if (chip.includes('এই tab-এ') || chip.toLowerCase().includes('this tab')) {
-                          const guideLang = isBn ? 'bn' : 'en';
+                          const guideLang = detectXonaReplyLanguage(chip, sessionReplyLang);
+                          setSessionReplyLang(guideLang);
                           const guideText = formatXonaGuideReply(currentGuide, guideLang);
                           lastTopicTabRef.current = currentGuide.id;
                           const u: XonaChatMessage = {
@@ -2718,6 +3213,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                             id: `xona_${Date.now() + 1}`,
                             fullText: guideText,
                             replyLang: guideLang,
+                            demoTourTabId: currentGuide.id,
                             fromCall: false,
                           });
                           return;
@@ -2738,8 +3234,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                 >
                   {messages.map((msg) => {
                     const isAssistant = msg.role === 'assistant';
-                    const msgLang = msg.replyLang || (hasBengaliScript(msg.text) ? 'bn' : isBn ? 'bn' : 'en');
-                    const timeStr = formatMessageTime(msg.timestamp, isBn);
+                    const msgLang = msg.replyLang || detectXonaReplyLanguage(msg.text, sessionReplyLang);
+                    const timeStr = formatMessageTime(msg.timestamp, msgLang === 'bn');
                     return (
                       <div
                         key={msg.id}
@@ -2758,12 +3254,33 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                           }`}
                         >
                           {isAssistant ? (
-                            <XonaRichMessage
-                              text={msg.text}
-                              lang={msgLang}
-                              richBlocks={msg.richBlocks}
-                              isStreaming={msg.isStreaming}
-                            />
+                            msg.savedCard ? (
+                              <div className="space-y-2.5">
+                                <XonaSavedCard
+                                  title={msg.savedCard.title}
+                                  summary={msg.savedCard.summary}
+                                  lang={msgLang}
+                                  isUndone={Boolean(msg.savedCard.isUndone)}
+                                  canUndo={pendingUndo?.id === msg.savedCard.undoId}
+                                  secondsLeft={
+                                    pendingUndo?.id === msg.savedCard.undoId
+                                      ? pendingUndo.secondsLeft
+                                      : undefined
+                                  }
+                                  onUndo={handleRunUndo}
+                                />
+                                <p className="text-[13.5px] leading-[1.55] text-slate-700 dark:text-slate-200 px-0.5">
+                                  {msg.text}
+                                </p>
+                              </div>
+                            ) : (
+                              <XonaRichMessage
+                                text={msg.text}
+                                lang={msgLang}
+                                richBlocks={msg.richBlocks}
+                                isStreaming={msg.isStreaming}
+                              />
+                            )
                           ) : (
                             <div className="select-text">{msg.text}</div>
                           )}
@@ -2783,12 +3300,12 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                                   {speakingMsgId === msg.id ? (
                                     <>
                                       <VolumeX className="w-3.5 h-3.5" />
-                                      <span>{isBn ? 'থামান' : 'Stop'}</span>
+                                      <span>{msgLang === 'bn' ? 'থামান' : 'Stop'}</span>
                                     </>
                                   ) : (
                                     <>
                                       <Volume2 className="w-3.5 h-3.5" />
-                                      <span>{isBn ? 'শুনুন' : 'Listen'}</span>
+                                      <span>{msgLang === 'bn' ? 'শুনুন' : 'Listen'}</span>
                                     </>
                                   )}
                                 </button>
@@ -2823,7 +3340,27 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                                 </button>
                               )}
 
-                              {msg.isUnknown && onNavigateSupport && (
+                              {msg.retryPromptText && !msg.isStreaming && (
+                                <button
+                                  type="button"
+                                  data-testid="xona-msg-retry-btn"
+                                  onClick={() =>
+                                    void askXona(msg.retryPromptText!, msg.retryInputType || 'chat', {
+                                      fromCall: false,
+                                      skipUserEcho: true,
+                                      queuedId: msg.queuedId,
+                                    })
+                                  }
+                                  className="min-h-[38px] px-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/70 border border-emerald-200 dark:border-emerald-700 text-[#064E3B] dark:text-emerald-200 text-[12.5px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                                >
+                                  <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                                  <span>
+                                    {msgLang === 'bn' ? XONA_RETRY_BUTTON_BN : XONA_RETRY_BUTTON_EN}
+                                  </span>
+                                </button>
+                              )}
+
+                              {msg.isUnknown && onNavigateSupport && !msg.retryPromptText && (
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -2833,10 +3370,50 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                                   className="min-h-[32px] text-[12.5px] font-bold text-amber-700 dark:text-amber-300 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                                 >
                                   <HelpCircle className="w-3.5 h-3.5" />
-                                  <span>{isBn ? 'সাপোর্ট খুলুন' : 'Open Support'}</span>
+                                  <span>{msgLang === 'bn' ? 'সাপোর্ট খুলুন' : 'Open Support'}</span>
                                 </button>
                               )}
                             </div>
+                          )}
+
+                          {/* Practical Demo Tour CTA Buttons on Guide Replies */}
+                          {isAssistant && msg.demoTourTabId && !msg.isStreaming && (
+                            <div className="mt-2.5 flex flex-wrap gap-2">
+                              <button
+                                type="button"
+                                data-testid="xona-demo-tour-btn"
+                                onClick={() => startDemoTour(msg.demoTourTabId)}
+                                className="min-h-[42px] px-3.5 rounded-xl bg-gradient-to-r from-[#064E3B] to-[#059669] hover:from-[#064E3B] hover:to-[#047857] text-white text-[13px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer shadow-sm whitespace-nowrap"
+                              >
+                                <Play className="w-3.5 h-3.5 fill-current shrink-0" />
+                                <span>{msgLang === 'bn' ? 'ডেমো দেখুন' : 'Start Demo'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                data-testid="xona-chat-demo-toggle-btn"
+                                onClick={() => toggleInChatDemo(msg.id)}
+                                className="min-h-[42px] px-3 rounded-xl bg-[#ECFDF5] dark:bg-emerald-950/60 border border-[#A7F3D0] dark:border-emerald-700 text-[#064E3B] dark:text-emerald-200 text-[13px] font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                              >
+                                <Layers className="w-3.5 h-3.5 shrink-0" />
+                                <span>
+                                  {msg.showChatDemo
+                                    ? msgLang === 'bn'
+                                      ? 'ডেমো লুকান'
+                                      : 'Hide Mini Demo'
+                                    : msgLang === 'bn'
+                                    ? 'চ্যাটে দেখুন'
+                                    : 'In-Chat Demo'}
+                                </span>
+                              </button>
+                            </div>
+                          )}
+
+                          {isAssistant && msg.demoTourTabId && msg.showChatDemo && !msg.isStreaming && (
+                            <XonaChatDemoCard
+                              tabId={msg.demoTourTabId}
+                              lang={msgLang}
+                              onStartLiveTour={(tid) => startDemoTour(tid)}
+                            />
                           )}
 
                           {!isAssistant && timeStr && (
@@ -2896,18 +3473,16 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                       <span className="mb-1 shrink-0 hidden sm:inline-flex">
                         <XonaAvatar size="sm" />
                       </span>
-                      <div className="w-[210px] sm:w-[240px] min-h-[68px] px-4 py-3 rounded-[20px] rounded-bl-md bg-white dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 flex flex-col justify-center gap-2 shadow-[0_4px_14px_-8px_rgba(6,78,59,0.18)]">
-                        <div className="flex items-center gap-2 text-[13.5px] font-bold text-[#064E3B] dark:text-emerald-300">
+                      <div className="w-[235px] sm:w-[270px] min-h-[68px] px-4 py-3 rounded-[20px] rounded-bl-md bg-white dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 flex flex-col justify-center gap-2 shadow-[0_4px_14px_-8px_rgba(6,78,59,0.18)]">
+                        <div className="flex items-center gap-2 text-[13px] font-bold text-[#064E3B] dark:text-emerald-300 leading-snug">
                           <span>
                             {isListening
-                              ? isBn
+                              ? isReplySessionBn
                                 ? 'শুনছি'
                                 : 'Listening'
-                              : isBn
-                              ? 'ভাবছি'
-                              : 'Thinking'}
+                              : retryStatus || (isReplySessionBn ? 'ভাবছি' : 'Thinking')}
                           </span>
-                          <span className="inline-flex items-center gap-1" aria-hidden="true">
+                          <span className="inline-flex items-center gap-1 shrink-0" aria-hidden="true">
                             <span className="w-1.5 h-1.5 rounded-full bg-[#059669] dark:bg-emerald-400 xona-dot" />
                             <span className="w-1.5 h-1.5 rounded-full bg-[#059669] dark:bg-emerald-400 xona-dot xona-dot-2" />
                             <span className="w-1.5 h-1.5 rounded-full bg-[#059669] dark:bg-emerald-400 xona-dot xona-dot-3" />
@@ -2923,10 +3498,96 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                   <div ref={listEndRef} />
                 </div>
 
-                {/* Voice Error Notice */}
+                {/* Offline / Queued Message Bar */}
+                {(isOffline || queuedMessages.length > 0) && (
+                  <div
+                    data-testid="xona-queue-bar"
+                    className="px-3.5 py-2 bg-amber-50 dark:bg-amber-950/50 border-t border-amber-200 dark:border-amber-900 flex items-center justify-between gap-2 text-[12px] text-amber-950 dark:text-amber-100 shrink-0"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <WifiOff className="w-4 h-4 shrink-0 text-amber-700 dark:text-amber-300" />
+                      <span className="truncate font-semibold">
+                        {queuedMessages.length > 0
+                          ? isReplySessionBn
+                            ? `${toBengaliDigits(String(queuedMessages.length))}টি মেসেজ অপেক্ষমাণ (হারায়নি)`
+                            : `${queuedMessages.length} queued message(s) saved`
+                          : isReplySessionBn
+                          ? 'অফলাইন: গাইড ও হিসাব চালু আছে'
+                          : 'Offline: guides & entries still work'}
+                      </span>
+                    </div>
+                    {queuedMessages.length > 0 && (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={isSending || isStreaming}
+                          onClick={() => {
+                            const first = queuedMessages[0];
+                            if (first) {
+                              void askXona(first.text, first.inputType, {
+                                fromCall: false,
+                                skipUserEcho: true,
+                                queuedId: first.id,
+                              });
+                            }
+                          }}
+                          className="min-h-[32px] px-2.5 rounded-lg bg-[#059669] text-white font-bold text-[11.5px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          <span>{isReplySessionBn ? 'পাঠান' : 'Send'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={isReplySessionBn ? 'অপেক্ষমাণ মেসেজ মুছুন' : 'Clear queued'}
+                          onClick={() => {
+                            clearXonaQueue(userId);
+                            setQueuedMessages([]);
+                          }}
+                          className="min-h-[32px] w-8 rounded-lg border border-amber-300 dark:border-amber-700 flex items-center justify-center cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* One-time dismissible notice when device lacks a Bangla voice */}
+                {showBnVoiceNote && (
+                  <div
+                    data-testid="xona-bn-voice-note"
+                    className="px-3.5 py-1.5 bg-slate-50 dark:bg-slate-800/90 border-t border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-[11.5px] flex items-center justify-between gap-2 shrink-0"
+                  >
+                    <span className="min-w-0 leading-snug">
+                      {isReplySessionBn ? XONA_NO_BN_VOICE_NOTE_BN : XONA_NO_BN_VOICE_NOTE_EN}
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="xona-bn-voice-note-dismiss"
+                      aria-label={isReplySessionBn ? 'বার্তা বন্ধ করুন' : 'Dismiss voice notice'}
+                      onClick={() => {
+                        dismissXonaBnVoiceNote();
+                        setShowBnVoiceNote(false);
+                      }}
+                      className="min-h-[28px] px-2 rounded-lg text-[11px] font-bold text-[#064E3B] dark:text-emerald-300 hover:bg-slate-200/70 dark:hover:bg-slate-700 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {isReplySessionBn ? 'বুঝেছি' : 'Got it'}
+                    </button>
+                  </div>
+                )}
+
+                {/* Voice Error Notice (dismissible) */}
                 {voiceError && (
-                  <div className="px-4 py-2 bg-amber-50 dark:bg-amber-950/45 border-t border-amber-200 dark:border-amber-900 text-amber-900 dark:text-amber-200 text-[12.5px] font-medium shrink-0">
-                    {voiceError}
+                  <div className="px-3.5 py-2 bg-amber-50 dark:bg-amber-950/45 border-t border-amber-200 dark:border-amber-900 text-amber-900 dark:text-amber-200 text-[12.5px] font-medium flex items-center justify-between gap-2 shrink-0">
+                    <span className="min-w-0">{voiceError}</span>
+                    <button
+                      type="button"
+                      aria-label={isReplySessionBn ? 'বন্ধ করুন' : 'Dismiss'}
+                      onClick={() => setVoiceError('')}
+                      className="min-h-[28px] w-7 rounded-lg flex items-center justify-center shrink-0 hover:bg-amber-200/60 dark:hover:bg-amber-900/60 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 )}
 
@@ -3007,11 +3668,31 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         </div>
       )}
 
+      {/* Practical Live Spotlight Demo Tour Overlay (zero fake data, zero saves) */}
+      {activeTour && (
+        <XonaDemoTourOverlay
+          tour={activeTour.tour}
+          stepIndex={activeTour.stepIndex}
+          lang={sessionReplyLang}
+          isSpeaking={Boolean(speakingMsgId?.startsWith('tour_'))}
+          onStepChange={handleTourStepChange}
+          onSpeakStep={(voiceText) =>
+            speakText(
+              `tour_${activeTour.tour.tabId}_${activeTour.stepIndex}`,
+              voiceText,
+              sessionReplyLang
+            )
+          }
+          onReturnToChat={() => handleCloseTour(true)}
+          onClose={() => handleCloseTour(false)}
+        />
+      )}
+
       {/* Undo Toast after Confirmed Save / Edit / Delete */}
       {pendingUndo && (
         <XonaUndoToast
           message={pendingUndo.message}
-          lang={hasBengaliScript(pendingUndo.message) ? 'bn' : isBn ? 'bn' : 'en'}
+          lang={hasBengaliScript(pendingUndo.message) ? 'bn' : sessionReplyLang}
           secondsLeft={pendingUndo.secondsLeft}
           isSheetOpen={isOpen}
           onUndo={handleRunUndo}

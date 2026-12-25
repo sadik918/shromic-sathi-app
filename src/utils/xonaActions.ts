@@ -36,7 +36,7 @@ import {
   toEnglishDigits,
 } from './calculations';
 import { formatDateWithWeekday, getWeekdayName } from './i18n';
-import { isXonaGuideQuestion, type XonaRichBlock } from './xonaGuide';
+import { isXonaGuideQuestion, normalizeBanglishForIntent, type XonaRichBlock } from './xonaGuide';
 
 export type XonaActionKind =
   | 'overtime'
@@ -76,6 +76,11 @@ export interface XonaDataSnapshot {
   alarms: AlarmItem[];
 }
 
+export interface XonaBazarItem {
+  label: string;
+  amount: number;
+}
+
 export interface XonaActionProposal {
   id: string;
   operation: XonaActionOperation;
@@ -90,6 +95,7 @@ export interface XonaActionProposal {
   fridayChoiceNeeded?: boolean;
   amount?: number; // expense / income / loan (exact paisa)
   expenseCategory?: ExpenseCategory;
+  items?: XonaBazarItem[]; // itemized bazar/grocery rows
   paymentMethod?: PaymentMethod;
   isOtherIncome?: boolean;
   incomeSource?: string;
@@ -338,12 +344,33 @@ function makeProposalId(): string {
   return `xp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
+const WEEKDAY_STRIP_REGEX =
+  /(?:শুক্রবার|বৃহস্পতিবার|বুধবার|মঙ্গলবার|সোমবার|রবিবার|শনিবার|friday|thursday|wednesday|tuesday|monday|sunday|saturday|fri|thu|wed|tue|mon|sun|sat)(?=$|[\s,;:।!?.\-—])/gi;
+
+const DATE_TOKEN_LABEL_REGEX =
+  /^(?:আজ|আজকে|গতকাল|আগামীকাল|তারিখ|তারিখে|date|today|yesterday|tomorrow|মোট|total|শুক্রবার|বৃহস্পতিবার|বুধবার|মঙ্গলবার|সোমবার|রবিবার|শনিবার|জানুয়ারি|জানুয়ারি|ফেব্রুয়ারি|ফেব্রুয়ারি|মার্চ|এপ্রিল|মে|জুন|জুলাই|আগস্ট|সেপ্টেম্বর|অক্টোবর|নভেম্বর|ডিসেম্বর|jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|aug|august|sep|sept|september|oct|october|nov|november|dec|december|friday|thursday|wednesday|tuesday|monday|sunday|saturday)$/i;
+
+/**
+ * Wraps a Bengali/English number word regex with strict Unicode token boundaries
+ * so words like "শুক্রবার" (contains "বার"), "সাথে" (contains "সাত"), "একমাত্র" (contains "এক"),
+ * or "আটকে" (contains "আট") NEVER parse as phantom money/hours.
+ */
+function bnTokenBoundary(wordPattern: string): RegExp {
+  return new RegExp(`(?:^|[\\s,;:।!?(\\[\\-—])(?:${wordPattern})(?=$|[\\s,;:।!?)\\]\\-—])`, 'i');
+}
+
 /**
  * Exact paisa-safe parser for numeric & Bengali spoken values.
  * Returns null if no explicit number is present — NEVER guesses.
  */
 export function parseExactMoneyOrNumber(text: string): number | null {
-  const normalized = toEnglishDigits(text).toLowerCase().replace(/,/g, '');
+  const normalized = toEnglishDigits(text)
+    .toLowerCase()
+    .replace(/,/g, '')
+    // Always strip weekday names first so "শুক্রবার"/"রবিবার" etc. NEVER match any word-number!
+    .replace(WEEKDAY_STRIP_REGEX, ' ')
+    .trim();
+  if (!normalized) return null;
 
   // Pattern: "120 টাকা 50 পয়সা"
   const takaPaisa = normalized.match(/(\d+)\s*(?:টাকা|taka|tk)\s*(\d{1,2})\s*(?:পয়সা|পয়সা|paisa)/);
@@ -358,41 +385,43 @@ export function parseExactMoneyOrNumber(text: string): number | null {
     if (Number.isFinite(val) && val > 0) return roundCurrency(val);
   }
 
-  // Spoken Bengali decimals / fractions
-  if (/আড়াই|আড়াই/.test(normalized)) return 2.5;
-  if (/দেড়|দেড়/.test(normalized)) return 1.5;
-  if (/আধা|অর্ধেক|half/.test(normalized)) return 0.5;
+  // Spoken Bengali decimals / fractions (strict word boundaries)
+  if (bnTokenBoundary('আড়াই|আড়াই').test(normalized)) return 2.5;
+  if (bnTokenBoundary('দেড়|দেড়').test(normalized)) return 1.5;
+  if (bnTokenBoundary('আধা|অর্ধেক|half').test(normalized)) return 0.5;
 
-  const hasThousand = /(?:হাজার|thousand)/.test(normalized);
-  const hasHundred = /(?:শত|শো|শ\b|hundred)/.test(normalized);
-
-  const wordMap: Array<[RegExp, number]> = [
-    [/বারো|বার(?=\s|$)/, 12],
-    [/এগারো|এগার(?=\s|$)/, 11],
-    [/পনেরো|পনের(?=\s|$)/, 15],
-    [/বিশ|কুড়ি|কুড়ি/, 20],
-    [/ত্রিশ/, 30],
-    [/পঞ্চাশ/, 50],
-    [/দশ|\bten\b/, 10],
-    [/নয়|নয়|\bnine\b/, 9],
-    [/আট|\beight\b/, 8],
-    [/সাত|\bseven\b/, 7],
-    [/ছয়|ছয়|\bsix\b/, 6],
-    [/পাঁচ|পাচ|\bfive\b/, 5],
-    [/চার|\bfour\b/, 4],
-    [/তিন|\bthree\b/, 3],
-    [/দুই|\btwo\b|\bদু(?=\s|$)/, 2],
-    [/এক|\bone\b/, 1],
-  ];
+  const hasThousand = bnTokenBoundary('হাজার|thousand').test(normalized);
+  const hasHundred = bnTokenBoundary('শত|শো|hundred').test(normalized);
 
   // Handle "পাঁচশো" / "দুই হাজার" etc.
-  if (/পাঁচশ|পাচশ|পাঁচ\s*শত|পাঁচ\s*শো/.test(normalized)) return 500;
-  if (/দুইশ|দুশ|দুই\s*শত|দুই\s*শো/.test(normalized)) return 200;
-  if (/তিনশ|তিন\s*শত|তিন\s*শো/.test(normalized)) return 300;
-  if (/চারশ|চার\s*শত|চার\s*শো/.test(normalized)) return 400;
-  if (/একশ|এক\s*শত|এক\s*শো/.test(normalized)) return 100;
+  if (/(?:^|[\s,])(?:পাঁচশো|পাঁচশ|পাচশ|পাঁচ\s*শত|পাঁচ\s*শো)(?=$|[\s,।!?])/.test(normalized)) return 500;
+  if (/(?:^|[\s,])(?:দুইশো|দুইশ|দুশো|দুশ|দুই\s*শত|দুই\s*শো)(?=$|[\s,।!?])/.test(normalized)) return 200;
+  if (/(?:^|[\s,])(?:তিনশো|তিনশ|তিন\s*শত|তিন\s*শো)(?=$|[\s,।!?])/.test(normalized)) return 300;
+  if (/(?:^|[\s,])(?:চারশো|চারশ|চার\s*শত|চার\s*শো)(?=$|[\s,।!?])/.test(normalized)) return 400;
+  if (/(?:^|[\s,])(?:একশো|একশ|এক\s*শত|এক\s*শো)(?=$|[\s,।!?])/.test(normalized)) return 100;
 
-  const hasHalfPrefix = /সাড়ে|সাড়ে/.test(normalized);
+  // NOTE: "বার" alone means "times" (e.g. "২ বার") or weekday suffix ("শুক্রবার") — NEVER 12!
+  // Only explicit "বারো" means 12.
+  const wordMap: Array<[RegExp, number]> = [
+    [bnTokenBoundary('বারো|twelve'), 12],
+    [bnTokenBoundary('এগারো|eleven'), 11],
+    [bnTokenBoundary('পনেরো|পনের|fifteen'), 15],
+    [bnTokenBoundary('বিশ|কুড়ি|কুড়ি|twenty'), 20],
+    [bnTokenBoundary('ত্রিশ|thirty'), 30],
+    [bnTokenBoundary('পঞ্চাশ|fifty'), 50],
+    [bnTokenBoundary('দশ|ten'), 10],
+    [bnTokenBoundary('নয়|নয়|nine'), 9],
+    [bnTokenBoundary('আট|eight'), 8],
+    [bnTokenBoundary('সাত|seven'), 7],
+    [bnTokenBoundary('ছয়|ছয়|six'), 6],
+    [bnTokenBoundary('পাঁচ|পাচ|five'), 5],
+    [bnTokenBoundary('চার|four'), 4],
+    [bnTokenBoundary('তিন|three'), 3],
+    [bnTokenBoundary('দুই|দু|two'), 2],
+    [bnTokenBoundary('এক|one'), 1],
+  ];
+
+  const hasHalfPrefix = bnTokenBoundary('সাড়ে|সাড়ে').test(normalized);
   for (const [pattern, val] of wordMap) {
     if (pattern.test(normalized)) {
       if (hasThousand) return val * 1000;
@@ -412,81 +441,102 @@ function parseExplicitDateFromText(
   allowFuture: boolean
 ): { dateISO: string; cleaned: string; isExplicit: boolean; isFutureRejected?: boolean } {
   let cleaned = normalized;
+  let dateISO = todayISO;
+  let isExplicit = false;
+  let isFutureRejected = false;
 
   // ISO YYYY-MM-DD
   const isoMatch = cleaned.match(/(\d{4}-\d{2}-\d{2})/);
   if (isoMatch) {
     const candidate = isoMatch[1];
     cleaned = cleaned.replace(isoMatch[0], ' ');
-    if (!allowFuture && isFutureDate(candidate, todayISO)) {
-      return { dateISO: candidate, cleaned, isExplicit: true, isFutureRejected: true };
-    }
-    return { dateISO: candidate, cleaned, isExplicit: true };
+    dateISO = candidate;
+    isExplicit = true;
+    if (!allowFuture && isFutureDate(candidate, todayISO)) isFutureRejected = true;
   }
 
-  // Day + month name: e.g. "24 ডিসেম্বর" or "24 dec"
-  for (const [mRegex, mNum] of MONTH_NAME_TO_NUM) {
-    const dayBefore = new RegExp(`(\\d{1,2})\\s*(?:ই|শে|ঠা|লা|রা|তারিখ|তারিখে)?\\s*${mRegex.source}`);
-    const matchBefore = cleaned.match(dayBefore);
-    if (matchBefore) {
-      const dayVal = Number(matchBefore[1]);
-      if (dayVal >= 1 && dayVal <= 31) {
-        const candidate = `${todayISO.slice(0, 4)}-${mNum}-${String(dayVal).padStart(2, '0')}`;
-        cleaned = cleaned.replace(matchBefore[0], ' ');
-        if (!allowFuture && isFutureDate(candidate, todayISO)) {
-          return { dateISO: candidate, cleaned, isExplicit: true, isFutureRejected: true };
+  // Day + month name ("25 ডিসেম্বর" / "25 dec") OR month + day ("ডিসেম্বর 25" / "dec 25")
+  if (!isExplicit) {
+    for (const [mRegex, mNum] of MONTH_NAME_TO_NUM) {
+      const dayBefore = new RegExp(`(\\d{1,2})\\s*(?:ই|শে|ঠা|লা|রা|তারিখ|তারিখে|tarikh)?\\s*(?:${mRegex.source})`);
+      const matchBefore = cleaned.match(dayBefore);
+      if (matchBefore) {
+        const dayVal = Number(matchBefore[1]);
+        if (dayVal >= 1 && dayVal <= 31) {
+          const candidate = `${todayISO.slice(0, 4)}-${mNum}-${String(dayVal).padStart(2, '0')}`;
+          cleaned = cleaned.replace(matchBefore[0], ' ');
+          dateISO = candidate;
+          isExplicit = true;
+          if (!allowFuture && isFutureDate(candidate, todayISO)) isFutureRejected = true;
+          break;
         }
-        return { dateISO: candidate, cleaned, isExplicit: true };
+      }
+      const dayAfter = new RegExp(`(?:${mRegex.source})\\s*(\\d{1,2})\\s*(?:ই|শে|ঠা|লা|রা|তারিখ|তারিখে|tarikh)?`);
+      const matchAfter = cleaned.match(dayAfter);
+      if (matchAfter) {
+        const dayVal = Number(matchAfter[1]);
+        if (dayVal >= 1 && dayVal <= 31) {
+          const candidate = `${todayISO.slice(0, 4)}-${mNum}-${String(dayVal).padStart(2, '0')}`;
+          cleaned = cleaned.replace(matchAfter[0], ' ');
+          dateISO = candidate;
+          isExplicit = true;
+          if (!allowFuture && isFutureDate(candidate, todayISO)) isFutureRejected = true;
+          break;
+        }
       }
     }
   }
 
-  // Day + "তারিখ": e.g. "24 তারিখ"
-  const dayOnly = cleaned.match(/(\d{1,2})\s*(?:তারিখ|তারিখে)/);
-  if (dayOnly) {
-    const dayVal = Number(dayOnly[1]);
-    if (dayVal >= 1 && dayVal <= 31) {
-      const candidate = `${todayISO.slice(0, 7)}-${String(dayVal).padStart(2, '0')}`;
-      cleaned = cleaned.replace(dayOnly[0], ' ');
-      if (!allowFuture && isFutureDate(candidate, todayISO)) {
-        return { dateISO: candidate, cleaned, isExplicit: true, isFutureRejected: true };
+  // Day + "তারিখ" / "tarikh": e.g. "25 তারিখ" or "25 তারিখে"
+  if (!isExplicit) {
+    const dayOnly = cleaned.match(/(\d{1,2})\s*(?:তারিখ|তারিখে|tarikh|tarikhe|ই|শে|ঠা|লা|রা)(?=$|[\s,;:।!?])/i);
+    if (dayOnly) {
+      const dayVal = Number(dayOnly[1]);
+      if (dayVal >= 1 && dayVal <= 31) {
+        const candidate = `${todayISO.slice(0, 7)}-${String(dayVal).padStart(2, '0')}`;
+        cleaned = cleaned.replace(dayOnly[0], ' ');
+        dateISO = candidate;
+        isExplicit = true;
+        if (!allowFuture && isFutureDate(candidate, todayISO)) isFutureRejected = true;
       }
-      return { dateISO: candidate, cleaned, isExplicit: true };
     }
   }
 
-  if (/আগামীকাল|tomorrow/.test(cleaned)) {
+  if (!isExplicit && /আগামীকাল|tomorrow/.test(cleaned)) {
     const next = shiftDateISO(todayISO, 1);
     cleaned = cleaned.replace(/আগামীকাল|tomorrow/g, ' ');
-    if (!allowFuture) {
-      return { dateISO: next, cleaned, isExplicit: true, isFutureRejected: true };
-    }
-    return { dateISO: next, cleaned, isExplicit: true };
-  }
-
-  if (/গতকাল|yesterday/.test(cleaned)) {
+    dateISO = next;
+    isExplicit = true;
+    if (!allowFuture) isFutureRejected = true;
+  } else if (!isExplicit && /গতকাল|yesterday/.test(cleaned)) {
     cleaned = cleaned.replace(/গতকাল|yesterday/g, ' ');
-    return { dateISO: shiftDateISO(todayISO, -1), cleaned, isExplicit: true };
-  }
-
-  if (/পরশু/.test(cleaned)) {
+    dateISO = shiftDateISO(todayISO, -1);
+    isExplicit = true;
+  } else if (!isExplicit && /পরশু/.test(cleaned)) {
     const offset = allowFuture ? 2 : -2;
     cleaned = cleaned.replace(/পরশু/g, ' ');
-    return { dateISO: shiftDateISO(todayISO, offset), cleaned, isExplicit: true };
-  }
-
-  if (/কালকে|কাল\b/.test(cleaned)) {
+    dateISO = shiftDateISO(todayISO, offset);
+    isExplicit = true;
+  } else if (!isExplicit && /কালকে|কাল\b/.test(cleaned)) {
     const offset = allowFuture ? 1 : -1;
     cleaned = cleaned.replace(/কালকে|কাল\b/g, ' ');
-    return { dateISO: shiftDateISO(todayISO, offset), cleaned, isExplicit: true };
+    dateISO = shiftDateISO(todayISO, offset);
+    isExplicit = true;
+  } else if (/আজকে|আজকের|আজ(?=$|[\s,;:।!?])|today/.test(cleaned)) {
+    cleaned = cleaned.replace(/আজকে|আজকের|আজ(?=$|[\s,;:।!?])|today/g, ' ');
+    if (!isExplicit) {
+      dateISO = todayISO;
+      isExplicit = true;
+    }
   }
 
-  if (/আজকে|আজকের|আজ\b|today/.test(cleaned)) {
-    cleaned = cleaned.replace(/আজকে|আজকের|আজ\b|today/g, ' ');
-    return { dateISO: todayISO, cleaned, isExplicit: true };
-  }
+  // Always strip weekday names so "শুক্রবার"/"রবিবার" never pollute amounts or categories
+  cleaned = cleaned.replace(WEEKDAY_STRIP_REGEX, ' ').replace(/\s+/g, ' ').trim();
 
-  return { dateISO: todayISO, cleaned, isExplicit: false };
+  if (isFutureRejected) {
+    return { dateISO, cleaned, isExplicit, isFutureRejected: true };
+  }
+  return { dateISO, cleaned, isExplicit };
 }
 
 function parseExpenseCategory(normalized: string): ExpenseCategory {
@@ -509,6 +559,52 @@ function parseExpenseCategory(normalized: string): ExpenseCategory {
     return 'education';
   }
   return 'other';
+}
+
+/**
+ * Extracts itemized bazar/expense pairs from natural Bangla, Banglish, or English input:
+ * e.g. "বাজার: চাল 300, ডাল 150, তেল 200" or "চাল ৩০০ টাকা ডাল ১৫০ টাকা".
+ * Returns [] unless at least 2 distinct valid items are found.
+ */
+export function parseBazarItemList(rawText: string): XonaBazarItem[] {
+  const cleaned = toEnglishDigits(String(rawText || ''))
+    .replace(WEEKDAY_STRIP_REGEX, ' ')
+    .replace(
+      /\d{1,2}\s*(?:ই|শে|ঠা|লা|রা|তারিখ|তারিখে|tarikh)?\s*(?:জানুয়ারি|জানুয়ারি|ফেব্রুয়ারি|ফেব্রুয়ারি|মার্চ|এপ্রিল|মে|জুন|জুলাই|আগস্ট|সেপ্টেম্বর|অক্টোবর|নভেম্বর|ডিসেম্বর|january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug|september|sept|sep|october|oct|november|nov|december|dec)/gi,
+      ' '
+    )
+    .replace(
+      /^\s*(?:আজকে|আজকের|আজ|গতকাল|today|yesterday)?\s*(?:বাজার(?:ের)?(?:\s*তালিকা|\s*লিস্ট|\s*list)?|bazar(?:\s*list)?|grocery(?:\s*list)?|expense|খরচ)\s*[:\-–]?\s*/i,
+      ''
+    )
+    .trim();
+  if (!cleaned) return [];
+
+  const items: XonaBazarItem[] = [];
+  const itemPrefixStrip = /^(?:এবং|আর|and|plus|\+|,|\.|;|\||•|-)+\s*/i;
+  const currencySuffixStrip = /\s*(?:টাকা|টাকায়|টাকায়|taka|tk|bdt)\.?\s*$/i;
+
+  const pairRegex =
+    /([^0-9,;\n|+:]+?)\s+(\d+(?:\.\d{1,2})?)\s*(?:টাকা|টাকায়|টাকায়|taka|tk|bdt)?(?=$|[\s,;\n|+])/gi;
+  let match: RegExpExecArray | null;
+  while ((match = pairRegex.exec(cleaned)) !== null) {
+    const label = match[1]
+      .replace(itemPrefixStrip, '')
+      .replace(currencySuffixStrip, '')
+      .replace(/[:\-–]+$/g, '')
+      .trim();
+    const amount = roundCurrency(Number(match[2]));
+    if (
+      label.length >= 2 &&
+      Number.isFinite(amount) &&
+      amount > 0 &&
+      !DATE_TOKEN_LABEL_REGEX.test(label)
+    ) {
+      items.push({ label: label.slice(0, 40), amount });
+    }
+  }
+
+  return items.length >= 2 ? items : [];
 }
 
 function parsePaymentMethod(normalized: string): PaymentMethod {
@@ -1341,7 +1437,7 @@ export function parseXonaIntent(
   const text = (rawText || '').trim();
   if (!text) return { type: 'none' };
 
-  const normalized = toEnglishDigits(text).toLowerCase().trim();
+  const normalized = normalizeBanglishForIntent(toEnglishDigits(text).toLowerCase().trim());
 
   // RULE 1 (HIGHEST PRIORITY): GUIDE / HOW-TO questions ALWAYS route to built-in guide answers.
   // NEVER treat a guide question as an entry, clarification, or auto-navigation!
@@ -1349,8 +1445,19 @@ export function parseXonaIntent(
     return { type: 'none' };
   }
 
-  // 0. If there was a pending clarification question and the user answered concisely
-  if (pendingClarification?.pendingKind) {
+  // 0. If there was a pending clarification question and the user answered concisely.
+  //    NEVER hijack a full sentence, question, or server complaint as a clarification answer!
+  const looksLikeNewQuestionOrSentence =
+    /\?/.test(normalized) ||
+    normalized.split(/\s+/).filter(Boolean).length > 5 ||
+    /(সার্ভার|server|কাজ\s*করছে\s*না|সমস্যা|এরর|error|অ্যাপ|app|হেল্প|help|কেন|কীভাবে|কিভাবে|কী\s*হয়েছে|কি\s*হয়েছে|বুঝিনি)/.test(
+      normalized
+    );
+
+  if (
+    !looksLikeNewQuestionOrSentence &&
+    (pendingClarification?.pendingKind || pendingClarification?.pendingAmount)
+  ) {
     if (/^(না|বাতিল|বাদ|cancel|no)$/i.test(normalized)) {
       return { type: 'none' };
     }
@@ -1390,8 +1497,10 @@ export function parseXonaIntent(
       }
     }
 
-    const num = parseExactMoneyOrNumber(normalized);
-    if (num !== null && num > 0) {
+    // Strip explicit dates and weekdays BEFORE reading a follow-up number!
+    const clarifyDateInfo = parseExplicitDateFromText(normalized, snapshot.todayISO, false);
+    const num = parseExactMoneyOrNumber(clarifyDateInfo.cleaned);
+    if (kind && num !== null && num > 0) {
       const targetDate = pendingClarification.pendingDate || snapshot.todayISO;
       if (kind === 'overtime' && num <= 16) {
         const existing = snapshot.overtime.find((o) => o.date === targetDate);
@@ -2105,7 +2214,12 @@ export function parseXonaIntent(
     }
 
     const category = parseExpenseCategory(dateInfo.cleaned);
-    const amount = parseExactMoneyOrNumber(dateInfo.cleaned);
+    const bazarItems = parseBazarItemList(dateInfo.cleaned);
+    const itemsTotal =
+      bazarItems.length >= 2
+        ? roundCurrency(bazarItems.reduce((sum, item) => sum + item.amount, 0))
+        : null;
+    const amount = itemsTotal !== null && itemsTotal > 0 ? itemsTotal : parseExactMoneyOrNumber(dateInfo.cleaned);
     if (amount === null || amount <= 0) {
       return {
         type: 'clarify',
@@ -2126,6 +2240,11 @@ export function parseXonaIntent(
         Math.abs(e.amount - amount) < 0.005
     );
 
+    const itemizedSummary =
+      bazarItems.length >= 2
+        ? bazarItems.map((it) => `${it.label} ${it.amount}`).join(', ')
+        : undefined;
+
     return {
       type: 'action',
       proposal: {
@@ -2135,7 +2254,8 @@ export function parseXonaIntent(
         date: dateInfo.dateISO,
         amount: roundCurrency(amount),
         expenseCategory: category,
-        title: text.slice(0, 120),
+        ...(bazarItems.length >= 2 ? { items: bazarItems } : {}),
+        title: (itemizedSummary || text).slice(0, 120),
         notes: text,
         rawTranscript: text,
         duplicateWarningBn: dup
@@ -2154,25 +2274,40 @@ export function parseXonaIntent(
     };
   }
 
-  // 12. Bare amount with no clear type → ask ONE short clarifying question (NEVER guess!)
-  const bareAmount = parseExactMoneyOrNumber(normalized);
-  if (bareAmount !== null && bareAmount > 0 && /(টাকা|taka|tk|\d)/.test(normalized) && !/(tab|ট্যাব|কী|কিভাবে|কোথায়|কোথায়|what|how)/.test(normalized)) {
-    const dateInfo = parseExplicitDateFromText(normalized, snapshot.todayISO, false);
-    // Avoid catching pure date expressions like "২৪ ডিসেম্বর"
-    if (!dateInfo.isExplicit || parseExactMoneyOrNumber(dateInfo.cleaned) !== null) {
-      return {
-        type: 'clarify',
-        clarification: {
-          questionBn: `${formatBDT(bareAmount, 'bn')} — এটি কি খরচ, আয়, নাকি ধার হিসেবে লিখবো?`,
-          questionEn: `${formatBDT(bareAmount, 'en')} — should I save this as an expense, income, or loan?`,
-          pendingAmount: bareAmount,
-          pendingDate: dateInfo.dateISO,
-          pendingKind: 'expense',
-          quickRepliesBn: ['খরচ', 'বেতন/আয়', 'ধার নিলাম', 'ধার দিলাম'],
-          quickRepliesEn: ['Expense', 'Income', 'Borrowed', 'Lent'],
-        },
-      };
-    }
+  // 12. Bare explicit money amount with no clear type → ask ONE short clarifying question (NEVER invent a card!).
+  //     Date expressions ("25", "২৫ ডিসেম্বর", "আজ ২৫ ডিসেম্বর, শুক্রবার", "25 তারিখ") NEVER trigger a money clarification.
+  const bareDateInfo = parseExplicitDateFromText(normalized, snapshot.todayISO, false);
+  const bareMoneyText = bareDateInfo.cleaned;
+  const hasExplicitCurrencyUnit = /(টাকা|taka|tk|৳|bdt)/i.test(bareMoneyText);
+  const bareAmount = bareMoneyText ? parseExactMoneyOrNumber(bareMoneyText) : null;
+  const isPureDateLike =
+    bareDateInfo.isExplicit && !hasExplicitCurrencyUnit && bareAmount === null;
+  const isBareSmallDayNumber =
+    !hasExplicitCurrencyUnit &&
+    /^\d{1,2}$/.test(bareMoneyText.trim()) &&
+    Number(bareMoneyText.trim()) >= 1 &&
+    Number(bareMoneyText.trim()) <= 31;
+
+  if (
+    !isPureDateLike &&
+    !isBareSmallDayNumber &&
+    bareAmount !== null &&
+    bareAmount > 0 &&
+    hasExplicitCurrencyUnit &&
+    !/(tab|ট্যাব|কী|কিভাবে|কীভাবে|কোথায়|কোথায়|what|how|why|\?)/.test(normalized)
+  ) {
+    return {
+      type: 'clarify',
+      clarification: {
+        questionBn: `${formatBDT(bareAmount, 'bn')} — এটি কি খরচ, আয়, নাকি ধার হিসেবে লিখবো?`,
+        questionEn: `${formatBDT(bareAmount, 'en')} — should I save this as an expense, income, or loan?`,
+        pendingAmount: bareAmount,
+        pendingDate: bareDateInfo.dateISO,
+        // Keep pendingKind undefined so a later unrelated sentence can NEVER silently become an expense card!
+        quickRepliesBn: ['খরচ', 'বেতন/আয়', 'ধার নিলাম', 'ধার দিলাম'],
+        quickRepliesEn: ['Expense', 'Income', 'Borrowed', 'Lent'],
+      },
+    };
   }
 
   return { type: 'none' };

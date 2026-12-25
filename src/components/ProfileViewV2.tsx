@@ -26,6 +26,8 @@ import {
   Sun,
   Trash2,
   UserCheck,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import { DateInputDMY } from './DateInputDMY';
@@ -51,9 +53,15 @@ import { fetchXonaPublicClient } from '../utils/integrationsFirestoreClient';
 import {
   XONA_ASSISTANT_NAME_BN,
   XONA_VISIBILITY_EVENT,
+  XONA_VOICE_PREFS_EVENT,
+  XONA_VOICE_SPEED_OPTIONS,
   getXonaHiddenStorageKey,
+  getXonaVoicePrefsStorageKey,
   readXonaHiddenPreference,
+  readXonaVoicePrefs,
   writeXonaHiddenPreference,
+  writeXonaVoicePrefs,
+  type XonaUserVoicePrefs,
 } from '../utils/xonaGuide';
 
 interface ProfileViewV2Props {
@@ -93,9 +101,13 @@ export const ProfileViewV2: React.FC<ProfileViewV2Props> = ({
   const canonicalSalary = useMemo(() => getSalaryStructure(profile), [profile]);
   const [xonaAdminEnabled, setXonaAdminEnabled] = useState(false);
   const [xonaHidden, setXonaHidden] = useState<boolean>(() => readXonaHiddenPreference(user?.uid));
+  const [xonaVoicePrefs, setXonaVoicePrefs] = useState<XonaUserVoicePrefs>(() =>
+    readXonaVoicePrefs(user?.uid)
+  );
 
   useEffect(() => {
     setXonaHidden(readXonaHiddenPreference(user?.uid));
+    setXonaVoicePrefs(readXonaVoicePrefs(user?.uid));
     let cancelled = false;
     const syncAdminConfig = async () => {
       try {
@@ -118,19 +130,30 @@ export const ProfileViewV2: React.FC<ProfileViewV2Props> = ({
         );
       }
     };
+    const onVoicePrefsEvent = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ userId?: string; prefs?: XonaUserVoicePrefs }>).detail;
+      if (!detail || detail.userId === (user?.uid || 'guest')) {
+        setXonaVoicePrefs(detail?.prefs || readXonaVoicePrefs(user?.uid));
+      }
+    };
     const onStorage = (evt: StorageEvent) => {
       if (evt.key === getXonaHiddenStorageKey(user?.uid)) {
         setXonaHidden(readXonaHiddenPreference(user?.uid));
+      }
+      if (evt.key === getXonaVoicePrefsStorageKey(user?.uid)) {
+        setXonaVoicePrefs(readXonaVoicePrefs(user?.uid));
       }
     };
 
     window.addEventListener('shromik-xona-config-updated', onConfigUpdated);
     window.addEventListener(XONA_VISIBILITY_EVENT, onVisibilityEvent);
+    window.addEventListener(XONA_VOICE_PREFS_EVENT, onVoicePrefsEvent);
     window.addEventListener('storage', onStorage);
     return () => {
       cancelled = true;
       window.removeEventListener('shromik-xona-config-updated', onConfigUpdated);
       window.removeEventListener(XONA_VISIBILITY_EVENT, onVisibilityEvent);
+      window.removeEventListener(XONA_VOICE_PREFS_EVENT, onVoicePrefsEvent);
       window.removeEventListener('storage', onStorage);
     };
   }, [user?.uid]);
@@ -148,6 +171,31 @@ export const ProfileViewV2: React.FC<ProfileViewV2Props> = ({
         ? 'জোনা বাটন আবার চালু করা হয়েছে।'
         : 'Xona button is visible again.'
     );
+  };
+
+  const handleToggleXonaVoice = () => {
+    const next = writeXonaVoicePrefs(user?.uid, {
+      ...xonaVoicePrefs,
+      enabled: !xonaVoicePrefs.enabled,
+    });
+    setXonaVoicePrefs(next);
+    onShowNotice(
+      next.enabled
+        ? isBn
+          ? 'জোনার ভয়েস উত্তর চালু হয়েছে।'
+          : 'Xona voice replies turned ON.'
+        : isBn
+        ? 'জোনার ভয়েস উত্তর বন্ধ করা হয়েছে।'
+        : 'Xona voice replies turned OFF.'
+    );
+  };
+
+  const handleSelectXonaVoiceRate = (rate: number) => {
+    const next = writeXonaVoicePrefs(user?.uid, {
+      ...xonaVoicePrefs,
+      rate,
+    });
+    setXonaVoicePrefs(next);
   };
 
   // Email masking state for Hero ID card & exported ID image
@@ -1155,6 +1203,77 @@ export const ProfileViewV2: React.FC<ProfileViewV2Props> = ({
                 {!xonaHidden ? (isBn ? 'চালু' : 'ON') : isBn ? 'বন্ধ' : 'OFF'}
               </span>
             </button>
+          )}
+
+          {/* Xona Voice ON/OFF + Speed Settings (synced with Xona widget) */}
+          {xonaAdminEnabled && (
+            <div className="py-2.5 space-y-2.5">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={xonaVoicePrefs.enabled}
+                data-testid="profile-setting-xona-voice-toggle"
+                onClick={handleToggleXonaVoice}
+                className="w-full min-h-[52px] flex items-center justify-between gap-3 text-left cursor-pointer"
+              >
+                <span className="flex items-center gap-3 min-w-0">
+                  {xonaVoicePrefs.enabled ? (
+                    <Volume2 className="w-5 h-5 text-[#059669] shrink-0" aria-hidden="true" />
+                  ) : (
+                    <VolumeX className="w-5 h-5 text-slate-400 shrink-0" aria-hidden="true" />
+                  )}
+                  <span className="min-w-0">
+                    <span className="block text-[15px] font-semibold text-[#1F2937] dark:text-slate-100">
+                      {isBn ? 'জোনার কণ্ঠ (ভয়েস উত্তর)' : 'Xona Voice Replies'}
+                    </span>
+                    <span className="block text-[12.5px] text-slate-500 dark:text-slate-400">
+                      {isBn
+                        ? xonaVoicePrefs.enabled
+                          ? 'উত্তরগুলো বাংলা নারী কণ্ঠে শোনা যাবে'
+                          : 'শুধু লেখা দেখা যাবে, কণ্ঠ বন্ধ আছে'
+                        : xonaVoicePrefs.enabled
+                        ? 'Spoken replies are enabled'
+                        : 'Text only — voice playback is muted'}
+                    </span>
+                  </span>
+                </span>
+                <span
+                  className={`px-3 py-1.5 rounded-full text-[13.5px] font-bold whitespace-nowrap shrink-0 transition-colors ${
+                    xonaVoicePrefs.enabled
+                      ? 'bg-[#059669] text-white'
+                      : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  {xonaVoicePrefs.enabled ? (isBn ? 'চালু' : 'ON') : isBn ? 'বন্ধ' : 'OFF'}
+                </span>
+              </button>
+
+              <div className="pl-8 space-y-1.5">
+                <p className="text-[12.5px] font-semibold text-slate-600 dark:text-slate-300">
+                  {isBn ? 'কণ্ঠের গতি' : 'Voice Speed'}
+                </p>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {XONA_VOICE_SPEED_OPTIONS.map((opt) => {
+                    const active = Math.abs(xonaVoicePrefs.rate - opt.value) < 0.01;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        data-testid={`profile-xona-speed-${String(opt.value).replace('.', '_')}`}
+                        onClick={() => handleSelectXonaVoiceRate(opt.value)}
+                        className={`min-h-[44px] px-2 rounded-xl text-[12px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                          active
+                            ? 'bg-[#064E3B] text-white shadow-xs'
+                            : 'bg-[#ECFDF5] dark:bg-slate-800 text-[#064E3B] dark:text-slate-200 border border-[#D1FAE5] dark:border-slate-700'
+                        }`}
+                      >
+                        {isBn ? opt.labelBn : opt.labelEn}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
           )}
         </div>
       </section>

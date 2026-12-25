@@ -11,12 +11,19 @@ import {
   XONA_DEFAULT_VOICE,
   XONA_DEFAULT_WORKER_URL,
   XONA_DAILY_WORKER_LIMIT,
+  XONA_DEFAULT_MAX_RETRIES,
+  XONA_DEFAULT_RETRY_DELAYS_MS,
+  XONA_FALLBACK_MODEL,
+  XONA_PRIMARY_MODEL,
   XONA_UNKNOWN_REPLY_BN,
   XONA_UNKNOWN_REPLY_EN,
   XONA_VOICE_OPTIONS,
   XONA_WORKER_DOWN_REPLY_BN,
   XONA_WORKER_DOWN_REPLY_EN,
+  XONA_WORKER_MODELS,
   answerXonaFromInAppGuide,
+  fetchWithXonaRetry,
+  sanitizeXonaErrorForUser,
   type XonaAdminStatus,
   type XonaPublicConfig,
   type XonaVoiceProfileId,
@@ -343,16 +350,33 @@ export async function testXonaConnection(
       ? ((await resp.json().catch(() => null)) as { ok?: boolean; service?: string; gemini?: boolean } | null)
       : null;
 
-    if (resp.ok && (!healthData || healthData.ok !== false)) {
+    if (resp.ok && healthData?.ok !== false && healthData?.gemini !== false) {
       cfg.lastTestStatus = 'ok';
-      const aiNoteBn = healthData?.gemini === true ? ' (Gemini সক্রিয়)' : '';
-      const aiNoteEn = healthData?.gemini === true ? ' (Gemini ready)' : '';
+      const activeModel =
+        typeof (healthData as { model?: unknown } | null)?.model === 'string'
+          ? ` • ${String((healthData as { model?: string }).model)}`
+          : '';
+      const aiNoteBn = healthData?.gemini === true ? ` (Gemini সক্রিয়${activeModel})` : '';
+      const aiNoteEn = healthData?.gemini === true ? ` (Gemini ready${activeModel})` : '';
       cfg.lastTestMessageBn = `জোনা Worker সংযোগ সফল হয়েছে (HTTP ${resp.status})${aiNoteBn}।`;
       cfg.lastTestMessageEn = `Xona Worker connected (HTTP ${resp.status})${aiNoteEn}.`;
       pushAudit(state, {
         action: 'connection_tested',
         actorUid,
         outcome: 'ok',
+        summaryBn: cfg.lastTestMessageBn,
+        summaryEn: cfg.lastTestMessageEn,
+      });
+    } else if (resp.ok && healthData?.gemini === false) {
+      cfg.lastTestStatus = 'failed';
+      cfg.lastTestMessageBn =
+        'Worker চালু আছে, কিন্তু Gemini সেবা এখন উপলব্ধ নয়। তবে অ্যাপের অফলাইন গাইড ও হিসাব চালু আছে।';
+      cfg.lastTestMessageEn =
+        'Worker is reachable, but Gemini is currently unavailable. Offline app guides and entries remain active.';
+      pushAudit(state, {
+        action: 'connection_tested',
+        actorUid,
+        outcome: 'error',
         summaryBn: cfg.lastTestMessageBn,
         summaryEn: cfg.lastTestMessageEn,
       });
@@ -386,6 +410,28 @@ export async function testXonaConnection(
 }
 
 /**
+ * Accurate non-secret health payload for GET /api/xona/health.
+ */
+export function buildXonaHealthResponse(state: XonaRuntimeState) {
+  const workerConfigured = Boolean(
+    state.config.apiBaseUrl && isSafeHttpsGatewayUrl(state.config.apiBaseUrl)
+  );
+  return {
+    ok: true,
+    enabled: state.config.enabled,
+    workerConfigured,
+    offlineGuideReady: true,
+    models: [...XONA_WORKER_MODELS],
+    primaryModel: XONA_PRIMARY_MODEL,
+    fallbackModel: XONA_FALLBACK_MODEL,
+    lastTestStatus: state.config.lastTestStatus,
+    lastTestMessageBn: state.config.lastTestMessageBn,
+    lastTestMessageEn: state.config.lastTestMessageEn,
+    lastTestedAt: state.config.lastTestedAt,
+  };
+}
+
+/**
  * Generates a grounded reply from Xona (জোনা):
  * 1. If forceWorker is false, checks app's own deterministic grounded guide first
  *    (so common questions do not hit the Cloudflare Worker unnecessarily).
@@ -406,6 +452,8 @@ export async function generateXonaReply(
     userId?: string | null;
     userEmail?: string | null;
     skipLocalGuide?: boolean;
+    retryDelaysMs?: readonly number[];
+    timeoutMs?: number;
   }
 ): Promise<{
   ok: true;
@@ -413,6 +461,9 @@ export async function generateXonaReply(
   matchedTabId: string | null;
   isUnknown: boolean;
   source: 'in_app_guide' | 'external_xona' | 'honest_fallback' | 'daily_limit' | 'worker_error';
+  retriedCount?: number;
+  usedModel?: string;
+  retryableError?: boolean;
 }> {
   const inputType: XonaInputType = input.inputType === 'voice' ? 'voice' : 'chat';
   const local = answerXonaFromInAppGuide(input);
@@ -437,7 +488,7 @@ export async function generateXonaReply(
       summaryBn: `জোনা অ্যাপ গাইড থেকে উত্তর দিয়েছে (ট্যাব: ${input.activeTab})।`,
       summaryEn: `Xona answered from in-app guide (tab: ${input.activeTab}).`,
     });
-    return { ok: true, ...local, source: 'in_app_guide' };
+    return { ok: true, ...local, source: 'in_app_guide', retriedCount: 0 };
   }
 
   const workerUrl =
@@ -466,25 +517,42 @@ export async function generateXonaReply(
         matchedTabId: null,
         isUnknown: false,
         source: 'daily_limit',
+        retriedCount: 0,
       };
     }
 
-    try {
-      const resp = await fetch(`${workerUrl}/xona/chat`, {
+    const fetchRes = await fetchWithXonaRetry({
+      url: `${workerUrl}/xona/chat`,
+      init: {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Accept: 'application/json',
         },
-        body: JSON.stringify({
+      },
+      getBodyForAttempt: (_attempt, model) =>
+        JSON.stringify({
           message: input.question.slice(0, 600),
+          lang: input.lang,
+          model,
+          fallbackModel: XONA_FALLBACK_MODEL,
         }),
-        signal: AbortSignal.timeout(12000),
-      });
+      maxRetries: XONA_DEFAULT_MAX_RETRIES,
+      retryDelaysMs: input.retryDelaysMs ?? XONA_DEFAULT_RETRY_DELAYS_MS,
+      timeoutMs: input.timeoutMs ?? 9000,
+    });
 
-      if (resp.ok) {
-        const data = (await resp.json().catch(() => ({}))) as { reply?: string };
-        if (typeof data.reply === 'string' && data.reply.trim()) {
+    if (fetchRes.response && fetchRes.response.ok) {
+      const data = (await fetchRes.response.json().catch(() => ({}))) as {
+        reply?: string;
+        model?: string;
+      };
+      if (typeof data.reply === 'string' && data.reply.trim()) {
+        const cleanReply = sanitizeXonaErrorForUser(data.reply.trim(), input.lang);
+        const lookedLikeError =
+          cleanReply === (input.lang === 'bn' ? XONA_WORKER_DOWN_REPLY_BN : XONA_WORKER_DOWN_REPLY_EN) &&
+          data.reply.trim() !== cleanReply;
+        if (!lookedLikeError) {
           state.dailyWorkerCounts[userKey] = usedToday + 1;
           recordXonaUsageEvent(state, {
             id: input.eventId,
@@ -503,8 +571,8 @@ export async function generateXonaReply(
             action: 'chat_answered',
             actorUid: 'worker_external',
             outcome: 'ok',
-            summaryBn: `জোনা Worker থেকে উত্তর দিয়েছে (ট্যাব: ${input.activeTab})।`,
-            summaryEn: `Xona answered via Cloudflare Worker (tab: ${input.activeTab}).`,
+            summaryBn: `জোনা Worker থেকে উত্তর দিয়েছে (ট্যাব: ${input.activeTab}, মডেল: ${data.model || fetchRes.usedModel})।`,
+            summaryEn: `Xona answered via Cloudflare Worker (tab: ${input.activeTab}, model: ${data.model || fetchRes.usedModel}).`,
           });
           return {
             ok: true,
@@ -512,56 +580,45 @@ export async function generateXonaReply(
             matchedTabId: null,
             isUnknown: false,
             source: 'external_xona',
+            retriedCount: fetchRes.retriedCount,
+            usedModel: typeof data.model === 'string' && data.model.trim() ? data.model.trim() : fetchRes.usedModel,
+            retryableError: false,
           };
         }
       }
-
-      // Worker returned HTTP error (e.g. 502) — honest retry message, never break app
-      recordXonaUsageEvent(state, {
-        id: input.eventId,
-        userId: input.userId,
-        userEmail: input.userEmail,
-        inputType,
-        actionCategory: classifyXonaActionCategory({
-          activeTab: input.activeTab,
-          hintText: input.question,
-          isUnknown: true,
-        }),
-        activeTab: input.activeTab,
-        result: 'failed',
-      });
-      pushAudit(state, {
-        action: 'chat_answered',
-        actorUid: 'worker_external',
-        outcome: 'error',
-        summaryBn: `জোনা Worker HTTP ${resp.status} উত্তর দিয়েছে (ট্যাব: ${input.activeTab})।`,
-        summaryEn: `Xona Worker returned HTTP ${resp.status} (tab: ${input.activeTab}).`,
-      });
-      return {
-        ok: true,
-        reply: input.lang === 'bn' ? XONA_WORKER_DOWN_REPLY_BN : XONA_WORKER_DOWN_REPLY_EN,
-        matchedTabId: null,
-        isUnknown: true,
-        source: 'worker_error',
-      };
-    } catch {
-      recordXonaUsageEvent(state, {
-        id: input.eventId,
-        userId: input.userId,
-        userEmail: input.userEmail,
-        inputType,
-        actionCategory: 'unknown',
-        activeTab: input.activeTab,
-        result: 'failed',
-      });
-      return {
-        ok: true,
-        reply: input.lang === 'bn' ? XONA_WORKER_DOWN_REPLY_BN : XONA_WORKER_DOWN_REPLY_EN,
-        matchedTabId: null,
-        isUnknown: true,
-        source: 'worker_error',
-      };
     }
+
+    // Worker returned error or timed out after retries — friendly sanitized reply, never raw English error
+    recordXonaUsageEvent(state, {
+      id: input.eventId,
+      userId: input.userId,
+      userEmail: input.userEmail,
+      inputType,
+      actionCategory: classifyXonaActionCategory({
+        activeTab: input.activeTab,
+        hintText: input.question,
+        isUnknown: true,
+      }),
+      activeTab: input.activeTab,
+      result: 'failed',
+    });
+    pushAudit(state, {
+      action: 'chat_answered',
+      actorUid: 'worker_external',
+      outcome: 'error',
+      summaryBn: `জোনা Worker উত্তর দিতে পারেনি (চেষ্টা: ${fetchRes.attempts}, অবস্থা: ${fetchRes.lastStatus ?? 'timeout'})।`,
+      summaryEn: `Xona Worker unavailable after ${fetchRes.attempts} attempts (status: ${fetchRes.lastStatus ?? 'timeout'}).`,
+    });
+    return {
+      ok: true,
+      reply: input.lang === 'bn' ? XONA_WORKER_DOWN_REPLY_BN : XONA_WORKER_DOWN_REPLY_EN,
+      matchedTabId: null,
+      isUnknown: true,
+      source: 'worker_error',
+      retriedCount: fetchRes.retriedCount,
+      usedModel: fetchRes.usedModel,
+      retryableError: true,
+    };
   }
 
   recordXonaUsageEvent(state, {

@@ -3,6 +3,7 @@ import test from 'node:test';
 import type { WorkerProfile } from '../types';
 import {
   formatProposalConfirmQuestion,
+  parseBazarItemList,
   parseExactMoneyOrNumber,
   parseXonaIntent,
   type XonaDataSnapshot,
@@ -551,3 +552,152 @@ test('Prompt 60: real-data queries return structured table, progress bar, and mi
   assert.ok(att.richBlocks?.some((b) => b.type === 'table'));
   assert.ok(att.richBlocks?.some((b) => b.type === 'progress'));
 });
+
+test('Prompt 62: Banglish and English intents match action/query/guide with mirrored card language', () => {
+  const snap = makeEmptySnapshot();
+  snap.profile.basicSalary = 15000;
+  snap.profile.grossSalary = 20000;
+
+  // Banglish guide -> 'none' (never entry, never navigate)
+  const banglishGuide = parseXonaIntent('hajira tab kivabe kaj korbo?', snap);
+  assert.equal(banglishGuide.type, 'none');
+
+  // Banglish overtime -> action confirm card with verbatim transcript (mirrors to 'bn')
+  const banglishOt = parseXonaIntent('ajke 2 ghonta overtime', snap);
+  assert.equal(banglishOt.type, 'action');
+  assert.equal(banglishOt.proposal.kind, 'overtime');
+  assert.equal(banglishOt.proposal.hours, 2);
+  assert.equal(banglishOt.proposal.rawTranscript, 'ajke 2 ghonta overtime');
+
+  // Banglish expense -> food expense confirm card
+  const banglishBazar = parseXonaIntent('bazar 500 taka', snap);
+  assert.equal(banglishBazar.type, 'action');
+  assert.equal(banglishBazar.proposal.kind, 'expense');
+  assert.equal(banglishBazar.proposal.expenseCategory, 'food');
+  assert.equal(banglishBazar.proposal.amount, 500);
+
+  // Banglish salary query -> query with Bangla & English replies
+  const banglishSal = parseXonaIntent('amar beton koto?', snap);
+  assert.equal(banglishSal.type, 'query');
+  assert.equal(banglishSal.hasData, true);
+
+  // Banglish navigate -> opens Attendance
+  const banglishNav = parseXonaIntent('hajira tab kholo', snap);
+  assert.equal(banglishNav.type, 'navigate');
+  assert.equal(banglishNav.target.tab, 'attendance');
+
+  // English overtime -> action confirm card with verbatim English transcript (mirrors to 'en')
+  const enOt = parseXonaIntent('Today 2 hours overtime', snap);
+  assert.equal(enOt.type, 'action');
+  assert.equal(enOt.proposal.kind, 'overtime');
+  assert.equal(enOt.proposal.hours, 2);
+  assert.equal(enOt.proposal.rawTranscript, 'Today 2 hours overtime');
+});
+
+test('Prompt 63: itemized bazar list parses rows and computes exact total while single bazar keeps clean card', () => {
+  const snap = makeEmptySnapshot();
+
+  const bnItems = parseBazarItemList('বাজার: চাল ৩০০, ডাল ১৫০, তেল ২০০');
+  assert.equal(bnItems.length, 3);
+  assert.deepEqual(bnItems, [
+    { label: 'চাল', amount: 300 },
+    { label: 'ডাল', amount: 150 },
+    { label: 'তেল', amount: 200 },
+  ]);
+
+  const bazarProposal = parseXonaIntent('বাজার: চাল ৩০০, ডাল ১৫০, তেল ২০০', snap);
+  assert.equal(bazarProposal.type, 'action');
+  assert.equal(bazarProposal.proposal.kind, 'expense');
+  assert.equal(bazarProposal.proposal.expenseCategory, 'food');
+  assert.equal(bazarProposal.proposal.amount, 650);
+  assert.equal(bazarProposal.proposal.items?.length, 3);
+
+  // Spoken multi-item without commas
+  const spokenItems = parseBazarItemList('চাল ৩০০ টাকা ডাল ১৫০.৫০ টাকা');
+  assert.equal(spokenItems.length, 2);
+  assert.equal(spokenItems[1].amount, 150.5);
+
+  // Single bazar expense keeps clean single-amount card without items array
+  const singleBazar = parseXonaIntent('বাজার ৫০০ টাকা', snap);
+  assert.equal(singleBazar.type, 'action');
+  assert.equal(singleBazar.proposal.amount, 500);
+  assert.equal(singleBazar.proposal.items, undefined);
+});
+
+test('Prompt 66: Friday/date/weekday NEVER invent 12 taka or phantom expense cards; overtime/expense/date/bazar stay strictly distinct', () => {
+  const snap = makeEmptySnapshot();
+  snap.todayISO = '2026-12-25'; // Friday
+
+  // 1. Exact owner repro: weekdays containing "বার" NEVER parse as 12 taka!
+  assert.equal(parseExactMoneyOrNumber('আজ ২৫ ডিসেম্বর শুক্রবার'), 25); // before date strip, 25 (NOT 12!)
+  assert.equal(parseExactMoneyOrNumber('শুক্রবার'), null);
+  assert.equal(parseExactMoneyOrNumber('আজ শুক্রবার'), null);
+  assert.equal(parseExactMoneyOrNumber('বৃহস্পতিবার'), null);
+  assert.equal(parseExactMoneyOrNumber('রবিবার'), null);
+  assert.equal(parseExactMoneyOrNumber('একমাত্র আমার সাথে বিচার'), null); // strict Bangla word boundaries
+  assert.equal(parseExactMoneyOrNumber('২ বার'), 2); // NOT 12
+
+  // 2. Date-only expressions NEVER create an action card or money clarification
+  for (const dateOnlyText of [
+    '২৫',
+    '২৫ তারিখ',
+    '২৫ ডিসেম্বর',
+    'ডিসেম্বর ২৫',
+    'আজ ২৫ ডিসেম্বর শুক্রবার',
+    'শুক্রবার',
+    '25 dec',
+  ]) {
+    const res = parseXonaIntent(dateOnlyText, snap);
+    assert.notEqual(res.type, 'action', `Date-only "${dateOnlyText}" must NEVER create an action card`);
+    assert.notEqual(res.type, 'clarify', `Date-only "${dateOnlyText}" must NEVER ask money clarification`);
+  }
+
+  // 3. Stale bare-amount/expense clarification MUST NOT turn "আজ ২৫ ডিসেম্বর শুক্রবার" into 12 taka expense!
+  const staleExpenseClarify = {
+    questionBn: 'কত টাকা খরচ হয়েছে?',
+    questionEn: 'How much did you spend?',
+    pendingKind: 'expense' as const,
+    pendingDate: '2026-12-25',
+    pendingCategory: 'other' as const,
+  };
+  const afterStaleDate = parseXonaIntent('আজ ২৫ ডিসেম্বর শুক্রবার', snap, staleExpenseClarify);
+  assert.notEqual(afterStaleDate.type, 'action');
+
+  const afterStaleComplaint = parseXonaIntent('সার্ভার কাজ করছে না কেন?', snap, staleExpenseClarify);
+  assert.equal(afterStaleComplaint.type, 'none');
+
+  // 4. Bare amount clarification leaves pendingKind undefined (never assumes expense)
+  const bare500 = parseXonaIntent('৫০০ টাকা', snap);
+  assert.equal(bare500.type, 'clarify');
+  assert.equal(bare500.clarification.pendingAmount, 500);
+  assert.equal(bare500.clarification.pendingKind, undefined);
+
+  // 5. Overtime hours vs Expense taka vs Date vs Bazar items stay distinct
+  const ot = parseXonaIntent('২৫ ডিসেম্বর ৩ ঘণ্টা ওভারটাইম', snap);
+  assert.equal(ot.type, 'action');
+  assert.equal(ot.proposal.kind, 'overtime');
+  assert.equal(ot.proposal.date, '2026-12-25');
+  assert.equal(ot.proposal.hours, 3);
+
+  const exp = parseXonaIntent('আজ ২৫ ডিসেম্বর শুক্রবার রিকশা ভাড়া ৬০ টাকা', snap);
+  assert.equal(exp.type, 'action');
+  assert.equal(exp.proposal.kind, 'expense');
+  assert.equal(exp.proposal.date, '2026-12-25');
+  assert.equal(exp.proposal.expenseCategory, 'transport');
+  assert.equal(exp.proposal.amount, 60);
+
+  const bazarWithDate = parseXonaIntent('আজ ২৫ ডিসেম্বর শুক্রবার বাজার: চাল ৩০০, ডাল ১৫০', snap);
+  assert.equal(bazarWithDate.type, 'action');
+  assert.equal(bazarWithDate.proposal.kind, 'expense');
+  assert.equal(bazarWithDate.proposal.expenseCategory, 'food');
+  assert.equal(bazarWithDate.proposal.items?.length, 2);
+  assert.equal(bazarWithDate.proposal.amount, 450);
+
+  // 6. Expense keyword with NO amount ("আজ শুক্রবার খরচ") asks instead of inventing 12 taka!
+  const noAmtFriExp = parseXonaIntent('আজ শুক্রবার খরচ', snap);
+  assert.equal(noAmtFriExp.type, 'clarify');
+  assert.equal(noAmtFriExp.clarification.pendingKind, 'expense');
+});
+
+
+
