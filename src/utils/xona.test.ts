@@ -6,9 +6,13 @@ import {
   XONA_TAB_GUIDES,
   XONA_UNKNOWN_REPLY_BN,
   answerXonaFromInAppGuide,
+  detectXonaReplyLanguage,
+  isXonaGuideQuestion,
+  isXonaNavStubReply,
   normalizeTextForXonaTts,
   pickXonaFemaleVoice,
   resolveActiveXonaGuide,
+  resolveGuideNavTarget,
 } from './xonaGuide.ts';
 import {
   buildXonaAdminStatus,
@@ -215,3 +219,41 @@ test('Soft female voice picker prefers matching Bengali female voices', () => {
   const picked = pickXonaFemaleVoice(fakeVoices, 'soft_female_bn');
   assert.equal(picked?.name, 'Bangla Female Natural');
 });
+
+test('Prompt 56: guide answers return grounded Bangla step-by-step text, match question language, reject nav stubs, and map optional open buttons', () => {
+  const cases: Array<[string, string, string]> = [
+    ['হাজিরা tab-এ কীভাবে কাজ করবো?', 'attendance', 'হাজিরা'],
+    ['বেতন tab-এ কীভাবে কাজ করবো?', 'salary', 'বেতন'],
+    ['হিসাব tab-এ কীভাবে কাজ করবো?', 'expenses', 'হিসাব'],
+  ];
+
+  for (const [question, expectedTabId, expectedLabel] of cases) {
+    assert.equal(isXonaGuideQuestion(question), true);
+    assert.equal(detectXonaReplyLanguage(question, 'en'), 'bn');
+
+    const ans = answerXonaFromInAppGuide({
+      question,
+      activeTab: 'dashboard',
+      lang: 'bn',
+    });
+    assert.equal(ans.isUnknown, false);
+    assert.equal(ans.matchedTabId, expectedTabId);
+    assert.ok(ans.reply.includes(expectedLabel));
+    assert.ok(ans.reply.includes('ধাপে ধাপে'));
+    assert.ok(ans.reply.includes('উদাহরণ'));
+    assert.equal(isXonaNavStubReply(ans.reply), false);
+
+    const navTarget = resolveGuideNavTarget(ans.matchedTabId);
+    assert.equal(navTarget?.tab, expectedTabId);
+    assert.ok(navTarget?.labelBn.includes(expectedLabel));
+  }
+
+  assert.equal(detectXonaReplyLanguage('How do I use attendance?', 'bn'), 'en');
+  assert.equal(isXonaNavStubReply('Opened Attendance.'), true);
+  assert.equal(isXonaNavStubReply('হাজিরা ট্যাব খুলে দিলাম।'), true);
+  assert.equal(
+    isXonaNavStubReply('হাজিরা ট্যাবে তারিখ বেছে উপস্থিত/অনুপস্থিত/ছুটি নির্বাচন করে সংরক্ষণ করুন।'),
+    false
+  );
+});
+

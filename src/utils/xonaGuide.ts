@@ -158,15 +158,15 @@ export const XONA_TAB_GUIDES: XonaTabGuide[] = [
       'Attendance tracks your daily present, absent, late, holiday, approved leave, and shift status.',
     stepsBn: [
       'ক্যালেন্ডার বা তালিকা থেকে নির্দিষ্ট তারিখ বেছে নিন।',
-      'উপস্থিত, অনুপস্থিত, দেরি বা ছুটির সঠিক অবস্থা নির্বাচন করুন।',
-      'প্রোফাইলে হাজিরা বোনাসের নিয়ম সেট করা থাকলে উপস্থিতির ভিত্তিতে বোনাস হিসাব হবে।',
+      'উপস্থিত, অনুপস্থিত, দেরি বা ছুটির সঠিক অবস্থা নির্বাচন করে "সংরক্ষণ করুন" চাপুন।',
+      'কোনো দিনের তথ্য বদলাতে সেই তারিখে আবার ট্যাপ করে এডিট ও সেভ করুন; প্রোফাইলের নিয়ম অনুযায়ী হাজিরা বোনাস হিসাব হবে।',
     ],
     stepsEn: [
       'Pick a date from the calendar or list.',
-      'Select present, absent, late, holiday, or approved leave.',
-      'Attendance bonus follows the rules you saved in your profile.',
+      'Select present, absent, late, holiday, or approved leave and tap Save.',
+      'To edit a day, tap that date again, update it, and save; attendance bonus follows your profile rules.',
     ],
-    exampleBn: 'উদাহরণ: শুক্রবার সাপ্তাহিক ছুটি হিসেবে চিহ্নিত করুন, আর অফিস থেকে ছুটি পেলে "অনুমোদিত ছুটি" বেছে নিন।',
+    exampleBn: 'উদাহরণ: শুক্রবার সাপ্তাহিক ছুটি হিসেবে চিহ্নিত করুন, আর অফিস থেকে ছুটি পেলে "অনুমোদিত ছুটি" বেছে সংরক্ষণ করুন।',
     exampleEn: 'Example: Mark your weekly day off as Weekly Holiday and approved days off as Approved Leave.',
     quickChipsBn: ['এই tab-এ কী করবো?', 'ছুটি কীভাবে যোগ করবো?', 'হাজিরা বোনাস কীভাবে দেখবো?'],
     quickChipsEn: ['What can I do on this tab?', 'How do I mark leave?', 'How does attendance bonus work?'],
@@ -707,6 +707,84 @@ export function answerXonaFromInAppGuide(params: {
     matchedTabId: null,
     isUnknown: true,
   };
+}
+
+/** Detects reply language from the user's own question (Bangla script -> Bangla, English only -> English). */
+export function detectXonaReplyLanguage(
+  question: string,
+  fallbackLang: 'bn' | 'en' = 'bn'
+): 'bn' | 'en' {
+  const text = String(question || '').trim();
+  if (/[\u0980-\u09FF]/.test(text)) return 'bn';
+  if (/[A-Za-z]/.test(text)) return 'en';
+  return fallbackLang;
+}
+
+/** True when a user is asking a how-to / guide question (never auto-navigate on these). */
+export function isXonaGuideQuestion(question: string): boolean {
+  const q = String(question || '').trim().toLowerCase();
+  return /(কীভাবে|কিভাবে|কেমনে|কী\s*করব|কি\s*করব|কী\s*কাজ|কি\s*কাজ|কাজ\s*করব|ব্যবহার|বুঝাও|শিখাও|জানতে\s*চাই|ব্যাখ্যা|কী\s*হয়|কি\s*হয়|কী\s*হয়|কি\s*হয়|how\s*to|how\s*do|how\s*can|how\s*does|what\s*(?:is|does|can)|explain|tutorial|guide|\?)/.test(
+    q
+  );
+}
+
+/** Rejects short navigation stubs such as "Opened Attendance." so they are never treated or cached as guide answers. */
+export function isXonaNavStubReply(reply: string): boolean {
+  const clean = String(reply || '').trim();
+  if (!clean) return true;
+  if (clean.length < 48 && /^(opened|navigated|going to|went to)\b/i.test(clean)) return true;
+  if (clean.length < 48 && /(ট্যাব খুলে দিলাম|খুলে দিলাম)/.test(clean)) return true;
+  return false;
+}
+
+/** Maps a guide ID to an optional "খুলুন / Open" button target (never triggers auto-navigation). */
+export function resolveGuideNavTarget(
+  tabId: string | null | undefined
+): {
+  tab: NavTab;
+  sub?: MoreSubView;
+  labelBn: string;
+  labelEn: string;
+} | undefined {
+  if (!tabId) return undefined;
+  const guide = XONA_TAB_GUIDES.find((g) => g.id === tabId);
+  if (!guide) return undefined;
+  switch (tabId) {
+    case 'dashboard':
+      return { tab: 'dashboard', labelBn: guide.labelBn, labelEn: guide.labelEn };
+    case 'attendance':
+      return { tab: 'attendance', labelBn: guide.labelBn, labelEn: guide.labelEn };
+    case 'overtime':
+      return { tab: 'overtime', labelBn: guide.labelBn, labelEn: guide.labelEn };
+    case 'salary':
+      return { tab: 'salary', labelBn: guide.labelBn, labelEn: guide.labelEn };
+    case 'expenses':
+      return { tab: 'expenses', labelBn: guide.labelBn, labelEn: guide.labelEn };
+    case 'more':
+      return { tab: 'more', sub: 'menu', labelBn: guide.labelBn, labelEn: guide.labelEn };
+    case 'personal_loans':
+      return { tab: 'expenses', sub: 'personal_loans', labelBn: guide.labelBn, labelEn: guide.labelEn };
+    case 'calculator':
+      return { tab: 'more', sub: 'calculator', labelBn: guide.labelBn, labelEn: guide.labelEn };
+    case 'documents':
+      return { tab: 'more', sub: 'documents', labelBn: guide.labelBn, labelEn: guide.labelEn };
+    case 'reports':
+      return { tab: 'more', sub: 'reports', labelBn: guide.labelBn, labelEn: guide.labelEn };
+    case 'subscriptions':
+      return { tab: 'more', sub: 'subscriptions', labelBn: guide.labelBn, labelEn: guide.labelEn };
+    case 'contacts':
+      return { tab: 'more', sub: 'contacts', labelBn: guide.labelBn, labelEn: guide.labelEn };
+    case 'factory':
+      return { tab: 'more', sub: 'factory', labelBn: guide.labelBn, labelEn: guide.labelEn };
+    case 'alarm':
+      return { tab: 'more', sub: 'alarm', labelBn: guide.labelBn, labelEn: guide.labelEn };
+    case 'support':
+      return { tab: 'more', sub: 'support', labelBn: guide.labelBn, labelEn: guide.labelEn };
+    case 'profile':
+      return { tab: 'more', sub: 'profile', labelBn: guide.labelBn, labelEn: guide.labelEn };
+    default:
+      return undefined;
+  }
 }
 
 /**

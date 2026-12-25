@@ -612,13 +612,23 @@ function extractLoanPerson(text: string): string {
 }
 
 function detectNavigationTarget(normalized: string): XonaNavigateTarget | null {
-  const hasNavVerb = /(খোলো|খুলো|খুলে\s*দাও|যাও|দেখাও|ওপেন|open|go\s*to|show\s*tab|\btab\b|ট্যাব|পেজ|page|মেনু)/.test(
+  // Never mistake a guide/how-to question (e.g. "হাজিরা tab-এ কীভাবে কাজ করবো?") for navigation
+  if (
+    /(কীভাবে|কিভাবে|কেমনে|কী\s*করব|কি\s*করব|কী\s*কাজ|কি\s*কাজ|কাজ\s*করব|ব্যবহার|বুঝাও|শিখাও|জানতে\s*চাই|ব্যাখ্যা|কী\s*হয়|কি\s*হয়|কী\s*হয়|কি\s*হয়|how\s*to|how\s*do|how\s*can|how\s*does|what\s*(?:is|does|can)|explain|tutorial|guide|\?)/.test(
+      normalized
+    )
+  ) {
+    return null;
+  }
+
+  // Never mistake a data query ("কত", "কয়দিন") for navigation
+  if (/(কত|কয়দিন|কয়দিন|কতগুলো|কতটা|how\s*much|how\s*many)/.test(normalized)) return null;
+
+  // Navigate ONLY on explicit open/go verbs (NOT bare "tab", "ট্যাব", "পেজ", "page", "মেনু")
+  const hasNavVerb = /(খোলো|খুলো|খুলে\s*দাও|যাও|নিয়ে\s*যাও|নিয়ে\s*যাও|ওপেন|open|go\s*to|navigate|show\s*tab)/.test(
     normalized
   );
   if (!hasNavVerb) return null;
-
-  // Never mistake a query ("কত", "কয়দিন") for navigation
-  if (/(কত|কয়দিন|কয়দিন|কতগুলো|কতটা|how\s*much|how\s*many)/.test(normalized)) return null;
 
   const targets: Array<{ test: RegExp; target: XonaNavigateTarget }> = [
     {

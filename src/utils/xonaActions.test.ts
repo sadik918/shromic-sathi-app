@@ -343,3 +343,41 @@ test('Ambiguous commands ask one short question and NEVER guess amount or alarm 
   assert.equal(followAlarm.type, 'action');
   assert.equal(followAlarm.proposal.alarmTime, '07:00');
 });
+
+test('Prompt 56: how-to guide questions NEVER auto-navigate, explicit open/go verbs navigate, and overtime action keeps confirm card', () => {
+  const snap = makeEmptySnapshot();
+
+  const howToQueries = [
+    'হাজিরা tab-এ কীভাবে কাজ করবো?',
+    'বেতন tab-এ কীভাবে কাজ করবো?',
+    'হিসাব tab-এ কীভাবে কাজ করবো?',
+    'How do I use the attendance tab?',
+    'ওভারটাইম কিভাবে ব্যবহার করবো',
+  ];
+  for (const q of howToQueries) {
+    const parsed = parseXonaIntent(q, snap);
+    assert.notEqual(
+      parsed.type,
+      'navigate',
+      `Guide question must never auto-navigate: "${q}"`
+    );
+  }
+
+  const navSalary = parseXonaIntent('বেতন tab খোলো', snap);
+  assert.equal(navSalary.type, 'navigate');
+  assert.equal(navSalary.target.tab, 'salary');
+
+  const navAtt = parseXonaIntent('হাজিরা যাও', snap);
+  assert.equal(navAtt.type, 'navigate');
+  assert.equal(navAtt.target.tab, 'attendance');
+
+  const navOpenEn = parseXonaIntent('open salary', snap);
+  assert.equal(navOpenEn.type, 'navigate');
+  assert.equal(navOpenEn.target.tab, 'salary');
+
+  const otAction = parseXonaIntent('আজকে ২ ঘণ্টা ওভারটাইম', snap);
+  assert.equal(otAction.type, 'action');
+  assert.equal(otAction.proposal.kind, 'overtime');
+  assert.equal(otAction.proposal.hours, 2);
+});
+

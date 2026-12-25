@@ -37,10 +37,13 @@ import {
   XONA_WORKER_DOWN_REPLY_BN,
   XONA_WORKER_DOWN_REPLY_EN,
   answerXonaFromInAppGuide,
+  detectXonaReplyLanguage,
   formatXonaGuideReply,
+  isXonaNavStubReply,
   normalizeTextForXonaTts,
   pickXonaFemaleVoice,
   resolveActiveXonaGuide,
+  resolveGuideNavTarget,
   type XonaPublicConfig,
 } from '../utils/xonaGuide';
 import { isSafeHttpsGatewayUrl } from '../utils/payverify';
@@ -59,7 +62,7 @@ import { classifyXonaActionCategory, getDhakaDateAndMonth } from '../utils/xonaA
 import { logXonaUsageEventClient } from '../utils/xonaAnalyticsClient';
 import { auth } from '../firebase';
 
-const XONA_GUIDE_CACHE_KEY = 'shromik_sathi_xona_guide_cache_v1';
+const XONA_GUIDE_CACHE_KEY = 'shromik_sathi_xona_guide_cache_v2';
 const XONA_MAX_CACHE_ENTRIES = 60;
 
 function normalizeCacheQuestion(q: string): string {
@@ -72,13 +75,17 @@ function readXonaGuideCache(cacheKey: string): string | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Record<string, string>;
     const hit = parsed?.[cacheKey];
-    return typeof hit === 'string' && hit.trim() ? hit : null;
+    if (typeof hit !== 'string' || !hit.trim() || isXonaNavStubReply(hit)) {
+      return null;
+    }
+    return hit;
   } catch {
     return null;
   }
 }
 
 function writeXonaGuideCache(cacheKey: string, reply: string): void {
+  if (!reply || !reply.trim() || isXonaNavStubReply(reply)) return;
   try {
     const raw = localStorage.getItem(XONA_GUIDE_CACHE_KEY);
     const parsed = (raw ? JSON.parse(raw) : {}) as Record<string, string>;
@@ -125,6 +132,7 @@ interface XonaChatMessage {
   timestamp: string;
   tabId?: string;
   isUnknown?: boolean;
+  replyLang?: 'bn' | 'en';
   navTarget?: XonaNavigateTarget;
   quickReplies?: string[];
 }
@@ -883,7 +891,11 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       };
       setMessages((prev) => [...prev, userMsg]);
 
-      // 1. First run deterministic voice/text action, query, navigation & safety parser
+      // Match reply language to the user's question (Bangla question -> Bangla reply!)
+      const replyLang = detectXonaReplyLanguage(question, lang);
+      const isReplyBn = replyLang === 'bn';
+
+      // 1. First run deterministic voice/text action, query, explicit navigation & safety parser
       const snapshot = buildDataSnapshot();
       const parsed = parseXonaIntent(question, snapshot, pendingClarification);
 
@@ -897,13 +909,14 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           result: 'success',
           isDemoMode: data.isDemoMode,
         });
-        const replyText = isBn ? parsed.replyBn : parsed.replyEn;
+        const replyText = isReplyBn ? parsed.replyBn : parsed.replyEn;
         const navMsg: XonaChatMessage = {
           id: `xona_nav_${Date.now()}`,
           role: 'assistant',
           text: replyText,
           timestamp: new Date().toISOString(),
           tabId: currentGuide.id,
+          replyLang,
           navTarget: parsed.target,
         };
         setMessages((prev) => [...prev, navMsg]);
@@ -929,13 +942,14 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           result: 'success',
           isDemoMode: data.isDemoMode,
         });
-        const replyText = isBn ? parsed.replyBn : parsed.replyEn;
+        const replyText = isReplyBn ? parsed.replyBn : parsed.replyEn;
         const msg: XonaChatMessage = {
           id: `xona_prot_${Date.now()}`,
           role: 'assistant',
           text: replyText,
           timestamp: new Date().toISOString(),
           tabId: currentGuide.id,
+          replyLang,
           navTarget: parsed.navigate,
         };
         setMessages((prev) => [...prev, msg]);
@@ -957,13 +971,14 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           result: 'success',
           isDemoMode: data.isDemoMode,
         });
-        const replyText = isBn ? parsed.replyBn : parsed.replyEn;
+        const replyText = isReplyBn ? parsed.replyBn : parsed.replyEn;
         const msg: XonaChatMessage = {
           id: `xona_qry_${Date.now()}`,
           role: 'assistant',
           text: replyText,
           timestamp: new Date().toISOString(),
           tabId: currentGuide.id,
+          replyLang,
           navTarget: parsed.navigate,
         };
         setMessages((prev) => [...prev, msg]);
@@ -987,8 +1002,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           result: 'unknown',
           isDemoMode: data.isDemoMode,
         });
-        const qText = isBn ? parsed.clarification.questionBn : parsed.clarification.questionEn;
-        const qReplies = isBn
+        const qText = isReplyBn ? parsed.clarification.questionBn : parsed.clarification.questionEn;
+        const qReplies = isReplyBn
           ? parsed.clarification.quickRepliesBn
           : parsed.clarification.quickRepliesEn;
         const msg: XonaChatMessage = {
@@ -997,6 +1012,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           text: qText,
           timestamp: new Date().toISOString(),
           tabId: currentGuide.id,
+          replyLang,
           quickReplies: qReplies,
         };
         setMessages((prev) => [...prev, msg]);
@@ -1012,7 +1028,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         if (autoSpeak) {
           speakText(
             parsed.proposal.id,
-            isBn
+            isReplyBn
               ? 'নিচে নিশ্চিত করার কার্ড দেখানো হলো। যাচাই করে হ্যাঁ বা না চাপুন।'
               : 'Please review the confirmation card below before saving.'
           );
@@ -1020,9 +1036,20 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         return;
       }
 
-      // 2. Check cached common guide answers (repeat questions never hit worker!)
+      // 2. Prepare grounded in-app guide (used as optional nav target + reliable fallback if Worker is down)
       setPendingClarification(null);
-      const cacheKey = `${lang}::${currentGuide.id}::${normalizeCacheQuestion(question)}`;
+      const localGuide = answerXonaFromInAppGuide({
+        question,
+        activeTab,
+        moreSubView,
+        lang: replyLang,
+      });
+      const optionalNavTarget = !localGuide.isUnknown
+        ? resolveGuideNavTarget(localGuide.matchedTabId)
+        : undefined;
+
+      // 3. Check cached FULL guide answers (repeat questions never hit worker; nav stubs are ignored)
+      const cacheKey = `${replyLang}::${currentGuide.id}::${normalizeCacheQuestion(question)}`;
       const cachedReply = readXonaGuideCache(cacheKey);
       if (cachedReply) {
         void logXonaUsageEventClient({
@@ -1042,41 +1069,30 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           text: cachedReply,
           timestamp: new Date().toISOString(),
           tabId: currentGuide.id,
+          replyLang,
+          navTarget: optionalNavTarget,
         };
         setMessages((prev) => [...prev, cachedMsg]);
         if (autoSpeak) speakText(cachedMsg.id, cachedMsg.text);
         return;
       }
 
-      // 3. Check grounded in-app guide before hitting Cloudflare Worker (saves quota)
-      const localGuide = answerXonaFromInAppGuide({ question, activeTab, moreSubView, lang });
-      if (!localGuide.isUnknown) {
-        writeXonaGuideCache(cacheKey, localGuide.reply);
-        void logXonaUsageEventClient({
-          inputType,
-          actionCategory: classifyXonaActionCategory({
-            activeTab: currentGuide.id,
-            isUnknown: false,
-            hintText: question,
-          }),
-          activeTab: currentGuide.id,
-          result: 'success',
-          isDemoMode: data.isDemoMode,
-        });
-        const guideMsg: XonaChatMessage = {
-          id: `xona_guide_${Date.now()}`,
-          role: 'assistant',
-          text: localGuide.reply,
-          timestamp: new Date().toISOString(),
-          tabId: currentGuide.id,
-        };
-        setMessages((prev) => [...prev, guideMsg]);
-        if (autoSpeak) speakText(guideMsg.id, guideMsg.text);
-        return;
-      }
-
-      // 4. Enforce per-user daily Worker call limit (friendly Bangla message when exceeded)
+      // 4. Enforce per-user daily Worker call limit (still answer known tab guides cleanly!)
       if (readDailyWorkerCount(userId) >= XONA_DAILY_WORKER_LIMIT) {
+        if (!localGuide.isUnknown) {
+          const guideMsg: XonaChatMessage = {
+            id: `xona_guide_${Date.now()}`,
+            role: 'assistant',
+            text: localGuide.reply,
+            timestamp: new Date().toISOString(),
+            tabId: currentGuide.id,
+            replyLang,
+            navTarget: optionalNavTarget,
+          };
+          setMessages((prev) => [...prev, guideMsg]);
+          if (autoSpeak) speakText(guideMsg.id, guideMsg.text);
+          return;
+        }
         void logXonaUsageEventClient({
           inputType,
           actionCategory: 'unknown',
@@ -1087,16 +1103,18 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         const limitMsg: XonaChatMessage = {
           id: `xona_limit_${Date.now()}`,
           role: 'assistant',
-          text: isBn ? XONA_DAILY_LIMIT_REPLY_BN : XONA_DAILY_LIMIT_REPLY_EN,
+          text: isReplyBn ? XONA_DAILY_LIMIT_REPLY_BN : XONA_DAILY_LIMIT_REPLY_EN,
           timestamp: new Date().toISOString(),
           tabId: currentGuide.id,
+          replyLang,
         };
         setMessages((prev) => [...prev, limitMsg]);
         if (autoSpeak) speakText(limitMsg.id, limitMsg.text);
         return;
       }
 
-      // 5. Ask Cloudflare Worker via Express proxy first (zero CORS in dev), then direct Worker URL (static hosting)
+      // 5. Ask Cloudflare Worker FIRST for full explanation (cache full reply; never auto-navigate or accept nav stubs).
+      //    If Worker fails/502/times out, fall back to the rich grounded step-by-step in-app guide (or honest helpline if unknown).
       setIsSending(true);
       let replyText = '';
       let isUnknown = false;
@@ -1108,7 +1126,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           : XONA_DEFAULT_WORKER_URL;
 
       try {
-        let handledByProxy = false;
+        let workerAnswered = false;
         try {
           const token = await auth.currentUser?.getIdToken().catch(() => null);
           const headers: Record<string, string> = token
@@ -1122,7 +1140,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
               message: question,
               activeTab,
               moreSubView,
-              lang,
+              lang: replyLang,
               inputType,
               eventId,
               skipLocalGuide: true,
@@ -1131,54 +1149,76 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           const ct = (resp.headers.get('content-type') || '').toLowerCase();
           if (ct.includes('application/json')) {
             const resData = await resp.json().catch(() => ({}));
-            if (resp.ok && resData.ok && typeof resData.reply === 'string' && resData.reply.trim()) {
-              handledByProxy = true;
-              replyText = resData.reply.trim();
-              isUnknown = Boolean(resData.isUnknown);
-              if (resData.source === 'external_xona') {
-                incrementDailyWorkerCount(userId);
-                writeXonaGuideCache(cacheKey, replyText);
-                outcome = 'success';
-              } else if (resData.source === 'worker_error' || resData.source === 'daily_limit') {
-                outcome = 'failed';
-              } else {
-                outcome = isUnknown ? 'unknown' : 'success';
-              }
-            }
-          }
-        } catch {
-          // Proxy unreachable — fall through to direct Worker fetch
-        }
-
-        if (!handledByProxy) {
-          const workerResp = await fetch(`${targetWorkerUrl}/xona/chat`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Accept: 'application/json',
-            },
-            body: JSON.stringify({ message: question.slice(0, 600) }),
-          });
-          if (workerResp.ok) {
-            const wData = (await workerResp.json().catch(() => ({}))) as { reply?: string };
-            if (typeof wData.reply === 'string' && wData.reply.trim()) {
-              replyText = wData.reply.trim();
+            const candidate =
+              typeof resData.reply === 'string' ? resData.reply.trim() : '';
+            if (
+              resp.ok &&
+              resData.ok &&
+              resData.source === 'external_xona' &&
+              candidate &&
+              !isXonaNavStubReply(candidate)
+            ) {
+              workerAnswered = true;
+              replyText = candidate;
               isUnknown = false;
               outcome = 'success';
               incrementDailyWorkerCount(userId);
               writeXonaGuideCache(cacheKey, replyText);
             }
           }
-          if (!replyText) {
-            replyText = isBn ? XONA_WORKER_DOWN_REPLY_BN : XONA_WORKER_DOWN_REPLY_EN;
+        } catch {
+          // Proxy unreachable — fall through to direct Worker fetch
+        }
+
+        if (!workerAnswered) {
+          try {
+            const workerResp = await fetch(`${targetWorkerUrl}/xona/chat`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+              },
+              body: JSON.stringify({ message: question.slice(0, 600) }),
+            });
+            if (workerResp.ok) {
+              const wData = (await workerResp.json().catch(() => ({}))) as { reply?: string };
+              const candidate = typeof wData.reply === 'string' ? wData.reply.trim() : '';
+              if (candidate && !isXonaNavStubReply(candidate)) {
+                workerAnswered = true;
+                replyText = candidate;
+                isUnknown = false;
+                outcome = 'success';
+                incrementDailyWorkerCount(userId);
+                writeXonaGuideCache(cacheKey, replyText);
+              }
+            }
+          } catch {
+            // Worker unavailable — fall through to grounded guide or honest fallback below
+          }
+        }
+
+        if (!workerAnswered) {
+          if (!localGuide.isUnknown) {
+            replyText = localGuide.reply;
+            isUnknown = false;
+            outcome = 'success';
+            writeXonaGuideCache(cacheKey, replyText);
+          } else {
+            replyText = isReplyBn ? XONA_WORKER_DOWN_REPLY_BN : XONA_WORKER_DOWN_REPLY_EN;
             isUnknown = true;
             outcome = 'failed';
           }
         }
       } catch {
-        replyText = isBn ? XONA_WORKER_DOWN_REPLY_BN : XONA_WORKER_DOWN_REPLY_EN;
-        isUnknown = true;
-        outcome = 'failed';
+        if (!localGuide.isUnknown) {
+          replyText = localGuide.reply;
+          isUnknown = false;
+          outcome = 'success';
+        } else {
+          replyText = isReplyBn ? XONA_WORKER_DOWN_REPLY_BN : XONA_WORKER_DOWN_REPLY_EN;
+          isUnknown = true;
+          outcome = 'failed';
+        }
       } finally {
         setIsSending(false);
       }
@@ -1202,7 +1242,9 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         text: replyText,
         timestamp: new Date().toISOString(),
         tabId: currentGuide.id,
+        replyLang,
         isUnknown,
+        navTarget: optionalNavTarget,
       };
       setMessages((prev) => [...prev, assistantMsg]);
       if (autoSpeak) {
@@ -1616,7 +1658,11 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                               }}
                               className="text-[12px] font-bold text-[#064E3B] dark:text-emerald-300 inline-flex items-center gap-1 cursor-pointer"
                             >
-                              <span>{isBn ? msg.navTarget.labelBn : msg.navTarget.labelEn}</span>
+                              <span>
+                                {(msg.replyLang || lang) === 'bn'
+                                  ? `${msg.navTarget.labelBn} খুলুন`
+                                  : `Open ${msg.navTarget.labelEn}`}
+                              </span>
                               <ArrowRight className="w-3.5 h-3.5" />
                             </button>
                           )}
