@@ -1,0 +1,345 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type { WorkerProfile } from '../types';
+import {
+  formatProposalConfirmQuestion,
+  parseExactMoneyOrNumber,
+  parseXonaIntent,
+  type XonaDataSnapshot,
+} from './xonaActions';
+
+const BASE_PROFILE: WorkerProfile = {
+  userId: 'u1',
+  fullName: 'রহিম মিয়া',
+  photoUrl: '',
+  phone: '01700000000',
+  address: 'গাজীপুর',
+  emergencyContact: '',
+  factoryName: 'এবি গার্মেন্টস',
+  factoryBranch: '',
+  department: 'সুইং',
+  designation: 'অপারেটর',
+  employeeId: 'E-101',
+  employmentType: 'permanent',
+  joiningDate: '2025-01-01',
+  salaryGrade: '4',
+  basicSalary: 6700,
+  houseRentAllowance: 3350,
+  medicalAllowance: 750,
+  transportAllowance: 450,
+  foodAllowance: 1250,
+  attendanceBonus: 0,
+  grossSalary: 12500,
+  otWageBase: 'basic',
+  otDivisor: 208,
+  otMultiplier: 2,
+  effectiveFrom: '2025-01-01',
+  language: 'bn',
+  privacyConsent: true,
+};
+
+function makeEmptySnapshot(): XonaDataSnapshot {
+  return {
+    todayISO: '2026-12-24', // Thursday
+    currentMonthISO: '2026-12',
+    selectedMonth: '2026-12',
+    profile: { ...BASE_PROFILE },
+    overtime: [],
+    salaryRecords: [],
+    payments: [],
+    attendance: [],
+    expenses: [],
+    loans: [],
+    reminders: [],
+    alarms: [],
+  };
+}
+
+test('Overtime command builds exact confirmation question with weekday and exact paisa', () => {
+  const res = parseXonaIntent('আজকে ২ ঘণ্টা ওভারটাইম', makeEmptySnapshot());
+  assert.equal(res.type, 'action');
+  assert.equal(res.proposal.kind, 'overtime');
+  assert.equal(res.proposal.date, '2026-12-24');
+  assert.equal(res.proposal.hours, 2);
+  assert.equal(res.proposal.hourlyRate, 64.42);
+  assert.equal(res.proposal.estimatedEarnings, 128.85);
+  assert.equal(res.proposal.fridayChoiceNeeded, false);
+
+  const q = formatProposalConfirmQuestion(res.proposal, '2026-12-24', 'bn');
+  assert.equal(q, 'আজ ২৪ ডিসেম্বর, বৃহস্পতিবার — ওভারটাইম ২ ঘণ্টা যোগ করবো?');
+});
+
+test('Overtime duplicate warns with old value, and delete/edit show old value', () => {
+  const snap = makeEmptySnapshot();
+  snap.overtime = [
+    {
+      id: 'ot_1',
+      userId: 'u1',
+      date: '2026-12-24',
+      month: '2026-12',
+      startTime: '17:00',
+      endTime: '19:00',
+      breakMinutes: 0,
+      totalMinutes: 120,
+      approvedHours: 2,
+      basicSalarySnapshot: 6700,
+      divisorSnapshot: 208,
+      multiplierSnapshot: 2,
+      hourlyRateSnapshot: 64.42,
+      estimatedEarnings: 128.85,
+      notes: '২ ঘণ্টা',
+    },
+  ];
+
+  const edit = parseXonaIntent('আজকের ওভারটাইম বদলে ৩ ঘণ্টা করো', snap);
+  assert.equal(edit.type, 'action');
+  assert.equal(edit.proposal.operation, 'update');
+  assert.equal(edit.proposal.hours, 3);
+  assert.ok(edit.proposal.oldValueSummaryBn?.includes('২ ঘণ্টা'));
+  assert.ok(edit.proposal.previousRecord);
+
+  const dup = parseXonaIntent('আজকে ২.৫ ঘণ্টা ওভারটাইম', snap);
+  assert.equal(dup.type, 'action');
+  assert.ok(dup.proposal.duplicateWarningBn?.includes('২ ঘণ্টা'));
+
+  const del = parseXonaIntent('আজকের ওভারটাইম মুছে দাও', snap);
+  assert.equal(del.type, 'action');
+  assert.equal(del.proposal.operation, 'delete');
+  assert.ok(del.proposal.oldValueSummaryBn?.includes('২ ঘণ্টা'));
+});
+
+test('Friday is NEVER blocked — prompts holiday vs present+OT choice', () => {
+  const snap = makeEmptySnapshot();
+  snap.todayISO = '2026-12-25'; // Friday
+
+  const otFri = parseXonaIntent('আজকে ২ ঘণ্টা ওভারটাইম', snap);
+  assert.equal(otFri.type, 'action');
+  assert.equal(otFri.proposal.fridayChoiceNeeded, true);
+
+  const attFri = parseXonaIntent('আজকে উপস্থিত', snap);
+  assert.equal(attFri.type, 'action');
+  assert.equal(attFri.proposal.fridayChoiceNeeded, true);
+});
+
+test('Expense, income, loan, reminder, alarm, note parse accurately with exact paisa', () => {
+  const snap = makeEmptySnapshot();
+
+  assert.equal(parseExactMoneyOrNumber('১২০ টাকা ৫০ পয়সা'), 120.5);
+  assert.equal(parseExactMoneyOrNumber('৬০.৫০'), 60.5);
+
+  const exp = parseXonaIntent('বাজার ৫০০', snap);
+  assert.equal(exp.type, 'action');
+  assert.equal(exp.proposal.kind, 'expense');
+  assert.equal(exp.proposal.expenseCategory, 'food');
+  assert.equal(exp.proposal.amount, 500);
+
+  const expPaisa = parseXonaIntent('ওষুধ ১২০ টাকা ৫০ পয়সা', snap);
+  assert.equal(expPaisa.type, 'action');
+  assert.equal(expPaisa.proposal.expenseCategory, 'medical');
+  assert.equal(expPaisa.proposal.amount, 120.5);
+
+  const inc = parseXonaIntent('বিকাশে বেতন পেলাম ১৩০০০.৭৫', snap);
+  assert.equal(inc.type, 'action');
+  assert.equal(inc.proposal.kind, 'income');
+  assert.equal(inc.proposal.paymentMethod, 'bkash');
+  assert.equal(inc.proposal.amount, 13000.75);
+  assert.equal(inc.proposal.isOtherIncome, false);
+
+  const loanBorrow = parseXonaIntent('রহিমের কাছ থেকে ৫০০০ ধার নিলাম', snap);
+  assert.equal(loanBorrow.type, 'action');
+  assert.equal(loanBorrow.proposal.kind, 'loan');
+  assert.equal(loanBorrow.proposal.loanDirection, 'borrowed');
+  assert.equal(loanBorrow.proposal.amount, 5000);
+
+  const loanLent = parseXonaIntent('করিমকে ২০০০ টাকা ধার দিলাম', snap);
+  assert.equal(loanLent.type, 'action');
+  assert.equal(loanLent.proposal.kind, 'loan');
+  assert.equal(loanLent.proposal.loanDirection, 'lent');
+  assert.equal(loanLent.proposal.amount, 2000);
+
+  const rem = parseXonaIntent('২৮ তারিখ বাসা ভাড়া রিমাইন্ডার', snap);
+  assert.equal(rem.type, 'action');
+  assert.equal(rem.proposal.kind, 'reminder');
+  assert.equal(rem.proposal.date, '2026-12-28');
+
+  const alarm = parseXonaIntent('সকাল ৭টায় অ্যালার্ম দাও', snap);
+  assert.equal(alarm.type, 'action');
+  assert.equal(alarm.proposal.kind, 'alarm');
+  assert.equal(alarm.proposal.alarmTime, '07:00');
+
+  const note = parseXonaIntent('নোট লেখো: কার্ড জমা দিতে হবে', snap);
+  assert.equal(note.type, 'action');
+  assert.equal(note.proposal.kind, 'note');
+  assert.ok(note.proposal.notes?.includes('[নোট]'));
+});
+
+test('Real-data queries match tabs exactly and return তথ্য নেই when empty', () => {
+  const emptySnap = makeEmptySnapshot();
+  emptySnap.profile.basicSalary = 0;
+  emptySnap.profile.grossSalary = 0;
+
+  const noOt = parseXonaIntent('ওভারটাইম কত ঘণ্টা', emptySnap);
+  assert.equal(noOt.type, 'query');
+  assert.equal(noOt.hasData, false);
+  assert.ok(noOt.replyBn.includes('তথ্য নেই'));
+
+  const noSal = parseXonaIntent('এই মাসে বেতন কত', emptySnap);
+  assert.equal(noSal.type, 'query');
+  assert.equal(noSal.hasData, false);
+  assert.ok(noSal.replyBn.includes('তথ্য নেই'));
+
+  const noExp = parseXonaIntent('খরচ কত', emptySnap);
+  assert.equal(noExp.type, 'query');
+  assert.equal(noExp.hasData, false);
+  assert.ok(noExp.replyBn.includes('তথ্য নেই'));
+
+  const noAtt = parseXonaIntent('হাজিরা কয়দিন', emptySnap);
+  assert.equal(noAtt.type, 'query');
+  assert.equal(noAtt.hasData, false);
+  assert.ok(noAtt.replyBn.includes('তথ্য নেই'));
+
+  // Populate real data
+  const filled = makeEmptySnapshot();
+  filled.overtime = [
+    {
+      id: 'ot1',
+      userId: 'u1',
+      date: '2026-12-24',
+      month: '2026-12',
+      startTime: '17:00',
+      endTime: '19:00',
+      breakMinutes: 0,
+      totalMinutes: 120,
+      approvedHours: 2,
+      basicSalarySnapshot: 6700,
+      divisorSnapshot: 208,
+      multiplierSnapshot: 2,
+      hourlyRateSnapshot: 64.42,
+      estimatedEarnings: 128.85,
+      notes: '',
+    },
+  ];
+  filled.attendance = [
+    {
+      id: 'a1',
+      userId: 'u1',
+      date: '2026-12-24',
+      month: '2026-12',
+      status: 'present',
+      leaveCategory: 'none',
+      checkIn: '08:00',
+      checkOut: '17:00',
+      notes: '',
+    },
+  ];
+  filled.expenses = [
+    {
+      id: 'e1',
+      userId: 'u1',
+      date: '2026-12-24',
+      month: '2026-12',
+      category: 'food',
+      amount: 500.5,
+      description: 'বাজার',
+    },
+  ];
+
+  const qOt = parseXonaIntent('ওভারটাইম কত ঘণ্টা', filled);
+  assert.equal(qOt.type, 'query');
+  assert.equal(qOt.hasData, true);
+  assert.ok(qOt.replyBn.includes('২ ঘণ্টা'));
+
+  const qAtt = parseXonaIntent('হাজিরা কয়দিন', filled);
+  assert.equal(qAtt.type, 'query');
+  assert.equal(qAtt.hasData, true);
+  assert.ok(qAtt.replyBn.includes('উপস্থিত ১ দিন'));
+
+  const qExp = parseXonaIntent('খরচ কত', filled);
+  assert.equal(qExp.type, 'query');
+  assert.equal(qExp.hasData, true);
+  assert.ok(qExp.replyBn.includes('৫০০.৫০'));
+
+  const qSal = parseXonaIntent('এই মাসে বেতন কত', filled);
+  assert.equal(qSal.type, 'query');
+  assert.equal(qSal.hasData, true);
+  assert.ok(qSal.replyBn.includes('আনুমানিক প্রাপ্য'));
+
+  filled.loans = [
+    {
+      id: 'l1',
+      userId: 'u1',
+      personName: 'রহিম',
+      direction: 'borrowed',
+      originalAmount: 5000,
+      totalLoanAmount: 5000,
+      paidAmount: 1000,
+      transactionDate: '2026-12-20',
+      repayments: [],
+      status: 'partially_repaid',
+      isArchived: false,
+    },
+  ];
+  const qLoan = parseXonaIntent('ধার কত', filled);
+  assert.equal(qLoan.type, 'query');
+  assert.equal(qLoan.hasData, true);
+  assert.ok(qLoan.replyBn.includes('৪,০০০'));
+});
+
+test('Navigate opens exact tabs and protected settings return guide-only replies', () => {
+  const snap = makeEmptySnapshot();
+
+  const navSal = parseXonaIntent('বেতন tab খোলো', snap);
+  assert.equal(navSal.type, 'navigate');
+  assert.equal(navSal.target.tab, 'salary');
+
+  const navLaw = parseXonaIntent('শ্রম আইন খোলো', snap);
+  assert.equal(navLaw.type, 'navigate');
+  assert.equal(navLaw.target.sub, 'calculator');
+  assert.equal(navLaw.target.subTabHint, 'law');
+
+  const protSal = parseXonaIntent('বেসিক বেতন বদলাও', snap);
+  assert.equal(protSal.type, 'protected_guide');
+  assert.equal(protSal.navigate.sub, 'profile');
+
+  const protSub = parseXonaIntent('সাবস্ক্রিপশন কেনো', snap);
+  assert.equal(protSub.type, 'protected_guide');
+  assert.equal(protSub.navigate.sub, 'subscriptions');
+
+  const protProf = parseXonaIntent('পাসওয়ার্ড বদলাও', snap);
+  assert.equal(protProf.type, 'protected_guide');
+  assert.equal(protProf.navigate.sub, 'profile');
+});
+
+test('Ambiguous commands ask one short question and NEVER guess amount or alarm period', () => {
+  const snap = makeEmptySnapshot();
+
+  const noAmtExp = parseXonaIntent('বাজার করলাম', snap);
+  assert.equal(noAmtExp.type, 'clarify');
+  assert.equal(noAmtExp.clarification.pendingKind, 'expense');
+
+  // Follow-up reply resolves cleanly
+  const followExp = parseXonaIntent('৫০০', snap, noAmtExp.clarification);
+  assert.equal(followExp.type, 'action');
+  assert.equal(followExp.proposal.kind, 'expense');
+  assert.equal(followExp.proposal.amount, 500);
+
+  const noHrsOt = parseXonaIntent('ওভারটাইম যোগ করো', snap);
+  assert.equal(noHrsOt.type, 'clarify');
+  assert.equal(noHrsOt.clarification.pendingKind, 'overtime');
+
+  const bareAmt = parseXonaIntent('৫০০ টাকা', snap);
+  assert.equal(bareAmt.type, 'clarify');
+  assert.equal(bareAmt.clarification.pendingAmount, 500);
+
+  const noAlarmTime = parseXonaIntent('অ্যালার্ম দাও', snap);
+  assert.equal(noAlarmTime.type, 'clarify');
+  assert.equal(noAlarmTime.clarification.pendingKind, 'alarm');
+
+  const ambigAlarm = parseXonaIntent('৭টায় অ্যালার্ম দাও', snap);
+  assert.equal(ambigAlarm.type, 'clarify');
+  assert.equal(ambigAlarm.clarification.pendingAlarmHour, 7);
+
+  const followAlarm = parseXonaIntent('সকাল ৭টা', snap, ambigAlarm.clarification);
+  assert.equal(followAlarm.type, 'action');
+  assert.equal(followAlarm.proposal.alarmTime, '07:00');
+});

@@ -37,7 +37,12 @@ import {
 } from '../utils/smartSearch';
 
 export interface HomeSmartSearchBarProps {
-  onNavigateTab: (tab: NavTab, subView?: MoreSubView, focusDate?: string) => void;
+  onNavigateTab: (
+    tab: NavTab,
+    subView?: MoreSubView,
+    focusDate?: string,
+    subTabHint?: 'calculators' | 'law' | 'alarm' | 'reminders' | 'contacts' | 'factory'
+  ) => void;
   onOpenVoiceModal: () => void;
   isProfileSetupIncomplete: boolean;
   reopenOnboarding: () => void;
@@ -237,7 +242,7 @@ const HomeSmartSearchBarImpl: React.FC<HomeSmartSearchBarProps> = ({
       setSelectedMonth(item.targetMonth);
     }
 
-    onNavigateTab(item.targetTab, item.targetSubView, item.focusDate);
+    onNavigateTab(item.targetTab, item.targetSubView, item.focusDate, item.targetSubTab);
   };
 
   const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {

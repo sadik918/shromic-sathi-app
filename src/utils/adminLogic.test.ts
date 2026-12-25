@@ -7,6 +7,8 @@ import {
   computeAdminOverviewMetrics,
   filterAndPaginateUsers,
   mapLegacyFeedbackToTickets,
+  maskEmailForAdmin,
+  maskUidForAdmin,
   mergeFeedbackTicketsIntoStore,
   PRIMARY_SUPER_ADMIN_EMAIL,
   reverseMapTicketCategoryToFeedbackCategory,
@@ -15,16 +17,17 @@ import {
   validateRoleChange,
 } from './adminLogic';
 
-test('Admin menu structure contains all 8 sections matching the Bengali specification', () => {
-  assert.equal(ADMIN_MENU_SECTIONS.length, 8);
+test('Admin menu structure contains all 9 sections including dedicated ইন্টিগ্রেশন hub', () => {
+  assert.equal(ADMIN_MENU_SECTIONS.length, 9);
   assert.equal(ADMIN_MENU_SECTIONS[0].titleBn, 'ড্যাশবোর্ড ও অ্যানালিটিক্স');
   assert.equal(ADMIN_MENU_SECTIONS[1].titleBn, 'ইউজার ম্যানেজমেন্ট');
   assert.equal(ADMIN_MENU_SECTIONS[2].titleBn, 'অ্যাডমিন রোল ও পারমিশন');
   assert.equal(ADMIN_MENU_SECTIONS[3].titleBn, 'সাবস্ক্রিপশন ও প্ল্যান');
   assert.equal(ADMIN_MENU_SECTIONS[4].titleBn, 'সাপোর্ট ও ফিডব্যাক');
-  assert.equal(ADMIN_MENU_SECTIONS[5].titleBn, 'নোটিশ ও অ্যাপ সেটিংস');
-  assert.equal(ADMIN_MENU_SECTIONS[6].titleBn, 'সিস্টেম মনিটরিং');
-  assert.equal(ADMIN_MENU_SECTIONS[7].titleBn, 'অডিট লগ ও ব্যাকআপ');
+  assert.equal(ADMIN_MENU_SECTIONS[5].titleBn, 'ইন্টিগ্রেশন');
+  assert.equal(ADMIN_MENU_SECTIONS[6].titleBn, 'নোটিশ ও অ্যাপ সেটিংস');
+  assert.equal(ADMIN_MENU_SECTIONS[7].titleBn, 'সিস্টেম মনিটরিং');
+  assert.equal(ADMIN_MENU_SECTIONS[8].titleBn, 'অডিট লগ ও ব্যাকআপ');
 });
 
 test('RBAC permissions enforce least privilege across Super Admin, Admin, Support Moderator, and ordinary users', () => {
@@ -79,14 +82,44 @@ test('Role change validator prevents privilege escalation and protects primary S
   });
   assert.equal(downgradePrimary.valid, false);
 
+  // Self-role change is strictly blocked even for Super Admin
+  const selfEmailChange = validateRoleChange({
+    actorRole: 'super_admin',
+    actorEmail: 'other.super@shromiksathi.org',
+    targetEmail: 'other.super@shromiksathi.org',
+    newRole: 'admin',
+  });
+  assert.equal(selfEmailChange.valid, false);
+
+  const selfUidChange = validateRoleChange({
+    actorRole: 'super_admin',
+    actorEmail: 'other.super@shromiksathi.org',
+    actorUid: 'uid_same_123',
+    targetEmail: 'renamed@shromiksathi.org',
+    targetUid: 'uid_same_123',
+    newRole: 'support_moderator',
+  });
+  assert.equal(selfUidChange.valid, false);
+
   // Valid role assignment by Super Admin to another account succeeds
   const validChange = validateRoleChange({
     actorRole: 'super_admin',
     actorEmail: PRIMARY_SUPER_ADMIN_EMAIL,
+    actorUid: 'uid_primary_1',
     targetEmail: 'ops.admin@shromiksathi.org',
+    targetUid: 'uid_ops_2',
     newRole: 'support_moderator',
   });
   assert.equal(validChange.valid, true);
+});
+
+test('Admin email and UID masking helpers hide sensitive identifiers', () => {
+  assert.equal(maskEmailForAdmin('sadikulislam45974@gmail.com'), 'sa***@gmail.com');
+  assert.equal(maskEmailForAdmin('ab@test.com'), 'a***@test.com');
+  assert.equal(maskEmailForAdmin(''), '—');
+  assert.equal(maskUidForAdmin('abcdefgh12345678'), 'abcd…5678');
+  assert.equal(maskUidForAdmin('short'), 'sh••••');
+  assert.equal(maskUidForAdmin(''), '—');
 });
 
 test('Privacy sanitizer strips all worker financial and private fields from user directory entries', () => {

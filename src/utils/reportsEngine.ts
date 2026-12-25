@@ -21,6 +21,7 @@ import {
   summarizeOvertimeRecords,
   toBengaliDigits,
 } from './calculations';
+import { dedupeAttendanceForMonth } from './salaryV2';
 
 export type ReportStatusFilter =
   | 'all'
@@ -267,7 +268,7 @@ export function buildMonthlyAttendanceReport(params: {
     includeAllMonthDays = false,
   } = params;
 
-  const monthAttendance = attendance.filter((a) => a.month === month);
+  const monthAttendance = dedupeAttendanceForMonth(attendance, month);
   const monthOvertime = overtime.filter((o) => o.month === month);
 
   const attByDate = new Map<string, AttendanceRecord>();
@@ -451,10 +452,15 @@ export function buildMonthlyLeaveReport(params: {
   const { month, attendance, lang } = params;
   const year = month.slice(0, 4);
 
-  const monthRecords = attendance
-    .filter((a) => a.month === month)
-    .sort((a, b) => a.date.localeCompare(b.date));
-  const yearRecords = attendance.filter((a) => a.month.startsWith(year));
+  const monthRecords = dedupeAttendanceForMonth(attendance, month);
+  const yearMonths = Array.from(
+    new Set(
+      attendance
+        .filter((a) => a && typeof a.month === 'string' && a.month.startsWith(`${year}-`))
+        .map((a) => a.month)
+    )
+  );
+  const yearRecords = yearMonths.flatMap((m) => dedupeAttendanceForMonth(attendance, m));
 
   const monthSummary = summarizeAttendanceForMonth(monthRecords);
   const yearSummary = summarizeAttendanceForMonth(yearRecords);
@@ -537,7 +543,7 @@ export function buildMonthlySalaryReport(params: {
 }): MonthlySalaryReport {
   const { month, profile, attendance, overtime, salaryRecords, payments } = params;
 
-  const monthAttendance = attendance.filter((a) => a.month === month);
+  const monthAttendance = dedupeAttendanceForMonth(attendance, month);
   const monthOvertime = overtime.filter((o) => o.month === month);
   const monthPayments = payments
     .filter((p) => p.month === month)

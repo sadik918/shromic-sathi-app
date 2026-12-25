@@ -989,9 +989,9 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
           <PersonalLoanView />
         </div>
       ) : (
-        <div className="space-y-[14px] lg:grid lg:grid-cols-12 lg:gap-5 lg:space-y-0 lg:items-start">
+        <div className="ss-split-main">
           {/* LEFT MAIN COLUMN */}
-          <div className="lg:col-span-7 space-y-[14px]">
+          <div className="space-y-[14px] min-w-0">
             {/* 1. HERO SUMMARY CARD */}
             <section
               data-testid="expenses-hero-card"
@@ -1549,7 +1549,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
           </div>
 
           {/* RIGHT RAIL COLUMN */}
-          <div className="lg:col-span-5 space-y-[14px]">
+          <div className="space-y-[14px] min-w-0">
             {/* 6. SAVINGS GOAL JAR */}
             <section
               data-testid="savings-jar-card"

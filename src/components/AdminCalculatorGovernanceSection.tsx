@@ -60,6 +60,7 @@ export const AdminCalculatorGovernanceSection: React.FC<
   const [newRuleEffectiveDate, setNewRuleEffectiveDate] = useState(todayISO);
   const [newRuleNotesBn, setNewRuleNotesBn] = useState('');
   const [newRuleAccidentGrant, setNewRuleAccidentGrant] = useState('200000');
+  const [calcSearch, setCalcSearch] = useState('');
 
   const canModifyLegalRules =
     effectiveRole === 'super_admin' || effectiveRole === 'admin';
@@ -415,10 +416,19 @@ export const AdminCalculatorGovernanceSection: React.FC<
 
       {/* 2. Individual Calculator Enable/Disable & Content Editor */}
       <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
-            সকল ক্যালকুলেটর ({toBengaliDigits(config.catalog.length)}টি)
+            {lang === 'bn'
+              ? `সকল ক্যালকুলেটর (${toBengaliDigits(config.catalog.length)}টি)`
+              : `All Calculators (${config.catalog.length})`}
           </h4>
+          <input
+            type="text"
+            value={calcSearch}
+            onChange={(e) => setCalcSearch(e.target.value)}
+            placeholder={lang === 'bn' ? 'ক্যালকুলেটর বা ধারা খুঁজুন...' : 'Search calculator or section...'}
+            className="w-full sm:w-64 min-h-[38px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+          />
         </div>
 
         {editingCalcId && (
@@ -476,45 +486,60 @@ export const AdminCalculatorGovernanceSection: React.FC<
           </form>
         )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-96 overflow-y-auto pr-1 text-xs">
-          {config.catalog.map((calc) => (
-            <div
-              key={calc.id}
-              className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 bg-slate-50/50 dark:bg-slate-800/30"
-            >
-              <div className="min-w-0">
-                <p className="font-bold text-slate-900 dark:text-white truncate">
-                  {calc.titleBn}
-                </p>
-                <p className="text-[11px] text-slate-500 truncate">{calc.legalSectionBn}</p>
-              </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-xs">
+          {config.catalog
+            .filter((calc) => {
+              const q = calcSearch.trim().toLowerCase();
+              if (!q) return true;
+              return (
+                calc.titleBn.toLowerCase().includes(q) ||
+                calc.titleEn.toLowerCase().includes(q) ||
+                calc.legalSectionBn.toLowerCase().includes(q)
+              );
+            })
+            .map((calc) => (
+              <div
+                key={calc.id}
+                className="p-2.5 sm:p-3 rounded-xl border border-slate-200 dark:border-slate-800 flex flex-col justify-between gap-2 bg-slate-50/50 dark:bg-slate-800/30"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <p className="font-bold text-slate-900 dark:text-white leading-snug break-words">
+                    {lang === 'bn' ? calc.titleBn : calc.titleEn}
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug break-words">
+                    {calc.legalSectionBn}
+                  </p>
+                </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
-                {canModifyLegalRules && (
+                <div className="flex items-center justify-end gap-1.5 pt-1 border-t border-slate-200/60 dark:border-slate-700/60">
+                  {canModifyLegalRules && (
+                    <button
+                      type="button"
+                      onClick={() => handleStartEditCalculator(calc)}
+                      className="min-h-[36px] sm:min-h-[30px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800 inline-flex items-center gap-1 text-[11px] font-semibold cursor-pointer"
+                      title={lang === 'bn' ? 'সম্পাদনা করুন' : 'Edit'}
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      <span>{lang === 'bn' ? 'এডিট' : 'Edit'}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => handleStartEditCalculator(calc)}
-                    className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-white cursor-pointer"
-                    title="সম্পাদনা করুন"
+                    data-testid={`admin-toggle-calc-${calc.id}`}
+                    onClick={() => handleToggleCalculatorEnabled(calc)}
+                    className={`min-h-[36px] sm:min-h-[30px] px-3 rounded-lg font-bold text-[11px] cursor-pointer ${
+                      calc.enabled
+                        ? 'bg-emerald-700 text-white'
+                        : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                    }`}
                   >
-                    <Edit3 className="w-3.5 h-3.5" />
+                    {calc.enabled
+                      ? lang === 'bn' ? 'চালু' : 'ON'
+                      : lang === 'bn' ? 'বন্ধ' : 'OFF'}
                   </button>
-                )}
-                <button
-                  type="button"
-                  data-testid={`admin-toggle-calc-${calc.id}`}
-                  onClick={() => handleToggleCalculatorEnabled(calc)}
-                  className={`px-2.5 py-1 rounded-lg font-bold text-[11px] cursor-pointer ${
-                    calc.enabled
-                      ? 'bg-emerald-700 text-white'
-                      : 'bg-slate-200 dark:bg-slate-800 text-slate-600'
-                  }`}
-                >
-                  {calc.enabled ? 'চালু' : 'বন্ধ'}
-                </button>
+                </div>
               </div>
-            </div>
-          ))}
+            ))}
         </div>
       </div>
     </div>

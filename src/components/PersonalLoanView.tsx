@@ -1,1763 +1,1984 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
-  Archive,
   ArrowDownLeft,
   ArrowUpRight,
-  Bell,
+  Banknote,
   CheckCircle2,
   ChevronRight,
-  Clock,
-  Download,
   Edit2,
-  FileSpreadsheet,
-  FileText,
-  Filter,
   HandCoins,
-  History,
+  Link2,
+  Link2Off,
   Phone,
   Plus,
-  Printer,
   RotateCcw,
-  Search,
   Trash2,
   UserCheck,
-  Wallet,
   X,
 } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import type {
-  LoanRepayment,
-  LoanRepaymentFrequency,
   LoanRepaymentMethod,
-  LoanStatus,
   PersonalLoan,
   PersonalLoanDirection,
 } from '../types';
+import { getTodayISO } from '../utils/calculations';
+import { formatDateWithWeekday, formatMonthLabel } from '../utils/i18n';
+import { toBengaliDigits } from '../utils/subscriptionLogic';
 import {
-  formatBDT,
-  formatNumber,
-  getLoanDirection,
-  getLoanOriginalAmount,
-  getLoanPersonName,
-  getLoanRemainingBalance,
-  getLoanRepaymentsTotal,
-  getLoanStatusKey,
-  getTodayISO,
-  summarizeAllPersonalLoans,
-} from '../utils/calculations';
-import { formatDateReadable, formatDateSlashDMY, formatDateWithWeekday, formatMonthLabel } from '../utils/i18n';
+  ADVANCES_SYNC_DOC_FILENAME,
+  getAdvancesStorageKey,
+  parseAdvancesJsonSafe,
+  type SalaryAdvanceEntry,
+} from '../utils/expensesV2';
+import {
+  buildLinkedSalaryRecordPayload,
+  filterAndSortLoansV2,
+  formatBDTExact,
+  getAdvanceLinkStatusLabel,
+  getLoanFinancials,
+  getRepaymentMethodLabel,
+  parseMoneyInput,
+  roundPaisa,
+  shouldCelebratePayableSettlement,
+  summarizeLoansV2,
+  validateNewLoanDraft,
+  validateRepaymentAmount,
+  type LoansFilterChipId,
+} from '../utils/loansV2';
 import { DateInputDMY } from './DateInputDMY';
-import { LoanPortfolioChartsCard } from './AnalyticsChartCards';
-import { buildLoanPortfolioAnalytics } from '../utils/homeAnalytics';
-import { printElementSafely } from '../utils/printHelper';
+
+function usePrefersReducedMotion(): boolean {
+  const [reduced, setReduced] = useState(false);
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    setReduced(mq.matches);
+    const handler = (e: MediaQueryListEvent) => setReduced(e.matches);
+    mq.addEventListener?.('change', handler);
+    return () => mq.removeEventListener?.('change', handler);
+  }, []);
+  return reduced;
+}
+
+function useCountUpAmount(target: number, reducedMotion: boolean): number {
+  const [value, setValue] = useState(target);
+  const prevRef = useRef(target);
+
+  useEffect(() => {
+    if (reducedMotion || typeof window === 'undefined') {
+      setValue(target);
+      prevRef.current = target;
+      return;
+    }
+    const start = prevRef.current;
+    const diff = target - start;
+    if (Math.abs(diff) < 0.01) {
+      setValue(target);
+      prevRef.current = target;
+      return;
+    }
+    const duration = 420;
+    const startTime = performance.now();
+    let rafId = 0;
+    const tick = (now: number) => {
+      const elapsed = now - startTime;
+      const t = Math.min(1, elapsed / duration);
+      const eased = 1 - Math.pow(1 - t, 3);
+      setValue(roundPaisa(start + diff * eased));
+      if (t < 1) {
+        rafId = requestAnimationFrame(tick);
+      } else {
+        setValue(target);
+        prevRef.current = target;
+      }
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [target, reducedMotion]);
+
+  return value;
+}
+
+interface LoanUndoState {
+  message: string;
+  restoreFn: () => Promise<void>;
+}
+
+const CONFETTI_COLORS = ['#059669', '#F59E0B', '#10B981', '#064E3B', '#34D399', '#FBBF24'];
 
 export const PersonalLoanView: React.FC = () => {
   const {
-    loans,
+    user,
+    isDemoMode,
+    isReadOnlyDemo,
+    cloudDataLoaded,
     lang,
+    selectedMonth,
+    profile,
+    loans,
+    contacts,
+    salaryRecords,
+    documents,
     saveLoan,
     addLoanRepayment,
     deleteLoanRepayment,
     settleLoan,
-    archiveLoan,
     deleteLoan,
+    saveSalaryRecord,
+    saveVaultDocument,
+    deleteVaultDocument,
   } = useData();
 
+  const isBn = lang === 'bn';
   const todayISO = getTodayISO();
+  const reducedMotion = usePrefersReducedMotion();
+  const uidKey = user?.uid || profile.userId || 'guest';
 
-  // Primary navigation tab
-  const [activeTab, setActiveTab] = useState<
-    'lent' | 'borrowed' | 'due_today' | 'person_ledger' | 'reports'
-  >('lent');
+  // ---- Filter chip state ----
+  const [activeChip, setActiveChip] = useState<LoansFilterChipId>('all');
 
-  // Search & Filter state
-  const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | LoanStatus>('all');
-  const [showArchived, setShowArchived] = useState(false);
+  // ---- Undo toast state ----
+  const [undoToast, setUndoToast] = useState<LoanUndoState | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
-  // New Loan Modal state
-  const [showLoanModal, setShowLoanModal] = useState(false);
-  const [modalDirection, setModalDirection] = useState<PersonalLoanDirection>('lent');
-  const [editingLoanId, setEditingLoanId] = useState<string | null>(null);
-
-  // Loan Form Fields
-  const [personName, setPersonName] = useState('');
-  const [contactNumber, setContactNumber] = useState('');
-  const [amount, setAmount] = useState<number>(0);
-  const [transactionDate, setTransactionDate] = useState<string>(todayISO);
-  const [expectedRepaymentDate, setExpectedRepaymentDate] = useState<string>('');
-  const [reason, setReason] = useState('');
-  const [repaymentArrangement, setRepaymentArrangement] =
-    useState<LoanRepaymentFrequency>('lump_sum');
-  const [notes, setNotes] = useState('');
-
-  // Repayment Modal state
-  const [repaymentModalLoan, setRepaymentModalLoan] = useState<PersonalLoan | null>(null);
-  const [repaymentAmount, setRepaymentAmount] = useState<number>(0);
-  const [repaymentDate, setRepaymentDate] = useState<string>(todayISO);
-  const [repaymentMethod, setRepaymentMethod] = useState<LoanRepaymentMethod>('cash');
-  const [repaymentNotes, setRepaymentNotes] = useState<string>('');
-  const [pendingExceedRepaymentConfirm, setPendingExceedRepaymentConfirm] = useState<{
-    remaining: number;
-    amount: number;
-  } | null>(null);
-
-  // Detail Drawer state
-  const [detailLoan, setDetailLoan] = useState<PersonalLoan | null>(null);
-
-  // Notification Banner permission state
-  const [notificationPermission, setNotificationPermission] = useState<
-    NotificationPermission | 'unsupported'
-  >(() => (typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'));
-
-  const [toastNotice, setToastNotice] = useState<string>('');
-
-  const showToast = (msg: string) => {
-    setToastNotice(msg);
-    setTimeout(() => setToastNotice(''), 3500);
-  };
-
-  const handleRequestNotificationPermission = async () => {
-    if (typeof window !== 'undefined' && 'Notification' in window) {
-      const perm = await Notification.requestPermission();
-      setNotificationPermission(perm);
-      if (perm === 'granted') {
-        showToast(
-          lang === 'bn'
-            ? 'ব্রাউজার নোটিফিকেশন সফলভাবে চালু করা হয়েছে!'
-            : 'Browser notifications enabled!'
-        );
-      } else {
-        showToast(
-          lang === 'bn'
-            ? 'নোটিফিকেশন অনুমতি পাওয়া যায়নি।'
-            : 'Notification permission not granted.'
-        );
-      }
+  const pushToast = (message: string, restoreFn?: () => Promise<void>) => {
+    if (toastTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    setUndoToast({
+      message,
+      restoreFn: restoreFn || (async () => {}),
+    });
+    if (typeof window !== 'undefined') {
+      toastTimerRef.current = window.setTimeout(() => {
+        setUndoToast(null);
+        toastTimerRef.current = null;
+      }, restoreFn ? 6500 : 3200);
     }
   };
 
-  // Summaries
-  const metrics = useMemo(() => summarizeAllPersonalLoans(loans, todayISO), [loans, todayISO]);
-  const loanPortfolio = useMemo(
-    () => buildLoanPortfolioAnalytics(loans, todayISO),
-    [loans, todayISO]
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  // ---- Subtle settlement confetti (fires ONCE on full settlement of a payable loan) ----
+  const [showConfetti, setShowConfetti] = useState(false);
+  const confettiTimerRef = useRef<number | null>(null);
+  const celebratedIdsRef = useRef<Set<string>>(new Set());
+
+  const triggerPayableSettlementConfetti = (loanId: string) => {
+    if (reducedMotion || celebratedIdsRef.current.has(loanId)) return;
+    celebratedIdsRef.current.add(loanId);
+    setShowConfetti(true);
+    if (confettiTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(confettiTimerRef.current);
+    }
+    if (typeof window !== 'undefined') {
+      confettiTimerRef.current = window.setTimeout(() => {
+        setShowConfetti(false);
+        confettiTimerRef.current = null;
+      }, 1700);
+    }
+  };
+
+  // ---- Summary metrics (strictly separated payable vs receivable) ----
+  const summary = useMemo(() => summarizeLoansV2(loans, todayISO), [loans, todayISO]);
+  const animatedPayable = useCountUpAmount(summary.totalPayable, reducedMotion);
+  const animatedReceivable = useCountUpAmount(summary.totalReceivable, reducedMotion);
+
+  const filteredLoans = useMemo(
+    () => filterAndSortLoansV2(loans, activeChip, todayISO),
+    [loans, activeChip, todayISO]
   );
 
-  // Filtered Loans based on current tab, search, status, and archive
-  const activeLoansList = useMemo(() => {
-    return loans.filter((l) => {
-      // Archive filter
-      if (!showArchived && l.isArchived) return false;
+  // ---- Advance Tracker (same canonical localStorage + vault doc as ExpensesView) ----
+  const advancesStorageKey = getAdvancesStorageKey(uidKey);
+  const advancesCloudDoc = useMemo(
+    () =>
+      documents.find(
+        (d) => d.fileType === 'application/json' && d.fileName === ADVANCES_SYNC_DOC_FILENAME
+      ),
+    [documents]
+  );
 
-      // Tab filter
-      const dir = getLoanDirection(l);
-      if (activeTab === 'lent' && dir !== 'lent') return false;
-      if (activeTab === 'borrowed' && dir !== 'borrowed') return false;
+  const [advances, setAdvances] = useState<SalaryAdvanceEntry[]>(() => {
+    if (typeof window === 'undefined') return [];
+    return parseAdvancesJsonSafe(localStorage.getItem(advancesStorageKey));
+  });
 
-      const statusKey = getLoanStatusKey(l, todayISO);
-      if (activeTab === 'due_today' && statusKey !== 'due_today' && statusKey !== 'overdue') {
-        return false;
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const localAdv = parseAdvancesJsonSafe(localStorage.getItem(advancesStorageKey));
+    if (advancesCloudDoc?.fileData) {
+      const cloudAdv = parseAdvancesJsonSafe(advancesCloudDoc.fileData);
+      if (cloudAdv.length > 0 || localAdv.length === 0) {
+        setAdvances(cloudAdv);
+        try {
+          localStorage.setItem(advancesStorageKey, JSON.stringify(cloudAdv));
+        } catch {
+          // ignore
+        }
+        return;
       }
+    }
+    setAdvances(localAdv);
+  }, [advancesStorageKey, advancesCloudDoc?.id, advancesCloudDoc?.fileData]);
 
-      // Status filter
-      if (statusFilter !== 'all' && statusKey !== statusFilter) return false;
-
-      // Search Query filter
-      if (searchQuery.trim()) {
-        const q = searchQuery.trim().toLowerCase();
-        const pName = getLoanPersonName(l).toLowerCase();
-        const phone = (l.contactNumber || '').toLowerCase();
-        const rsn = (l.reason || l.notes || '').toLowerCase();
-        if (!pName.includes(q) && !phone.includes(q) && !rsn.includes(q)) {
-          return false;
+  const persistAdvances = async (nextList: SalaryAdvanceEntry[]) => {
+    setAdvances(nextList);
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem(advancesStorageKey, JSON.stringify(nextList));
+      } catch {
+        // ignore
+      }
+    }
+    if (user && !isDemoMode && !isReadOnlyDemo) {
+      const jsonStr = JSON.stringify(nextList);
+      if (jsonStr.length <= 500000) {
+        const oldDocs = documents.filter(
+          (d) => d.fileType === 'application/json' && d.fileName === ADVANCES_SYNC_DOC_FILENAME
+        );
+        await saveVaultDocument({
+          title: 'Advance Tracker Sync',
+          category: 'other',
+          fileName: ADVANCES_SYNC_DOC_FILENAME,
+          fileType: 'application/json',
+          fileSize: jsonStr.length,
+          fileData: jsonStr,
+          issueDate: todayISO,
+          notes: 'Internal Advance Tracker Sync',
+        });
+        for (const oldDoc of oldDocs) {
+          await deleteVaultDocument(oldDoc.id);
         }
       }
-
-      return true;
-    });
-  }, [loans, showArchived, activeTab, statusFilter, searchQuery, todayISO]);
-
-  // Person-Wise Ledger Aggregation
-  const personLedgers = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        personName: string;
-        contactNumber: string;
-        totalLent: number;
-        totalBorrowed: number;
-        totalReceived: number;
-        totalPaid: number;
-        loans: PersonalLoan[];
-      }
-    >();
-
-    for (const l of loans) {
-      if (!showArchived && l.isArchived) continue;
-      const pName = getLoanPersonName(l).trim();
-      const normKey = pName.toLowerCase();
-      if (!normKey) continue;
-
-      let entry = map.get(normKey);
-      if (!entry) {
-        entry = {
-          personName: pName,
-          contactNumber: l.contactNumber || '',
-          totalLent: 0,
-          totalBorrowed: 0,
-          totalReceived: 0,
-          totalPaid: 0,
-          loans: [],
-        };
-        map.set(normKey, entry);
-      }
-
-      if (l.contactNumber && !entry.contactNumber) {
-        entry.contactNumber = l.contactNumber;
-      }
-
-      const origAmt = getLoanOriginalAmount(l);
-      const dir = getLoanDirection(l);
-      if (dir === 'lent') {
-        entry.totalLent += origAmt;
-      } else {
-        entry.totalBorrowed += origAmt;
-      }
-
-      const reps = l.repayments || [];
-      for (const r of reps) {
-        if (r.direction === 'received') {
-          entry.totalReceived += r.amount;
-        } else {
-          entry.totalPaid += r.amount;
-        }
-      }
-
-      entry.loans.push(l);
     }
-
-    let list = Array.from(map.values());
-    if (searchQuery.trim()) {
-      const q = searchQuery.trim().toLowerCase();
-      list = list.filter(
-        (p) =>
-          p.personName.toLowerCase().includes(q) || p.contactNumber.toLowerCase().includes(q)
-      );
-    }
-
-    return list;
-  }, [loans, showArchived, searchQuery]);
-
-  const [loanFormError, setLoanFormError] = useState('');
-
-  // Handlers
-  const handleOpenAddModal = (dir: PersonalLoanDirection) => {
-    setEditingLoanId(null);
-    setModalDirection(dir);
-    setPersonName('');
-    setContactNumber('');
-    setAmount(0);
-    setTransactionDate(todayISO);
-    setExpectedRepaymentDate('');
-    setReason('');
-    setRepaymentArrangement('lump_sum');
-    setNotes('');
-    setLoanFormError('');
-    setShowLoanModal(true);
   };
 
-  const handleEditLoan = (l: PersonalLoan) => {
-    setEditingLoanId(l.id);
-    setModalDirection(getLoanDirection(l));
-    setPersonName(getLoanPersonName(l));
-    setContactNumber(l.contactNumber || '');
-    setAmount(getLoanOriginalAmount(l));
-    setTransactionDate(l.transactionDate || todayISO);
-    setExpectedRepaymentDate(l.expectedRepaymentDate || l.nextDueDate || '');
-    setReason(l.reason || '');
-    setRepaymentArrangement((l.repaymentArrangement as LoanRepaymentFrequency) || 'lump_sum');
-    setNotes(l.notes || '');
-    setLoanFormError('');
-    setShowLoanModal(true);
+  // ---- Draft Loan Add/Edit Sheet state (unsaved edits stay 100% local) ----
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editingLoan, setEditingLoan] = useState<PersonalLoan | null>(null);
+  const [draftDirection, setDraftDirection] = useState<PersonalLoanDirection>('borrowed');
+  const [draftPersonName, setDraftPersonName] = useState('');
+  const [draftPhone, setDraftPhone] = useState('');
+  const [draftAmountText, setDraftAmountText] = useState('');
+  const [draftDate, setDraftDate] = useState(todayISO);
+  const [draftDueDate, setDraftDueDate] = useState('');
+  const [draftNote, setDraftNote] = useState('');
+  const [draftError, setDraftError] = useState('');
+  const [showContactPicker, setShowContactPicker] = useState(false);
+
+  const openAddLoanSheet = (defaultDir: PersonalLoanDirection = 'borrowed') => {
+    setEditingLoan(null);
+    setDraftDirection(defaultDir);
+    setDraftPersonName('');
+    setDraftPhone('');
+    setDraftAmountText('');
+    setDraftDate(todayISO);
+    setDraftDueDate('');
+    setDraftNote('');
+    setDraftError('');
+    setShowContactPicker(false);
+    setEditorOpen(true);
   };
 
-  const handleSaveLoanSubmit = async (e: React.FormEvent) => {
+  const openEditLoanSheet = (loan: PersonalLoan) => {
+    const fin = getLoanFinancials(loan, todayISO);
+    setEditingLoan(loan);
+    setDraftDirection(fin.direction);
+    setDraftPersonName(fin.personName);
+    setDraftPhone(loan.contactNumber || '');
+    setDraftAmountText(isBn ? toBengaliDigits(String(fin.total)) : String(fin.total));
+    setDraftDate(loan.transactionDate || todayISO);
+    setDraftDueDate(fin.dueDate);
+    setDraftNote(loan.notes || loan.reason || '');
+    setDraftError('');
+    setShowContactPicker(false);
+    setEditorOpen(true);
+  };
+
+  const handleSaveLoanDraft = async (e: React.FormEvent) => {
     e.preventDefault();
-    setLoanFormError('');
-    if (!personName.trim()) {
-      setLoanFormError(
-        lang === 'bn'
-          ? 'অনুগ্রহ করে ব্যক্তির নাম লিখুন।'
-          : 'Please enter the person name.'
-      );
-      return;
-    }
-    if (!amount || amount <= 0) {
-      setLoanFormError(
-        lang === 'bn'
-          ? 'অনুগ্রহ করে টাকার সঠিক পরিমাণ (১ বা তার বেশি) লিখুন।'
-          : 'Please enter a valid amount greater than 0.'
-      );
-      return;
-    }
-    if (!transactionDate) {
-      setLoanFormError(
-        lang === 'bn'
-          ? 'অনুগ্রহ করে লেনদেনের তারিখ নির্বাচন করুন।'
-          : 'Please select the transaction date.'
-      );
+    setDraftError('');
+    const check = validateNewLoanDraft(
+      {
+        personName: draftPersonName,
+        rawAmount: draftAmountText,
+        transactionDate: draftDate,
+        dueDate: draftDueDate,
+      },
+      lang
+    );
+    if (!check.ok) {
+      setDraftError(check.errorMsg || (isBn ? 'তথ্য সঠিক নয়।' : 'Invalid input.'));
       return;
     }
 
+    const previousSnapshot = editingLoan ? { ...editingLoan } : null;
     await saveLoan(
       {
-        personName: personName.trim(),
-        title: personName.trim(),
-        contactNumber: contactNumber.trim(),
-        direction: modalDirection,
-        originalAmount: Number(amount),
-        totalLoanAmount: Number(amount),
-        transactionDate,
-        expectedRepaymentDate: expectedRepaymentDate || undefined,
-        nextDueDate: expectedRepaymentDate || undefined,
-        reason: reason.trim(),
-        repaymentArrangement,
-        notes: notes.trim(),
-        repayments: editingLoanId
-          ? loans.find((x) => x.id === editingLoanId)?.repayments || []
-          : [],
-        status: editingLoanId
-          ? loans.find((x) => x.id === editingLoanId)?.status || 'pending'
-          : 'pending',
+        personName: draftPersonName.trim(),
+        title: draftPersonName.trim(),
+        contactNumber: draftPhone.trim(),
+        direction: draftDirection,
+        originalAmount: check.amount,
+        totalLoanAmount: check.amount,
+        transactionDate: draftDate,
+        expectedRepaymentDate: draftDueDate.trim() || undefined,
+        nextDueDate: draftDueDate.trim() || undefined,
+        reason: draftNote.trim(),
+        notes: draftNote.trim(),
+        repaymentArrangement: editingLoan?.repaymentArrangement || 'lump_sum',
+        repayments: editingLoan?.repayments || [],
+        paidAmount: editingLoan?.paidAmount || 0,
+        status: editingLoan?.status || 'pending',
+        isArchived: editingLoan?.isArchived || false,
       },
-      editingLoanId || undefined
+      editingLoan?.id
     );
 
-    setShowLoanModal(false);
-    showToast(
-      lang === 'bn'
-        ? modalDirection === 'lent'
-          ? 'টাকা দেওয়ার হিসাব সফলভাবে সংরক্ষিত হয়েছে!'
-          : 'ধার নেওয়ার হিসাব সফলভাবে সংরক্ষিত হয়েছে!'
-        : 'Loan entry saved successfully!'
-    );
+    setEditorOpen(false);
+    setEditingLoan(null);
+
+    if (previousSnapshot) {
+      pushToast(
+        isBn ? 'ধার-দেনার তথ্য হালনাগাদ হয়েছে' : 'Loan entry updated',
+        async () => {
+          const { id, userId: _uid, ...rest } = previousSnapshot;
+          await saveLoan(rest, id);
+        }
+      );
+    } else {
+      pushToast(
+        isBn
+          ? draftDirection === 'borrowed'
+            ? 'ধার নেওয়ার হিসাব সংরক্ষিত হয়েছে'
+            : 'ধার দেওয়ার হিসাব সংরক্ষিত হয়েছে'
+          : 'Loan entry saved'
+      );
+    }
   };
 
-  const handleOpenRepaymentModal = (l: PersonalLoan) => {
-    setRepaymentModalLoan(l);
-    const rem = getLoanRemainingBalance(l);
-    setRepaymentAmount(rem);
-    setRepaymentDate(todayISO);
-    setRepaymentMethod('cash');
-    setRepaymentNotes('');
+  // ---- Detail Sheet & Partial Repayment state ----
+  const [detailLoanId, setDetailLoanId] = useState<string | null>(null);
+  const detailLoan = useMemo(
+    () => (detailLoanId ? loans.find((l) => l.id === detailLoanId) || null : null),
+    [detailLoanId, loans]
+  );
+
+  const [payFormOpen, setPayFormOpen] = useState(false);
+  const [payAmountText, setPayAmountText] = useState('');
+  const [payDate, setPayDate] = useState(todayISO);
+  const [payMethod, setPayMethod] = useState<LoanRepaymentMethod>('cash');
+  const [payNote, setPayNote] = useState('');
+  const [payError, setPayError] = useState('');
+
+  const [confirmDeleteLoanId, setConfirmDeleteLoanId] = useState<string | null>(null);
+  const [confirmDeleteRepId, setConfirmDeleteRepId] = useState<string | null>(null);
+
+  const openDetailSheet = (loan: PersonalLoan) => {
+    setDetailLoanId(loan.id);
+    setPayFormOpen(false);
+    setPayError('');
+    setConfirmDeleteLoanId(null);
+    setConfirmDeleteRepId(null);
   };
 
-  const executeSaveRepayment = async () => {
-    if (!repaymentModalLoan || repaymentAmount <= 0) return;
-
-    const dir = getLoanDirection(repaymentModalLoan);
-    const repDir = dir === 'lent' ? 'received' : 'paid';
-
-    await addLoanRepayment(repaymentModalLoan.id, {
-      amount: Number(repaymentAmount),
-      repaymentDate,
-      paymentDate: repaymentDate,
-      repaymentMethod,
-      paymentMethod: repaymentMethod,
-      direction: repDir,
-      notes: repaymentNotes.trim(),
-    });
-
-    setPendingExceedRepaymentConfirm(null);
-    setRepaymentModalLoan(null);
-    showToast(
-      lang === 'bn'
-        ? dir === 'lent'
-          ? 'পাওনা টাকা আদায়ের কিস্তি যুক্ত হয়েছে!'
-          : 'ধার পরিশোধের কিস্তি যুক্ত হয়েছে!'
-        : 'Repayment recorded!'
-    );
+  const openAddPaymentForm = (loan: PersonalLoan) => {
+    const fin = getLoanFinancials(loan, todayISO);
+    setPayAmountText('');
+    setPayDate(todayISO);
+    setPayMethod('cash');
+    setPayNote('');
+    setPayError('');
+    setPayFormOpen(true);
+    if (fin.remaining <= 0) {
+      setPayFormOpen(false);
+    }
   };
 
-  const handleSaveRepaymentSubmit = async (e: React.FormEvent) => {
+  const handleSavePayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!repaymentModalLoan || repaymentAmount <= 0) return;
+    if (!detailLoan) return;
+    setPayError('');
 
-    const rem = getLoanRemainingBalance(repaymentModalLoan);
-    if (repaymentAmount > rem) {
-      setPendingExceedRepaymentConfirm({
-        remaining: rem,
-        amount: Number(repaymentAmount),
-      });
+    const fin = getLoanFinancials(detailLoan, todayISO);
+    const validation = validateRepaymentAmount(payAmountText, fin.remaining, lang);
+    if (!validation.ok) {
+      setPayError(validation.errorMsg || '');
       return;
     }
 
-    await executeSaveRepayment();
+    const repDir = fin.direction === 'lent' ? 'received' : 'paid';
+    await addLoanRepayment(detailLoan.id, {
+      amount: validation.amount,
+      repaymentDate: payDate,
+      paymentDate: payDate,
+      repaymentMethod: payMethod,
+      paymentMethod: payMethod,
+      direction: repDir,
+      notes: payNote.trim(),
+    });
+
+    const newRemaining = Math.max(0, roundPaisa(fin.remaining - validation.amount));
+    if (
+      shouldCelebratePayableSettlement({
+        direction: fin.direction,
+        previousRemaining: fin.remaining,
+        newRemaining,
+      })
+    ) {
+      triggerPayableSettlementConfetti(detailLoan.id);
+    }
+
+    setPayFormOpen(false);
+    setPayAmountText('');
+    setPayNote('');
+    pushToast(
+      isBn
+        ? newRemaining <= 0
+          ? 'সম্পূর্ণ পরিশোধ হয়েছে!'
+          : `${formatBDTExact(validation.amount, 'bn')} পরিশোধ রেকর্ড হয়েছে`
+        : newRemaining <= 0
+        ? 'Loan fully settled!'
+        : `Payment of ${formatBDTExact(validation.amount, 'en')} recorded`
+    );
   };
 
-  const handleExportCSV = () => {
-    const rows = [
-      [
-        'Direction',
-        'Person Name',
-        'Contact Number',
-        'Original Amount (BDT)',
-        'Total Repaid (BDT)',
-        'Remaining Balance (BDT)',
-        'Transaction Date',
-        'Expected Repayment Date',
-        'Status',
-        'Reason',
-      ],
-      ...loans.map((l) => [
-        getLoanDirection(l) === 'lent' ? 'Money Lent (আমি পাব)' : 'Money Borrowed (আমি দেব)',
-        `"${getLoanPersonName(l).replace(/"/g, '""')}"`,
-        `"${(l.contactNumber || '').replace(/"/g, '""')}"`,
-        String(getLoanOriginalAmount(l)),
-        String(getLoanRepaymentsTotal(l)),
-        String(getLoanRemainingBalance(l)),
-        l.transactionDate || '',
-        l.expectedRepaymentDate || l.nextDueDate || '',
-        getLoanStatusKey(l, todayISO),
-        `"${(l.reason || l.notes || '').replace(/"/g, '""')}"`,
-      ]),
-    ];
+  const handleSettleFull = async (loan: PersonalLoan) => {
+    const fin = getLoanFinancials(loan, todayISO);
+    if (fin.remaining <= 0) return;
 
-    const csvContent = rows.map((r) => r.join(',')).join('\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `shromik_sathi_loans_ledger_${todayISO}.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
-    showToast(lang === 'bn' ? 'ধার-দেনা লেজার CSV ডাউনলোড সম্পন্ন!' : 'CSV exported!');
+    await settleLoan(loan.id);
+    if (
+      shouldCelebratePayableSettlement({
+        direction: fin.direction,
+        previousRemaining: fin.remaining,
+        newRemaining: 0,
+      })
+    ) {
+      triggerPayableSettlementConfetti(loan.id);
+    }
+    pushToast(
+      isBn
+        ? `“${fin.personName}”-এর হিসাব পরিশোধিত চিহ্নিত হয়েছে`
+        : `"${fin.personName}" marked as settled`
+    );
   };
+
+  const handleConfirmDeleteLoan = async (loan: PersonalLoan) => {
+    const snapshot = { ...loan };
+    await deleteLoan(loan.id);
+    setConfirmDeleteLoanId(null);
+    setDetailLoanId(null);
+
+    pushToast(
+      isBn ? 'হিসাবটি মুছে ফেলা হয়েছে' : 'Loan entry deleted',
+      async () => {
+        const { id, userId: _uid, ...rest } = snapshot;
+        await saveLoan(rest, id);
+      }
+    );
+  };
+
+  const handleConfirmDeleteRepayment = async (loanId: string, repId: string) => {
+    await deleteLoanRepayment(loanId, repId);
+    setConfirmDeleteRepId(null);
+    pushToast(isBn ? 'কিস্তিটি মুছে ফেলা হয়েছে' : 'Payment removed');
+  };
+
+  // ---- Advance Form & Explicit Salary Link Confirmation Sheet ----
+  const [advEditorOpen, setAdvEditorOpen] = useState(false);
+  const [editingAdv, setEditingAdv] = useState<SalaryAdvanceEntry | null>(null);
+  const [advDraftDate, setAdvDraftDate] = useState(todayISO);
+  const [advDraftAmount, setAdvDraftAmount] = useState('');
+  const [advDraftNote, setAdvDraftNote] = useState('');
+  const [advDraftError, setAdvDraftError] = useState('');
+  const [confirmDeleteAdvId, setConfirmDeleteAdvId] = useState<string | null>(null);
+
+  const [linkDialogAdv, setLinkDialogAdv] = useState<SalaryAdvanceEntry | null>(null);
+  const [linkTargetMonth, setLinkTargetMonth] = useState(selectedMonth || todayISO.slice(0, 7));
+
+  const [unlinkDialogAdv, setUnlinkDialogAdv] = useState<SalaryAdvanceEntry | null>(null);
+
+  const openAddAdvanceSheet = () => {
+    setEditingAdv(null);
+    setAdvDraftDate(todayISO);
+    setAdvDraftAmount('');
+    setAdvDraftNote('');
+    setAdvDraftError('');
+    setAdvEditorOpen(true);
+  };
+
+  const openEditAdvanceSheet = (entry: SalaryAdvanceEntry) => {
+    setEditingAdv(entry);
+    setAdvDraftDate(entry.date);
+    setAdvDraftAmount(isBn ? toBengaliDigits(String(entry.amount)) : String(entry.amount));
+    setAdvDraftNote(entry.note || '');
+    setAdvDraftError('');
+    setAdvEditorOpen(true);
+  };
+
+  const handleSaveAdvanceDraft = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAdvDraftError('');
+    const amt = parseMoneyInput(advDraftAmount);
+    if (amt <= 0 || amt > 5000000) {
+      setAdvDraftError(
+        isBn ? 'অগ্রিম টাকার সঠিক পরিমাণ লিখুন।' : 'Enter a valid advance amount.'
+      );
+      return;
+    }
+
+    const updatedItem: SalaryAdvanceEntry = {
+      id: editingAdv?.id || `adv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      date: advDraftDate,
+      amount: amt,
+      note: advDraftNote.trim().slice(0, 200),
+      adjusted: editingAdv?.adjusted || false,
+      adjustedDate: editingAdv?.adjustedDate,
+      linkedSalaryMonth: editingAdv?.linkedSalaryMonth,
+      linkedAtISO: editingAdv?.linkedAtISO,
+      updatedAt: todayISO,
+    };
+
+    const nextList = editingAdv
+      ? advances.map((a) => (a.id === editingAdv.id ? updatedItem : a))
+      : [updatedItem, ...advances];
+
+    // If user edited the amount of an already-linked advance, adjust Salary deduction ONLY for the delta
+    if (editingAdv && editingAdv.linkedSalaryMonth && amt !== editingAdv.amount) {
+      const month = editingAdv.linkedSalaryMonth;
+      const existingRec = salaryRecords.find((s) => s.month === month);
+      const payload = buildLinkedSalaryRecordPayload({
+        existingRecord: existingRec,
+        month,
+        advanceDelta: roundPaisa(amt - editingAdv.amount),
+        fallbackGross: profile.grossSalary,
+        fallbackBasic: profile.basicSalary,
+      });
+      await saveSalaryRecord(payload, existingRec?.id);
+    }
+
+    await persistAdvances(nextList);
+    setAdvEditorOpen(false);
+    setEditingAdv(null);
+    pushToast(
+      isBn ? 'অগ্রিমের তথ্য সংরক্ষিত হয়েছে' : 'Advance saved'
+    );
+  };
+
+  const handleConfirmLinkAdvanceToSalary = async () => {
+    if (!linkDialogAdv) return;
+    const month = linkTargetMonth;
+    const existingRec = salaryRecords.find((s) => s.month === month);
+    const payload = buildLinkedSalaryRecordPayload({
+      existingRecord: existingRec,
+      month,
+      advanceDelta: linkDialogAdv.amount,
+      fallbackGross: profile.grossSalary,
+      fallbackBasic: profile.basicSalary,
+    });
+    await saveSalaryRecord(payload, existingRec?.id);
+
+    const nextList = advances.map((a) =>
+      a.id === linkDialogAdv.id
+        ? { ...a, linkedSalaryMonth: month, linkedAtISO: todayISO, adjusted: true, adjustedDate: todayISO, updatedAt: todayISO }
+        : a
+    );
+    await persistAdvances(nextList);
+    setLinkDialogAdv(null);
+    pushToast(
+      isBn
+        ? `${formatMonthLabel(month, 'bn')} মাসের বেতনে অগ্রিম সংযুক্ত হয়েছে`
+        : `Advance linked to ${formatMonthLabel(month, 'en')} salary`
+    );
+  };
+
+  const handleConfirmUnlinkAdvance = async () => {
+    if (!unlinkDialogAdv || !unlinkDialogAdv.linkedSalaryMonth) return;
+    const month = unlinkDialogAdv.linkedSalaryMonth;
+    const existingRec = salaryRecords.find((s) => s.month === month);
+    if (existingRec) {
+      const payload = buildLinkedSalaryRecordPayload({
+        existingRecord: existingRec,
+        month,
+        advanceDelta: -unlinkDialogAdv.amount,
+      });
+      await saveSalaryRecord(payload, existingRec.id);
+    }
+
+    const nextList = advances.map((a) =>
+      a.id === unlinkDialogAdv.id
+        ? { ...a, linkedSalaryMonth: undefined, linkedAtISO: undefined, adjusted: false, adjustedDate: undefined, updatedAt: todayISO }
+        : a
+    );
+    await persistAdvances(nextList);
+    setUnlinkDialogAdv(null);
+    pushToast(isBn ? 'বেতন থেকে সংযোগ বিচ্ছিন্ন হয়েছে' : 'Unlinked from salary');
+  };
+
+  const handleConfirmDeleteAdvance = async (adv: SalaryAdvanceEntry) => {
+    if (adv.linkedSalaryMonth) {
+      const month = adv.linkedSalaryMonth;
+      const existingRec = salaryRecords.find((s) => s.month === month);
+      if (existingRec) {
+        const payload = buildLinkedSalaryRecordPayload({
+          existingRecord: existingRec,
+          month,
+          advanceDelta: -adv.amount,
+        });
+        await saveSalaryRecord(payload, existingRec.id);
+      }
+    }
+    const previousList = [...advances];
+    const nextList = advances.filter((a) => a.id !== adv.id);
+    await persistAdvances(nextList);
+    setConfirmDeleteAdvId(null);
+
+    pushToast(
+      isBn ? 'অগ্রিমের এন্ট্রি মুছে ফেলা হয়েছে' : 'Advance deleted',
+      async () => {
+        await persistAdvances(previousList);
+      }
+    );
+  };
+
+  // Month selector options for explicit salary linking
+  const linkMonthOptions = useMemo(() => {
+    const set = new Set<string>([selectedMonth, todayISO.slice(0, 7)]);
+    for (const s of salaryRecords) {
+      if (/^\d{4}-\d{2}$/.test(s.month)) set.add(s.month);
+    }
+    for (const a of advances) {
+      if (/^\d{4}-\d{2}-\d{2}$/.test(a.date)) set.add(a.date.slice(0, 7));
+    }
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [selectedMonth, todayISO, salaryRecords, advances]);
+
+  // Contact matches for person picker
+  const matchingContacts = useMemo(() => {
+    const q = draftPersonName.trim().toLowerCase();
+    if (!contacts.length) return [];
+    const filtered = q
+      ? contacts.filter(
+          (c) =>
+            (c.fullName || '').toLowerCase().includes(q) ||
+            (c.phone || '').includes(q)
+        )
+      : contacts;
+    return filtered.slice(0, 8);
+  }, [contacts, draftPersonName]);
+
+  // Loading skeleton (never shows false-zero before cloud data loads)
+  if (!cloudDataLoaded && !isDemoMode && user) {
+    return (
+      <div data-testid="loans-loading-skeleton" className="space-y-[14px]">
+        <div className="h-28 rounded-[24px] wow-shimmer bg-emerald-100/60 dark:bg-slate-800" />
+        <div className="h-12 rounded-[20px] wow-shimmer bg-emerald-100/60 dark:bg-slate-800" />
+        <div className="h-36 rounded-[24px] wow-shimmer bg-emerald-100/60 dark:bg-slate-800" />
+      </div>
+    );
+  }
+
+  const chips: Array<{ id: LoansFilterChipId; labelBn: string; labelEn: string }> = [
+    { id: 'all', labelBn: 'সব', labelEn: 'All' },
+    { id: 'borrowed', labelBn: 'নিয়েছি', labelEn: 'Borrowed' },
+    { id: 'lent', labelBn: 'দিয়েছি', labelEn: 'Lent' },
+    { id: 'advance', labelBn: 'অগ্রিম', labelEn: 'Advance' },
+    { id: 'settled', labelBn: 'পরিশোধিত', labelEn: 'Settled' },
+  ];
+
+  const showLoansSection = activeChip !== 'advance';
+  const showAdvancesSection = activeChip === 'all' || activeChip === 'advance';
 
   return (
-    <div className="space-y-4 sm:space-y-5">
-      {/* Toast Notice Banner */}
-      {toastNotice && (
-        <div className="fixed top-4 right-4 z-50 bg-emerald-700 text-white px-4 py-2.5 rounded-2xl shadow-xl text-xs font-bold flex items-center gap-2 animate-in fade-in slide-in-from-top-3">
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
-          <span>{toastNotice}</span>
+    <div data-testid="loans-v2-root" className="space-y-[14px] pb-6 relative">
+      {/* Subtle One-Shot Confetti Burst on Full Settlement of a Payable */}
+      {showConfetti && !reducedMotion && (
+        <div
+          data-testid="loan-settled-confetti"
+          aria-hidden="true"
+          className="fixed inset-x-0 top-16 z-50 pointer-events-none flex justify-center overflow-hidden h-40"
+        >
+          {Array.from({ length: 18 }).map((_, idx) => (
+            <span
+              key={idx}
+              className="wow-confetti-piece absolute top-2 w-2.5 h-2.5 rounded-xs"
+              style={
+                {
+                  backgroundColor: CONFETTI_COLORS[idx % CONFETTI_COLORS.length],
+                  left: `${12 + ((idx * 77) % 76)}%`,
+                  '--confetti-dx': `${(idx % 2 === 0 ? 1 : -1) * (18 + (idx % 5) * 14)}px`,
+                  '--confetti-rot': `${(idx % 2 === 0 ? 1 : -1) * (180 + idx * 15)}deg`,
+                } as React.CSSProperties
+              }
+            />
+          ))}
         </div>
       )}
 
-      {/* Header & Title Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200 dark:border-slate-800 shadow-xs">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 flex items-center justify-center shrink-0">
-            <HandCoins className="w-5 h-5 sm:w-6 sm:h-6" />
-          </div>
-          <div>
-            <h1 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
-              <span>{lang === 'bn' ? 'ধার-দেনা ও ঋণ হিসাব' : 'Personal Loans & Debt Tracker'}</span>
-            </h1>
-          </div>
-        </div>
-
-        {/* Browser Notification Permission Toggle & Action Buttons */}
-        <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto">
-          {notificationPermission !== 'granted' && notificationPermission !== 'unsupported' && (
+      {/* Undo Toast */}
+      {undoToast && (
+        <div
+          role="status"
+          data-testid="loans-undo-toast"
+          className="fixed top-20 left-4 right-4 sm:left-auto sm:right-4 sm:max-w-sm z-50 rounded-2xl bg-[#064E3B] text-white px-4 py-3 shadow-xl flex items-center justify-between gap-3"
+        >
+          <span className="text-sm font-bold leading-snug">{undoToast.message}</span>
+          {undoToast.message && (undoToast.message.includes('মুছে') || undoToast.message.includes('হালনাগাদ') || undoToast.message.toLowerCase().includes('deleted') || undoToast.message.toLowerCase().includes('updated')) && (
             <button
               type="button"
-              onClick={handleRequestNotificationPermission}
-              className="w-full sm:w-auto px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              data-testid="loans-undo-btn"
+              onClick={async () => {
+                const fn = undoToast.restoreFn;
+                setUndoToast(null);
+                await fn();
+              }}
+              className="min-h-[36px] px-3 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-extrabold inline-flex items-center gap-1 shrink-0 cursor-pointer"
             >
-              <Bell className="w-3.5 h-3.5" />
-              <span>{lang === 'bn' ? 'অ্যালার্ট নোটিফিকেশন চালুর অনুমতি দিন' : 'Enable Notifications'}</span>
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>{isBn ? 'ফিরিয়ে আনুন' : 'Undo'}</span>
             </button>
           )}
-
-          <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 w-full sm:w-auto">
-            <button
-              type="button"
-              data-testid="add-lent-money-btn"
-              onClick={() => handleOpenAddModal('lent')}
-              className="w-full sm:w-auto justify-center px-3.5 py-2.5 sm:py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>{lang === 'bn' ? '+ টাকা পাব' : '+ Give Loan'}</span>
-            </button>
-
-            <button
-              type="button"
-              data-testid="add-borrowed-money-btn"
-              onClick={() => handleOpenAddModal('borrowed')}
-              className="w-full sm:w-auto justify-center px-3.5 py-2.5 sm:py-2 rounded-xl bg-purple-700 hover:bg-purple-800 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>{lang === 'bn' ? '+ ধার নিয়েছি' : '+ Borrow Money'}</span>
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* 2. MAIN DASHBOARD — 4 SUMMARY CARDS */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        {/* Card 1: আমি পাব (Money Others Owe Me) */}
-        <div
-          data-testid="card-money-to-receive"
-          className="bg-white dark:bg-slate-900 rounded-2xl p-3.5 sm:p-4 border border-emerald-200/80 dark:border-emerald-900/60 shadow-xs space-y-1.5"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1">
-              <ArrowUpRight className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-              {lang === 'bn' ? 'আমি পাব' : 'Money to Receive'}
-            </span>
-            <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
-              {formatNumber(metrics.lentActiveCount, lang)}টি বাকি
-            </span>
-          </div>
-          <p className="text-lg sm:text-2xl font-black text-emerald-700 dark:text-emerald-400 tabular-nums">
-            {formatBDT(metrics.totalToReceive, lang)}
-          </p>
-          <p className="text-[11px] text-slate-400 truncate">
-            {lang === 'bn' ? 'অন্যরা যে টাকা আমায় ফেরত দেবে' : 'Outstanding lent balance'}
-          </p>
-        </div>
-
-        {/* Card 2: আমি দেব (Money I Owe Others) */}
-        <div
-          data-testid="card-money-to-repay"
-          className="bg-white dark:bg-slate-900 rounded-2xl p-3.5 sm:p-4 border border-purple-200/80 dark:border-purple-900/60 shadow-xs space-y-1.5"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1">
-              <ArrowDownLeft className="w-3.5 h-3.5 text-purple-600 shrink-0" />
-              {lang === 'bn' ? 'আমি দেব' : 'Money to Repay'}
-            </span>
-            <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-purple-50 dark:bg-purple-950 text-purple-700 dark:text-purple-300">
-              {formatNumber(metrics.borrowedActiveCount, lang)}টি দেনা
-            </span>
-          </div>
-          <p className="text-lg sm:text-2xl font-black text-purple-700 dark:text-purple-400 tabular-nums">
-            {formatBDT(metrics.totalToRepay, lang)}
-          </p>
-          <p className="text-[11px] text-slate-400 truncate">
-            {lang === 'bn' ? 'আমার থেকে অন্যরা যে টাকা পাবে' : 'Outstanding borrowed debt'}
-          </p>
-        </div>
-
-        {/* Card 3: এই মাসে পেয়েছি (Received This Month) */}
-        <div
-          data-testid="card-received-this-month"
-          className="bg-white dark:bg-slate-900 rounded-2xl p-3.5 sm:p-4 border border-teal-200/80 dark:border-teal-900/60 shadow-xs space-y-1.5"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1">
-              <CheckCircle2 className="w-3.5 h-3.5 text-teal-600 shrink-0" />
-              {lang === 'bn' ? 'এই মাসে পেয়েছি' : 'Received This Month'}
-            </span>
-            <span className="text-[10px] font-bold text-teal-600 dark:text-teal-400">
-              {formatMonthLabel(todayISO.slice(0, 7), lang)}
-            </span>
-          </div>
-          <p className="text-lg sm:text-2xl font-black text-teal-700 dark:text-teal-400 tabular-nums">
-            {metrics.monthlyReceived > 0 ? `+${formatBDT(metrics.monthlyReceived, lang)}` : formatBDT(0, lang)}
-          </p>
-          <p className="text-[11px] text-slate-400 truncate">
-            {lang === 'bn' ? 'পাওনা টাকা উদ্ধার করা হয়েছে' : 'Repayments collected this month'}
-          </p>
-        </div>
-
-        {/* Card 4: এই মাসে দিয়েছি (Paid This Month) */}
-        <div
-          data-testid="card-paid-this-month"
-          className="bg-white dark:bg-slate-900 rounded-2xl p-3.5 sm:p-4 border border-rose-200/80 dark:border-rose-900/60 shadow-xs space-y-1.5"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1">
-              <Clock className="w-3.5 h-3.5 text-rose-600 shrink-0" />
-              {lang === 'bn' ? 'এই মাসে দিয়েছি' : 'Paid This Month'}
-            </span>
-            <span className="text-[10px] font-bold text-rose-600 dark:text-rose-400">
-              {formatMonthLabel(todayISO.slice(0, 7), lang)}
-            </span>
-          </div>
-          <p className="text-lg sm:text-2xl font-black text-rose-600 dark:text-rose-400 tabular-nums">
-            {metrics.monthlyPaid > 0 ? `-${formatBDT(metrics.monthlyPaid, lang)}` : formatBDT(0, lang)}
-          </p>
-          <p className="text-[11px] text-slate-400 truncate">
-            {lang === 'bn' ? 'ধার শোধ করা হয়েছে' : 'Debts repaid this month'}
-          </p>
-        </div>
-      </div>
-
-      {/* Loan Portfolio Pie Chart & Person-Wise Bar Graph */}
-      <LoanPortfolioChartsCard lang={lang} portfolio={loanPortfolio} />
-
-      {/* Due Today / Overdue Banner Warning */}
-      {(metrics.dueTodayCount > 0 || metrics.overdueCount > 0) && (
-        <div
-          data-testid="loan-overdue-alert-banner"
-          className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-        >
-          <div className="flex items-start gap-2.5">
-            <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-            <div>
-              <p className="text-xs font-extrabold text-amber-900 dark:text-amber-200">
-                {lang === 'bn'
-                  ? `মনোযোগ দিন! ${formatNumber(metrics.overdueCount, lang)}টি বকেয়া ঋণ মেয়াদোত্তীর্ণ এবং ${formatNumber(metrics.dueTodayCount, lang)}টির তাগাদা আজ রয়েছে।`
-                  : `Attention: ${metrics.overdueCount} overdue and ${metrics.dueTodayCount} due today.`}
-              </p>
-              <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-0.5">
-                {lang === 'bn'
-                  ? 'দেরি না করে লেনদেন সম্পন্ন করে হিসাব হালনাগাদ করুন।'
-                  : 'Settle or follow up on due transactions today.'}
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('due_today')}
-            className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shrink-0 self-start sm:self-center transition-colors"
-          >
-            {lang === 'bn' ? 'আজকের বকেয়া দেখুন' : 'View Due Items'}
-          </button>
         </div>
       )}
 
-      {/* Primary Section Navigation Tabs */}
-      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
-        {[
-          { id: 'lent', labelBn: 'টাকা পাব', labelEn: 'Money Owed To Me', count: metrics.lentActiveCount },
-          { id: 'borrowed', labelBn: 'টাকা দেব', labelEn: 'Money I Owe', count: metrics.borrowedActiveCount },
-          {
-            id: 'due_today',
-            labelBn: 'আজকের পাওনা ও বকেয়া',
-            labelEn: 'Due Today & Overdue',
-            count: metrics.dueTodayCount + metrics.overdueCount,
-            badgeColor: 'bg-amber-500 text-white',
-          },
-          { id: 'person_ledger', labelBn: 'ব্যক্তিভিত্তিক লেজার', labelEn: 'Person Ledger', count: personLedgers.length },
-          { id: 'reports', labelBn: 'রিপোর্ট ও এক্সপোর্ট', labelEn: 'Reports & Export' },
-        ].map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            data-testid={`loan-tab-${tab.id}`}
-            onClick={() => setActiveTab(tab.id as typeof activeTab)}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap inline-flex items-center gap-1.5 transition-all cursor-pointer ${
-              activeTab === tab.id
-                ? 'bg-emerald-700 text-white shadow-xs'
-                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:border-emerald-400'
-            }`}
-          >
-            <span>{lang === 'bn' ? tab.labelBn : tab.labelEn}</span>
-            {tab.count !== undefined && tab.count > 0 && (
-              <span
-                className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold ${
-                  tab.badgeColor ||
-                  (activeTab === tab.id ? 'bg-white/20 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300')
-                }`}
-              >
-                {formatNumber(tab.count, lang)}
+      {/* 1. SUMMARY STRIP (Emerald Hero) */}
+      <section
+        data-testid="loans-summary-strip"
+        className="rounded-[24px] p-[18px] bg-gradient-to-br from-[#064E3B] to-[#059669] text-white shadow-[0_10px_28px_-10px_rgba(6,78,59,0.45)] space-y-3"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="space-y-1 min-w-0">
+            <h1 className="text-lg sm:text-xl font-extrabold tracking-tight text-white">
+              {isBn ? 'ধার-দেনা' : 'Loans & Debts'}
+            </h1>
+            <p
+              data-testid="loans-summary-totals-line"
+              className="text-sm sm:text-base font-extrabold text-white tabular-nums leading-snug"
+            >
+              <span>
+                {isBn ? 'মোট দেনা' : 'Total Payable'}{' '}
+                <strong data-testid="loans-total-payable">
+                  {formatBDTExact(animatedPayable, lang)}
+                </strong>
               </span>
+              <span aria-hidden="true" className="mx-2 text-emerald-200/80">
+                •
+              </span>
+              <span>
+                {isBn ? 'মোট পাওনা' : 'Total Receivable'}{' '}
+                <strong data-testid="loans-total-receivable">
+                  {formatBDTExact(animatedReceivable, lang)}
+                </strong>
+              </span>
+            </p>
+            {summary.showNetLine && (
+              <p
+                data-testid="loans-net-position-line"
+                className="text-sm font-semibold text-emerald-100 tabular-nums"
+              >
+                {isBn ? 'নিট অবস্থান: ' : 'Net position: '}
+                {summary.netPosition > 0
+                  ? `${isBn ? 'পাওনা বেশি ' : 'Net receivable '}${formatBDTExact(summary.netPosition, lang)}`
+                  : summary.netPosition < 0
+                  ? `${isBn ? 'দেনা বেশি ' : 'Net payable '}${formatBDTExact(Math.abs(summary.netPosition), lang)}`
+                  : isBn
+                  ? 'সমান'
+                  : 'Balanced'}
+              </p>
             )}
+          </div>
+
+          <button
+            type="button"
+            data-testid="add-loan-btn"
+            onClick={() => openAddLoanSheet(activeChip === 'lent' ? 'lent' : 'borrowed')}
+            className="min-h-[48px] px-4 rounded-2xl bg-white text-[#064E3B] hover:bg-emerald-50 text-sm font-extrabold inline-flex items-center gap-1.5 shrink-0 active:scale-[0.98] transition-transform cursor-pointer"
+          >
+            <Plus className="w-4 h-4 shrink-0" />
+            <span className="whitespace-nowrap">{isBn ? 'যোগ করুন' : 'Add'}</span>
           </button>
-        ))}
+        </div>
+      </section>
+
+      {/* 2. FILTER CHIPS: সব / নিয়েছি / দিয়েছি / অগ্রিম / পরিশোধিত */}
+      <div
+        role="tablist"
+        aria-label={isBn ? 'ধার-দেনা ফিল্টার' : 'Filter loans'}
+        className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5"
+      >
+        {chips.map((chip) => {
+          const isActive = activeChip === chip.id;
+          return (
+            <button
+              key={chip.id}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              data-testid={`loans-chip-${chip.id}`}
+              onClick={() => setActiveChip(chip.id)}
+              className={`min-h-[44px] px-4 rounded-2xl text-sm font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                isActive
+                  ? 'bg-[#064E3B] text-white'
+                  : 'bg-white dark:bg-slate-900 text-[#374151] dark:text-slate-200 border border-[#D1FAE5] dark:border-slate-800 hover:bg-[#D1FAE5]/40 dark:hover:bg-slate-800'
+              }`}
+            >
+              {isBn ? chip.labelBn : chip.labelEn}
+            </button>
+          );
+        })}
       </div>
 
-      {/* Filter & Search Bar for Lists */}
-      {(activeTab === 'lent' || activeTab === 'borrowed' || activeTab === 'due_today') && (
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-white dark:bg-slate-900 rounded-2xl p-3 border border-slate-200 dark:border-slate-800">
-          <div className="relative w-full sm:flex-1">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-            <input
-              type="text"
-              data-testid="loan-search-input"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={
-                lang === 'bn'
-                  ? 'নাম, মোবাইল বা কারণ দিয়ে খুঁজুন...'
-                  : 'Search by person name or contact...'
-              }
-              className="w-full pl-9 pr-8 py-2 sm:py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600 cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-
-          <div className="flex items-center justify-between sm:justify-end gap-2 w-full sm:w-auto">
-            <div className="flex-1 sm:flex-initial flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1.5 sm:p-1 rounded-xl text-xs">
-              <Filter className="w-3.5 h-3.5 text-slate-400 ml-1 shrink-0" />
-              <select
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
-                className="w-full bg-transparent border-0 text-xs font-semibold text-slate-700 dark:text-slate-200 pr-1 focus:ring-0"
-              >
-                <option value="all">{lang === 'bn' ? 'সকল অবস্থা' : 'All Status'}</option>
-                <option value="pending">{lang === 'bn' ? 'বকেয়া' : 'Pending'}</option>
-                <option value="partially_repaid">{lang === 'bn' ? 'আংশিক শোধ' : 'Partial'}</option>
-                <option value="due_today">{lang === 'bn' ? 'আজকের মেয়াদের' : 'Due Today'}</option>
-                <option value="overdue">{lang === 'bn' ? 'মেয়াদোত্তীর্ণ' : 'Overdue'}</option>
-                <option value="fully_settled">{lang === 'bn' ? 'নিষ্পত্তি সম্পন্ন' : 'Settled'}</option>
-              </select>
-            </div>
-
-            <label className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400 cursor-pointer whitespace-nowrap shrink-0">
-              <input
-                type="checkbox"
-                checked={showArchived}
-                onChange={(e) => setShowArchived(e.target.checked)}
-                className="rounded text-emerald-600"
-              />
-              <span>{lang === 'bn' ? 'আর্কাইভ' : 'Archived'}</span>
-            </label>
-          </div>
-        </div>
-      )}
-
-      {/* SECTION CONTENT A & B: LOANS LIST (Lent / Borrowed / Due Today) */}
-      {(activeTab === 'lent' || activeTab === 'borrowed' || activeTab === 'due_today') && (
-        <div className="space-y-3">
-          {activeLoansList.length === 0 ? (
-            <div className="bg-white dark:bg-slate-900 rounded-2xl p-8 text-center border border-slate-200 dark:border-slate-800 space-y-3">
-              <div className="w-12 h-12 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-400 flex items-center justify-center mx-auto">
+      {/* 3. COMPACT LOAN CARDS */}
+      {showLoansSection && (
+        <section className="space-y-[14px]" data-testid="loans-list-section">
+          {filteredLoans.length === 0 ? (
+            <div
+              data-testid="loans-empty-state"
+              className="rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 text-center py-10 space-y-3"
+            >
+              <div className="w-12 h-12 rounded-2xl bg-[#D1FAE5]/60 dark:bg-emerald-950/60 text-[#064E3B] dark:text-emerald-300 flex items-center justify-center mx-auto">
                 <HandCoins className="w-6 h-6" />
               </div>
-              <p className="text-sm font-bold text-slate-700 dark:text-slate-300">
-                {lang === 'bn'
-                  ? 'কোনো লেনদেনের রেকর্ড পাওয়া যায়নি।'
-                  : 'No loan transaction records found.'}
+              <p className="text-base font-extrabold text-slate-900 dark:text-white">
+                {activeChip === 'settled'
+                  ? isBn
+                    ? 'কোনো পরিশোধিত হিসাব নেই'
+                    : 'No settled loans yet'
+                  : activeChip === 'borrowed'
+                  ? isBn
+                    ? 'কোনো ধার নেওয়ার হিসাব নেই'
+                    : 'No borrowed loans yet'
+                  : activeChip === 'lent'
+                  ? isBn
+                    ? 'কোনো ধার দেওয়ার হিসাব নেই'
+                    : 'No lent loans yet'
+                  : isBn
+                  ? 'এখনো কোনো ধার-দেনা যোগ করা হয়নি'
+                  : 'No loans added yet'}
               </p>
-              <p className="text-xs text-slate-400 max-w-sm mx-auto">
-                {lang === 'bn'
-                  ? 'নতুন কোনো লেনদেন এন্ট্রি করতে ওপরের “+ টাকা পাব” বা “+ ধার নিয়েছি” বাটনে ট্যাপ করুন।'
-                  : 'Tap "+ Give Loan" or "+ Borrow Money" to record a new entry.'}
+              <p className="text-sm text-[#374151] dark:text-slate-300 max-w-sm mx-auto">
+                {isBn
+                  ? 'নতুন ধার নেওয়া বা দেওয়ার হিসাব রাখতে নিচের বাটনে চাপুন।'
+                  : 'Tap the button below to record money borrowed or lent.'}
               </p>
+              <button
+                type="button"
+                data-testid="loans-empty-add-btn"
+                onClick={() => openAddLoanSheet(activeChip === 'lent' ? 'lent' : 'borrowed')}
+                className="min-h-[48px] px-5 rounded-2xl bg-gradient-to-r from-[#064E3B] to-[#059669] text-white text-sm font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>{isBn ? 'নতুন ধার-দেনা লিখুন' : 'Add loan entry'}</span>
+              </button>
             </div>
           ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-              {activeLoansList.map((loan) => {
-                const origAmt = getLoanOriginalAmount(loan);
-                const repaid = getLoanRepaymentsTotal(loan);
-                const rem = getLoanRemainingBalance(loan);
-                const dir = getLoanDirection(loan);
-                const pName = getLoanPersonName(loan);
-                const statusKey = getLoanStatusKey(loan, todayISO);
-                const pct = origAmt > 0 ? Math.min(100, Math.round((repaid / origAmt) * 100)) : 100;
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-[14px]">
+              {filteredLoans.map((loan) => {
+                const fin = getLoanFinancials(loan, todayISO);
+                const isBorrowed = fin.direction === 'borrowed';
 
                 return (
-                  <div
+                  <button
                     key={loan.id}
+                    type="button"
                     data-testid={`loan-card-${loan.id}`}
-                    className={`bg-white dark:bg-slate-900 rounded-2xl p-4 border transition-all space-y-3 ${
-                      statusKey === 'overdue'
-                        ? 'border-rose-300 dark:border-rose-900/80 bg-rose-50/20'
-                        : statusKey === 'due_today'
-                        ? 'border-amber-300 dark:border-amber-900/80 bg-amber-50/20'
-                        : 'border-slate-200/90 dark:border-slate-800 shadow-2xs'
+                    onClick={() => openDetailSheet(loan)}
+                    className={`w-full text-left rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border transition-colors cursor-pointer space-y-3 active:scale-[0.99] ${
+                      fin.isOverdue
+                        ? 'border-[#DC2626]/50 dark:border-red-800/80'
+                        : 'border-[#D1FAE5] dark:border-slate-800 hover:border-[#059669]'
                     }`}
                   >
-                    {/* Top Row: Person & Badges */}
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span
-                            className={`px-2 py-0.5 rounded-md text-[10px] font-black shrink-0 ${
-                              dir === 'lent'
-                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                                : 'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300'
-                            }`}
-                          >
-                            {dir === 'lent'
-                              ? lang === 'bn'
-                                ? 'আমি পাব'
-                                : 'Lent'
-                              : lang === 'bn'
-                              ? 'আমি দেব'
-                              : 'Borrowed'}
+                    {/* Top: Person + Direction metadata + Big remaining */}
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-[#374151] dark:text-slate-300">
+                          {isBorrowed ? (
+                            <ArrowDownLeft className="w-3.5 h-3.5 text-[#DC2626] shrink-0" />
+                          ) : (
+                            <ArrowUpRight className="w-3.5 h-3.5 text-[#059669] shrink-0" />
+                          )}
+                          <span>
+                            {isBorrowed
+                              ? isBn
+                                ? 'আমি ধার নিয়েছি'
+                                : 'Borrowed'
+                              : isBn
+                              ? 'আমি ধার দিয়েছি'
+                              : 'Lent'}
                           </span>
-
-                          <h3 className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
-                            {pName}
-                          </h3>
+                          {fin.isSettled && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-[#059669] dark:text-emerald-400">
+                                {isBn ? 'পরিশোধিত' : 'Settled'}
+                              </span>
+                            </>
+                          )}
+                          {!fin.isSettled && fin.isOverdue && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span
+                                data-testid={`loan-overdue-badge-${loan.id}`}
+                                className="text-[#DC2626] dark:text-red-400 font-extrabold"
+                              >
+                                {isBn ? 'মেয়াদোত্তীর্ণ' : 'Overdue'}
+                              </span>
+                            </>
+                          )}
+                          {!fin.isSettled && fin.isDueToday && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-[#B45309] dark:text-amber-400 font-extrabold">
+                                {isBn ? 'আজ শেষ দিন' : 'Due today'}
+                              </span>
+                            </>
+                          )}
                         </div>
-
-                        {loan.contactNumber && (
-                          <a
-                            href={`tel:${loan.contactNumber}`}
-                            className="text-[11px] text-slate-500 hover:text-emerald-600 inline-flex items-center gap-1 mt-1 tabular-nums"
-                          >
-                            <Phone className="w-3 h-3" />
-                            <span>{loan.contactNumber}</span>
-                          </a>
-                        )}
+                        <h3 className="text-base font-extrabold text-slate-900 dark:text-white truncate">
+                          {fin.personName}
+                        </h3>
                       </div>
 
-                      {/* Status Tag */}
-                      <span
-                        className={`px-2.5 py-1 rounded-xl text-[10px] font-extrabold shrink-0 ${
-                          statusKey === 'fully_settled'
-                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                            : statusKey === 'overdue'
-                            ? 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300'
-                            : statusKey === 'due_today'
-                            ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
-                            : statusKey === 'partially_repaid'
-                            ? 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300'
-                            : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                        }`}
-                      >
-                        {statusKey === 'fully_settled'
-                          ? lang === 'bn'
-                            ? 'নিষ্পত্তি সম্পন্ন'
-                            : 'Settled'
-                          : statusKey === 'overdue'
-                          ? lang === 'bn'
-                            ? 'মেয়াদোত্তীর্ণ'
-                            : 'Overdue'
-                          : statusKey === 'due_today'
-                          ? lang === 'bn'
-                            ? 'আজ পরিশোধের মেয়াদ'
-                            : 'Due Today'
-                          : statusKey === 'partially_repaid'
-                          ? lang === 'bn'
-                            ? 'আংশিক শোধ'
-                            : 'Partially Repaid'
-                          : lang === 'bn'
-                          ? 'বকেয়া'
-                          : 'Pending'}
-                      </span>
-                    </div>
-
-                    {/* Amount & Progress */}
-                    <div className="grid grid-cols-3 gap-1.5 sm:gap-2 bg-slate-50 dark:bg-slate-800/60 p-2 sm:p-2.5 rounded-xl border border-slate-100 dark:border-slate-800 text-xs">
-                      <div className="min-w-0">
-                        <span className="text-[10px] text-slate-400 block font-semibold truncate">
-                          {lang === 'bn' ? 'মূল পরিমাণ' : 'Original'}
-                        </span>
-                        <span className="font-bold text-slate-900 dark:text-white tabular-nums text-xs sm:text-sm truncate block">
-                          {formatBDT(origAmt, lang)}
-                        </span>
-                      </div>
-                      <div className="min-w-0">
-                        <span className="text-[10px] text-slate-400 block font-semibold truncate">
-                          {lang === 'bn' ? 'পরিশোধিত' : 'Repaid'}
-                        </span>
-                        <span className="font-bold text-emerald-600 dark:text-emerald-400 tabular-nums text-xs sm:text-sm truncate block">
-                          {formatBDT(repaid, lang)}
-                        </span>
-                      </div>
-                      <div className="min-w-0">
-                        <span className="text-[10px] text-slate-400 block font-semibold truncate">
-                          {lang === 'bn' ? 'অবশিষ্ট বকেয়া' : 'Remaining'}
+                      <div className="text-right shrink-0">
+                        <span className="block text-xs font-semibold text-[#374151] dark:text-slate-400">
+                          {fin.isSettled
+                            ? isBn
+                              ? 'অবস্থা'
+                              : 'Status'
+                            : isBn
+                            ? 'বাকি'
+                            : 'Remaining'}
                         </span>
                         <span
-                          className={`font-black tabular-nums text-xs sm:text-sm truncate block ${
-                            rem > 0
-                              ? dir === 'lent'
-                                ? 'text-emerald-700 dark:text-emerald-400'
-                                : 'text-purple-700 dark:text-purple-400'
-                              : 'text-slate-400'
+                          data-testid={`loan-remaining-${loan.id}`}
+                          className={`text-xl font-extrabold tabular-nums leading-tight ${
+                            fin.isSettled
+                              ? 'text-[#059669] dark:text-emerald-400'
+                              : isBorrowed
+                              ? 'text-slate-900 dark:text-white'
+                              : 'text-[#064E3B] dark:text-emerald-300'
                           }`}
                         >
-                          {formatBDT(rem, lang)}
+                          {fin.isSettled
+                            ? isBn
+                              ? 'শোধ'
+                              : 'Paid'
+                            : formatBDTExact(fin.remaining, lang)}
                         </span>
                       </div>
                     </div>
 
-                    {/* Progress Bar */}
-                    <div className="space-y-1">
-                      <div className="flex justify-between text-[10px] text-slate-400 font-semibold">
-                        <span>
-                          {lang === 'bn' ? 'পরিশোধের অগ্রগতি' : 'Repayment Progress'} ({formatNumber(pct, lang)}%)
-                        </span>
-                        <span>
-                          {loan.transactionDate &&
-                            `${lang === 'bn' ? 'তারিখ:' : 'Date:'} ${formatDateWithWeekday(
-                              loan.transactionDate,
-                              lang
-                            )}`}
-                        </span>
-                      </div>
-                      <div className="w-full h-1.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                    {/* Progress bar + total / paid */}
+                    <div className="space-y-1.5">
+                      <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                         <div
-                          className={`h-full rounded-full transition-all ${
-                            pct === 100
-                              ? 'bg-emerald-500'
-                              : dir === 'lent'
-                              ? 'bg-emerald-600'
-                              : 'bg-purple-600'
+                          className={`h-full rounded-full transition-all duration-300 ${
+                            fin.isSettled
+                              ? 'bg-[#059669]'
+                              : fin.isOverdue
+                              ? 'bg-[#DC2626]'
+                              : 'bg-gradient-to-r from-[#064E3B] to-[#059669]'
                           }`}
-                          style={{ width: `${pct}%` }}
+                          style={{ width: `${fin.progressPct}%` }}
                         />
                       </div>
-                    </div>
-
-                    {/* Meta Dates & Reason */}
-                    <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1 border-t border-slate-100 dark:border-slate-800 gap-2">
-                      <span className="truncate max-w-[55%]">
-                        {loan.reason || loan.notes || (lang === 'bn' ? 'সাধারণ লেনদেন' : 'General')}
-                      </span>
-
-                      {(loan.expectedRepaymentDate || loan.nextDueDate) && (
-                        <span className="font-semibold tabular-nums shrink-0">
-                          {lang === 'bn' ? 'মেয়াদ:' : 'Due:'}{' '}
-                          {formatDateWithWeekday(
-                            loan.expectedRepaymentDate || loan.nextDueDate || '',
-                            lang
-                          )}
+                      <div className="flex items-center justify-between gap-2 text-sm text-[#374151] dark:text-slate-300 tabular-nums">
+                        <span>
+                          {isBn ? 'মোট: ' : 'Total: '}
+                          {formatBDTExact(fin.total, lang)}
                         </span>
-                      )}
-                    </div>
-
-                    {/* Actions Bar */}
-                    <div className="flex items-center justify-between gap-1.5 pt-1 flex-wrap">
-                      <button
-                        type="button"
-                        onClick={() => setDetailLoan(loan)}
-                        className="px-2.5 py-1.5 sm:py-1 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-200 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <FileText className="w-3.5 h-3.5" />
-                        <span>{lang === 'bn' ? 'বিস্তারিত' : 'Details'}</span>
-                      </button>
-
-                      <div className="flex items-center gap-1 sm:gap-1.5">
-                        {rem > 0 && (
-                          <button
-                            type="button"
-                            data-testid={`pay-repayment-btn-${loan.id}`}
-                            onClick={() => handleOpenRepaymentModal(loan)}
-                            className={`px-2.5 sm:px-3 py-1.5 sm:py-1 rounded-xl text-white text-[11px] font-extrabold inline-flex items-center gap-1 transition-all cursor-pointer shadow-2xs ${
-                              dir === 'lent'
-                                ? 'bg-emerald-700 hover:bg-emerald-800'
-                                : 'bg-purple-700 hover:bg-purple-800'
-                            }`}
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>
-                              {dir === 'lent'
-                                ? lang === 'bn'
-                                  ? 'টাকা পেলাম'
-                                  : 'Collect'
-                                : lang === 'bn'
-                                ? 'পরিশোধ করলাম'
-                                : 'Pay Back'}
-                            </span>
-                          </button>
-                        )}
-
-                        {rem > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => settleLoan(loan.id)}
-                            title={lang === 'bn' ? 'সম্পূর্ণ নিষ্পত্তি' : 'Settle All'}
-                            className="p-1.5 sm:p-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-emerald-50 text-slate-400 hover:text-emerald-700 cursor-pointer"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-
-                        <button
-                          type="button"
-                          onClick={() => handleEditLoan(loan)}
-                          className="p-1.5 sm:p-1 text-slate-400 hover:text-emerald-600 rounded-lg cursor-pointer"
-                        >
-                          <Edit2 className="w-3.5 h-3.5" />
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => archiveLoan(loan.id)}
-                          title={loan.isArchived ? 'আর্কাইভ থেকে তুলুন' : 'আর্কাইভ করুন'}
-                          className="p-1.5 sm:p-1 text-slate-400 hover:text-amber-600 rounded-lg cursor-pointer"
-                        >
-                          <Archive className="w-3.5 h-3.5" />
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => deleteLoan(loan.id)}
-                          className="p-1.5 sm:p-1 text-slate-400 hover:text-rose-600 rounded-lg cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        <span>
+                          {isBn ? 'পরিশোধ: ' : 'Paid: '}
+                          {formatBDTExact(fin.paid, lang)}
+                        </span>
                       </div>
                     </div>
-                  </div>
+
+                    {/* Real due date row (ONLY if user set one) */}
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-sm text-[#374151] dark:text-slate-300">
+                      <span className="truncate">
+                        {fin.dueDate
+                          ? `${isBn ? 'ফেরত তারিখ: ' : 'Due: '}${formatDateWithWeekday(fin.dueDate, lang)}`
+                          : loan.transactionDate
+                          ? `${isBn ? 'তারিখ: ' : 'Date: '}${formatDateWithWeekday(loan.transactionDate, lang)}`
+                          : ''}
+                      </span>
+                      <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                    </div>
+                  </button>
                 );
               })}
             </div>
           )}
-        </div>
+        </section>
       )}
 
-      {/* SECTION CONTENT C: PERSON-WISE LEDGER (ব্যক্তিভিত্তিক লেজার) */}
-      {activeTab === 'person_ledger' && (
-        <div className="space-y-4">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 space-y-3">
-            <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <UserCheck className="w-4 h-4 text-emerald-600" />
-              <span>{lang === 'bn' ? 'ব্যক্তিভিত্তিক হিসাবের খাতা' : 'Person Ledger Accounts'}</span>
-            </h2>
-
-            <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={
-                  lang === 'bn'
-                    ? 'ব্যক্তির নাম দিয়ে খুঁজুন...'
-                    : 'Search person ledger by name...'
-                }
-                className="w-full pl-9 pr-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-              />
+      {/* 5. FACTORY ADVANCE TRACKER (Explicit Salary Link ONLY) */}
+      {showAdvancesSection && (
+        <section
+          data-testid="loans-advance-section"
+          className="rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 space-y-3"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 space-y-0.5">
+              <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                <Banknote className="w-5 h-5 text-[#064E3B] dark:text-emerald-400 shrink-0" />
+                <span>{isBn ? 'কারখানার অগ্রিম' : 'Factory Advances'}</span>
+              </h2>
+              <p className="text-sm text-[#374151] dark:text-slate-300">
+                {isBn
+                  ? 'বেতনে সংযুক্ত না করলে বেতনের হিসাব নিজে থেকে বদলায় না।'
+                  : 'Salary deductions change only after you explicitly confirm a link.'}
+              </p>
             </div>
+            <button
+              type="button"
+              data-testid="loans-add-advance-btn"
+              onClick={openAddAdvanceSheet}
+              className="min-h-[44px] px-3.5 rounded-2xl bg-[#064E3B] hover:bg-[#059669] text-white text-sm font-extrabold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>{isBn ? 'অগ্রিম' : 'Add'}</span>
+            </button>
           </div>
 
-          {personLedgers.length === 0 ? (
-            <p className="py-10 text-center text-xs text-slate-400">
-              {lang === 'bn' ? 'কোনো ব্যক্তির লেজার রেকর্ড পাওয়া যায়নি।' : 'No person ledgers found.'}
-            </p>
+          {advances.length === 0 ? (
+            <div
+              data-testid="advances-empty-state"
+              className="rounded-2xl bg-[#FFFBF2] dark:bg-slate-800/60 p-5 text-center space-y-2.5"
+            >
+              <p className="text-sm font-semibold text-[#374151] dark:text-slate-300">
+                {isBn
+                  ? 'কোনো কারখানার অগ্রিম লেখা নেই।'
+                  : 'No factory advances recorded yet.'}
+              </p>
+              <button
+                type="button"
+                onClick={openAddAdvanceSheet}
+                className="min-h-[44px] px-4 rounded-2xl border border-[#D1FAE5] dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-bold text-[#064E3B] dark:text-emerald-300 cursor-pointer"
+              >
+                {isBn ? 'অগ্রিম যোগ করুন' : 'Add advance'}
+              </button>
+            </div>
           ) : (
-            <div className="space-y-3">
-              {personLedgers.map((p, idx) => {
-                const netLentRem = p.totalLent - p.totalReceived;
-                const netBorrowedRem = p.totalBorrowed - p.totalPaid;
-                const netBalance = netLentRem - netBorrowedRem;
-
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              {advances.map((adv) => {
+                const linkState = getAdvanceLinkStatusLabel(adv, lang);
                 return (
                   <div
-                    key={idx}
-                    className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 space-y-3 shadow-2xs"
+                    key={adv.id}
+                    data-testid={`loans-advance-row-${adv.id}`}
+                    className="py-3 space-y-2.5"
                   >
-                    <div className="flex items-center justify-between gap-2 flex-wrap pb-2 border-b border-slate-100 dark:border-slate-800">
-                      <div>
-                        <h3 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
-                          <span>{p.personName}</span>
-                          {p.contactNumber && (
-                            <span className="text-xs font-normal text-slate-500 tabular-nums">
-                              ({p.contactNumber})
-                            </span>
-                          )}
-                        </h3>
-                        <p className="text-[11px] text-slate-400">
-                          {lang === 'bn'
-                            ? `মোট ${formatNumber(p.loans.length, lang)}টি লেনদেন রেকর্ড`
-                            : `${p.loans.length} transaction entries`}
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="text-base font-extrabold text-slate-900 dark:text-white tabular-nums">
+                          {formatBDTExact(adv.amount, lang)}
+                        </p>
+                        <p className="text-sm text-[#374151] dark:text-slate-300">
+                          {formatDateWithWeekday(adv.date, lang)}
+                          {adv.note ? ` · ${adv.note}` : ''}
+                        </p>
+                        <p
+                          data-testid={`advance-link-status-${adv.id}`}
+                          className={`text-sm font-bold ${
+                            linkState.isLinked
+                              ? 'text-[#059669] dark:text-emerald-400'
+                              : 'text-[#B45309] dark:text-amber-400'
+                          }`}
+                        >
+                          {isBn ? 'বেতন কর্তন: ' : 'Salary deduction: '}
+                          {linkState.label}
+                          {linkState.isLinked && adv.linkedSalaryMonth
+                            ? ` (${formatMonthLabel(adv.linkedSalaryMonth, lang)})`
+                            : ''}
                         </p>
                       </div>
 
-                      {/* Net Status Indicator */}
-                      <div className="text-right">
-                        <span className="text-[10px] text-slate-400 block font-bold">
-                          {lang === 'bn' ? 'নিট হিসাব' : 'Net Balance'}
-                        </span>
-                        <span
-                          className={`text-sm font-black tabular-nums ${
-                            netBalance > 0
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : netBalance < 0
-                              ? 'text-purple-600 dark:text-purple-400'
-                              : 'text-slate-500'
-                          }`}
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openEditAdvanceSheet(adv)}
+                          aria-label={isBn ? 'সম্পাদনা' : 'Edit'}
+                          className="w-11 h-11 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-[#374151] dark:text-slate-300 flex items-center justify-center cursor-pointer"
                         >
-                          {netBalance > 0
-                            ? `${lang === 'bn' ? 'আমি পাব:' : 'Net Receive:'} ${formatBDT(netBalance, lang)}`
-                            : netBalance < 0
-                            ? `${lang === 'bn' ? 'আমি দেব:' : 'Net Repay:'} ${formatBDT(Math.abs(netBalance), lang)}`
-                            : lang === 'bn'
-                            ? 'হিসাব সমান (০)'
-                            : 'Settled (0)'}
-                        </span>
+                          <Edit2 className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`advance-delete-trigger-${adv.id}`}
+                          onClick={() => setConfirmDeleteAdvId(adv.id)}
+                          aria-label={isBn ? 'মুছে ফেলুন' : 'Delete'}
+                          className="w-11 h-11 rounded-xl hover:bg-rose-50 dark:hover:bg-rose-950/40 text-[#DC2626] dark:text-red-400 flex items-center justify-center cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
                       </div>
                     </div>
 
-                    {/* Breakdown Numbers */}
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs bg-slate-50 dark:bg-slate-800/50 p-2.5 rounded-xl">
-                      <div>
-                        <span className="text-[10px] text-slate-400 block">
-                          {lang === 'bn' ? 'মোট দেওয়া হয়েছে' : 'Total Lent'}
-                        </span>
-                        <span className="font-bold text-slate-900 dark:text-white">
-                          {formatBDT(p.totalLent, lang)}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-slate-400 block">
-                          {lang === 'bn' ? 'ফেরত পেয়েছি' : 'Collected'}
-                        </span>
-                        <span className="font-bold text-emerald-600 dark:text-emerald-400">
-                          {formatBDT(p.totalReceived, lang)}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-slate-400 block">
-                          {lang === 'bn' ? 'মোট নেওয়া ধার' : 'Total Borrowed'}
-                        </span>
-                        <span className="font-bold text-slate-900 dark:text-white">
-                          {formatBDT(p.totalBorrowed, lang)}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-slate-400 block">
-                          {lang === 'bn' ? 'শোধ করেছি' : 'Paid Back'}
-                        </span>
-                        <span className="font-bold text-rose-600 dark:text-rose-400">
-                          {formatBDT(p.totalPaid, lang)}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Associated Loan Items */}
-                    <div className="space-y-1.5 pt-1">
-                      {p.loans.map((item) => (
-                        <div
-                          key={item.id}
-                          className="p-2 rounded-xl bg-slate-100/70 dark:bg-slate-800/70 flex items-center justify-between text-xs"
-                        >
-                          <div className="min-w-0">
-                            <span
-                              className={`text-[10px] font-bold px-1.5 py-0.2 rounded mr-1.5 ${
-                                getLoanDirection(item) === 'lent'
-                                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                                  : 'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300'
-                              }`}
-                            >
-                              {getLoanDirection(item) === 'lent' ? 'পাব' : 'দেব'}
-                            </span>
-                            <span className="font-semibold text-slate-900 dark:text-white">
-                              {item.reason || item.notes || (lang === 'bn' ? 'ধার' : 'Loan')}
-                            </span>
-                            <span className="text-[10px] text-slate-400 ml-2">
-                              {formatDateSlashDMY(item.transactionDate || todayISO, lang)}
-                            </span>
-                          </div>
-
-                          <div className="flex items-center gap-2">
-                            <span className="font-bold tabular-nums">
-                              {formatBDT(getLoanOriginalAmount(item), lang)}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setDetailLoan(item)}
-                              className="p-1 text-slate-400 hover:text-emerald-600 cursor-pointer"
-                            >
-                              <ChevronRight className="w-4 h-4" />
-                            </button>
-                          </div>
+                    {/* Explicit inline delete confirmation */}
+                    {confirmDeleteAdvId === adv.id && (
+                      <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-900 flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-sm font-bold text-[#DC2626] dark:text-red-300">
+                          {adv.linkedSalaryMonth
+                            ? isBn
+                              ? 'মুছে ফেললে বেতন থেকে কর্তনও সরে যাবে।'
+                              : 'Deleting will also remove its salary deduction.'
+                            : isBn
+                            ? 'এই অগ্রিম এন্ট্রিটি মুছে ফেলবেন?'
+                            : 'Delete this advance entry?'}
+                        </p>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteAdvId(null)}
+                            className="min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-bold text-[#374151] dark:text-slate-200 cursor-pointer"
+                          >
+                            {isBn ? 'না' : 'Cancel'}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`advance-delete-confirm-${adv.id}`}
+                            onClick={() => handleConfirmDeleteAdvance(adv)}
+                            className="min-h-[40px] px-3 rounded-xl bg-[#DC2626] text-white text-sm font-bold cursor-pointer"
+                          >
+                            {isBn ? 'হ্যাঁ, মুছুন' : 'Delete'}
+                          </button>
                         </div>
-                      ))}
+                      </div>
+                    )}
+
+                    {/* Explicit Link / Unlink CTA */}
+                    <div className="flex items-center gap-2">
+                      {linkState.isLinked ? (
+                        <button
+                          type="button"
+                          data-testid={`advance-unlink-btn-${adv.id}`}
+                          onClick={() => setUnlinkDialogAdv(adv)}
+                          className="min-h-[44px] px-4 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/35 text-sm font-bold text-amber-900 dark:text-amber-200 inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Link2Off className="w-4 h-4" />
+                          <span>{isBn ? 'সংযোগ বিচ্ছিন্ন করুন' : 'Unlink from salary'}</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          data-testid={`advance-link-btn-${adv.id}`}
+                          onClick={() => {
+                            setLinkDialogAdv(adv);
+                            setLinkTargetMonth(
+                              /^\d{4}-\d{2}-\d{2}$/.test(adv.date)
+                                ? adv.date.slice(0, 7)
+                                : selectedMonth
+                            );
+                          }}
+                          className="min-h-[44px] px-4 rounded-xl border border-[#D1FAE5] dark:border-emerald-800 bg-[#FFFBF2] dark:bg-slate-800 text-sm font-bold text-[#064E3B] dark:text-emerald-300 inline-flex items-center gap-1.5 hover:bg-[#D1FAE5]/40 cursor-pointer"
+                        >
+                          <Link2 className="w-4 h-4" />
+                          <span>{isBn ? 'বেতনে সংযুক্ত করুন' : 'Link to salary'}</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
               })}
             </div>
           )}
-        </div>
+        </section>
       )}
 
-      {/* SECTION CONTENT D: REPORTS & EXPORT */}
-      {activeTab === 'reports' && (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
-            <div>
-              <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <FileSpreadsheet className="w-5 h-5 text-emerald-600" />
-                <span>{lang === 'bn' ? 'ধার-দেনা রিপোর্ট ও প্রিন্ট' : 'Loan Summary & Reports'}</span>
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                {lang === 'bn'
-                  ? 'আপনার সমস্ত পাওনা ও ধারের বিবরণী প্রিন্ট করুন বা CSV ব্যাকআপ হিসেবে সেভ করুন'
-                  : 'Download or print complete ledger summary for accounting'}
-              </p>
-            </div>
-
-            <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 w-full sm:w-auto">
-              <button
-                type="button"
-                onClick={handleExportCSV}
-                className="w-full sm:w-auto justify-center px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <Download className="w-4 h-4" />
-                <span>{lang === 'bn' ? 'CSV এক্সপোর্ট' : 'Export CSV'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  printElementSafely({
-                    elementId: 'printable-personal-loan-ledger',
-                    title:
-                      lang === 'bn'
-                        ? 'শ্রমিক সাথী - ধার-দেনা হিসাব'
-                        : 'Shromik Sathi - Loan Ledger',
-                  });
-                }}
-                className="w-full sm:w-auto justify-center px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-              >
-                <Printer className="w-4 h-4" />
-                <span>{lang === 'bn' ? 'প্রিন্ট / PDF' : 'Print PDF'}</span>
-              </button>
-            </div>
-          </div>
-
+      {/* DETAIL BOTTOM SHEET */}
+      {detailLoan && (() => {
+        const fin = getLoanFinancials(detailLoan, todayISO);
+        const isBorrowed = fin.direction === 'borrowed';
+        const reps = Array.isArray(detailLoan.repayments) ? detailLoan.repayments : [];
+        return (
           <div
-            id="printable-personal-loan-ledger"
-            className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs bg-slate-50 dark:bg-slate-800/50 p-4 rounded-xl"
+            role="dialog"
+            aria-modal="true"
+            data-testid="loan-detail-sheet"
+            className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
           >
-            <div>
-              <span className="text-slate-400 block font-semibold">
-                {lang === 'bn' ? 'মোট পাওনা (অন্যদের কাছে)' : 'Total Receivable'}
-              </span>
-              <span className="text-base font-black text-emerald-600 dark:text-emerald-400">
-                {formatBDT(metrics.totalToReceive, lang)}
-              </span>
-            </div>
-            <div>
-              <span className="text-slate-400 block font-semibold">
-                {lang === 'bn' ? 'মোট দেনা (আমার কাছে)' : 'Total Payable'}
-              </span>
-              <span className="text-base font-black text-purple-600 dark:text-purple-400">
-                {formatBDT(metrics.totalToRepay, lang)}
-              </span>
-            </div>
-            <div>
-              <span className="text-slate-400 block font-semibold">
-                {lang === 'bn' ? 'এই মাসে আদায়' : 'Received This Month'}
-              </span>
-              <span className="text-base font-black text-teal-600 dark:text-teal-400">
-                {formatBDT(metrics.monthlyReceived, lang)}
-              </span>
-            </div>
-            <div>
-              <span className="text-slate-400 block font-semibold">
-                {lang === 'bn' ? 'এই মাসে পরিশোধ' : 'Paid This Month'}
-              </span>
-              <span className="text-base font-black text-rose-600 dark:text-rose-400">
-                {formatBDT(metrics.monthlyPaid, lang)}
-              </span>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL 1: ADD / EDIT LOAN RECORD MODAL */}
-      {showLoanModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl w-full max-w-lg border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-4 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
-              <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
-                <HandCoins className="w-5 h-5 text-emerald-600" />
-                <span>
-                  {editingLoanId
-                    ? lang === 'bn'
-                      ? 'লেনদেনের তথ্য সম্পাদনা'
-                      : 'Edit Loan Record'
-                    : modalDirection === 'lent'
-                    ? lang === 'bn'
-                      ? 'নতুন টাকা দেওয়ার হিসাব (আমি পাব)'
-                      : 'Add Money Lent (I will receive)'
-                    : lang === 'bn'
-                    ? 'নতুন ধার নেওয়ার হিসাব (আমি দেব)'
-                    : 'Add Borrowed Money (I owe)'}
-                </span>
-              </h2>
-
-              <button
-                type="button"
-                onClick={() => setShowLoanModal(false)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveLoanSubmit} noValidate className="space-y-3.5">
-              {loanFormError && (
-                <div
-                  role="alert"
-                  className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-300 flex items-center gap-2"
-                >
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span>{loanFormError}</span>
+            <div
+              onClick={() => setDetailLoanId(null)}
+              className="fixed inset-0"
+              aria-hidden="true"
+            />
+            <div className="relative z-10 w-full sm:max-w-lg max-h-[90dvh] overflow-y-auto rounded-t-[24px] sm:rounded-[24px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 p-5 space-y-4 shadow-2xl">
+              <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto sm:hidden" />
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0 space-y-0.5">
+                  <p className="text-sm font-bold text-[#059669] dark:text-emerald-400">
+                    {isBorrowed
+                      ? isBn
+                        ? 'আমি ধার নিয়েছি'
+                        : 'Borrowed'
+                      : isBn
+                      ? 'আমি ধার দিয়েছি'
+                      : 'Lent'}
+                    {fin.isOverdue
+                      ? ` · ${isBn ? 'মেয়াদোত্তীর্ণ' : 'Overdue'}`
+                      : fin.isSettled
+                      ? ` · ${isBn ? 'পরিশোধিত' : 'Settled'}`
+                      : ''}
+                  </p>
+                  <h2 className="text-xl font-extrabold text-slate-900 dark:text-white truncate">
+                    {fin.personName}
+                  </h2>
+                  {detailLoan.contactNumber && (
+                    <a
+                      href={`tel:${detailLoan.contactNumber}`}
+                      className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#064E3B] dark:text-emerald-300 pt-0.5 tabular-nums"
+                    >
+                      <Phone className="w-4 h-4" />
+                      <span>{detailLoan.contactNumber}</span>
+                    </a>
+                  )}
                 </div>
-              )}
-              {/* Direction Switcher */}
-              <div className="grid grid-cols-2 gap-2 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
                 <button
                   type="button"
-                  onClick={() => setModalDirection('lent')}
-                  className={`py-1.5 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                    modalDirection === 'lent'
-                      ? 'bg-emerald-600 text-white shadow-2xs'
-                      : 'text-slate-600 dark:text-slate-400'
-                  }`}
+                  onClick={() => setDetailLoanId(null)}
+                  aria-label={isBn ? 'বন্ধ করুন' : 'Close'}
+                  className="w-11 h-11 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center shrink-0 cursor-pointer"
                 >
-                  {lang === 'bn' ? 'টাকা অন্যকে দিয়েছি (আমি পাব)' : 'I Lent Money'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setModalDirection('borrowed')}
-                  className={`py-1.5 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                    modalDirection === 'borrowed'
-                      ? 'bg-purple-600 text-white shadow-2xs'
-                      : 'text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  {lang === 'bn' ? 'ধার নিয়েছি (আমি দেব)' : 'I Borrowed Money'}
+                  <X className="w-5 h-5 text-slate-600 dark:text-slate-300" />
                 </button>
               </div>
 
-              {/* Person Name & Contact */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {/* Financial breakdown */}
+              <div className="grid grid-cols-3 gap-2 rounded-2xl bg-[#FFFBF2] dark:bg-slate-800/70 p-3.5 text-center tabular-nums">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    {modalDirection === 'lent'
-                      ? lang === 'bn'
-                        ? 'গ্রহীতার নাম (যে টাকা নিয়েছে)'
-                        : 'Borrower Name'
-                      : lang === 'bn'
-                      ? 'দাতাদের নাম (যার থেকে টাকা নিয়েছি)'
-                      : 'Lender Name'}
-                    <span className="text-rose-500 ml-0.5">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    data-testid="modal-person-name"
-                    value={personName}
-                    onChange={(e) => {
-                      setPersonName(e.target.value);
-                      if (loanFormError) setLoanFormError('');
-                    }}
-                    placeholder={
-                      lang === 'bn' ? 'যেমন: রফিক (সুইং সেকশন)' : 'e.g. Rafiq (Sewing)'
-                    }
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white font-bold"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    {lang === 'bn' ? 'মোবাইল নম্বর (ঐচ্ছিক)' : 'Contact Number'}
-                  </label>
-                  <input
-                    type="text"
-                    data-testid="modal-contact-number"
-                    value={contactNumber}
-                    onChange={(e) => setContactNumber(e.target.value)}
-                    placeholder="01712000000"
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white tabular-nums"
-                  />
-                </div>
-              </div>
-
-              {/* Amount & Date */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    {lang === 'bn' ? 'মূল টাকার পরিমাণ (৳)' : 'Original Amount (৳)'}
-                    <span className="text-rose-500 ml-0.5">*</span>
-                  </label>
-                  <input
-                    type="number"
-                    data-testid="modal-loan-amount"
-                    min={1}
-                    value={amount || ''}
-                    placeholder="2000"
-                    onChange={(e) => {
-                      setAmount(Number(e.target.value));
-                      if (loanFormError) setLoanFormError('');
-                    }}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-black text-slate-900 dark:text-white"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    {lang === 'bn' ? 'লেনদেনের তারিখ' : 'Transaction Date'}
-                    <span className="text-rose-500 ml-0.5">*</span>
-                  </label>
-                  <DateInputDMY
-                    value={transactionDate}
-                    lang={lang}
-                    onChange={setTransactionDate}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                  />
-                </div>
-              </div>
-
-              {/* Expected Repayment Date & Arrangement */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    {lang === 'bn' ? 'পরিশোধের সম্ভাব্য তারিখ' : 'Expected Repayment Date'}
-                  </label>
-                  <DateInputDMY
-                    value={expectedRepaymentDate}
-                    lang={lang}
-                    onChange={setExpectedRepaymentDate}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    {lang === 'bn' ? 'পরিশোধের পদ্ধতি / চুক্তি' : 'Repayment Arrangement'}
-                  </label>
-                  <select
-                    value={repaymentArrangement}
-                    onChange={(e) =>
-                      setRepaymentArrangement(e.target.value as LoanRepaymentFrequency)
-                    }
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                  >
-                    <option value="lump_sum">{lang === 'bn' ? 'একবারে শোধ (Lump Sum)' : 'Lump Sum'}</option>
-                    <option value="weekly">{lang === 'bn' ? 'সাপ্তাহিক কিস্তি' : 'Weekly'}</option>
-                    <option value="monthly">{lang === 'bn' ? 'মাসিক কিস্তি' : 'Monthly'}</option>
-                    <option value="custom">{lang === 'bn' ? 'সুবিধাজনক সময়ে' : 'Custom / Whenever possible'}</option>
-                  </select>
-                </div>
-              </div>
-
-              {/* Reason & Notes */}
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  {lang === 'bn' ? 'ধার নেওয়ার/দেওয়ার কারণ' : 'Reason / Note'}
-                </label>
-                <input
-                  type="text"
-                  value={reason}
-                  onChange={(e) => setReason(e.target.value)}
-                  placeholder={
-                    lang === 'bn'
-                      ? 'যেমন: মেসের বাজার খরচ, গ্রামে অসুস্থতায় পাঠানো...'
-                      : 'e.g. Mess groceries, medical emergency'
-                  }
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                />
-              </div>
-
-              {/* Form Buttons */}
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setShowLoanModal(false)}
-                  className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 text-xs font-bold"
-                >
-                  {lang === 'bn' ? 'বাতিল' : 'Cancel'}
-                </button>
-                <button
-                  type="submit"
-                  data-testid="modal-save-loan-submit-btn"
-                  className={`px-5 py-2 rounded-xl text-white text-xs font-bold transition-all shadow-xs ${
-                    modalDirection === 'lent'
-                      ? 'bg-emerald-700 hover:bg-emerald-800'
-                      : 'bg-purple-700 hover:bg-purple-800'
-                  }`}
-                >
-                  {lang === 'bn' ? 'সংরক্ষণ করুন' : 'Save Record'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL 2: ADD REPAYMENT MODAL */}
-      {repaymentModalLoan && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl w-full max-w-md border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
-              <div>
-                <h2 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
-                  <Plus className="w-4 h-4 text-emerald-600" />
-                  <span>
-                    {getLoanDirection(repaymentModalLoan) === 'lent'
-                      ? lang === 'bn'
-                        ? 'পাওনা টাকা আদায় রেকর্ড'
-                        : 'Record Collected Repayment'
-                      : lang === 'bn'
-                      ? 'ধার পরিশোধ রেকর্ড'
-                      : 'Record Debt Payment'}
+                  <span className="block text-xs font-semibold text-[#374151] dark:text-slate-400">
+                    {isBn ? 'মোট' : 'Total'}
                   </span>
-                </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  {getLoanPersonName(repaymentModalLoan)} · {lang === 'bn' ? 'বকেয়া বাকি:' : 'Due:'}{' '}
-                  <strong>{formatBDT(getLoanRemainingBalance(repaymentModalLoan), lang)}</strong>
-                </p>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setRepaymentModalLoan(null)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-700"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveRepaymentSubmit} className="space-y-3.5">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  {lang === 'bn' ? 'পরিশোধের পরিমাণ (৳)' : 'Repayment Amount (৳)'}
-                </label>
-                <input
-                  type="number"
-                  data-testid="repayment-amount-input"
-                  min={1}
-                  value={repaymentAmount || ''}
-                  onChange={(e) => setRepaymentAmount(Number(e.target.value))}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-black text-slate-900 dark:text-white"
-                  required
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    {lang === 'bn' ? 'তারিখ' : 'Date'}
-                  </label>
-                  <DateInputDMY
-                    value={repaymentDate}
-                    lang={lang}
-                    onChange={setRepaymentDate}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                    required
-                  />
+                  <span className="text-base font-extrabold text-slate-900 dark:text-white">
+                    {formatBDTExact(fin.total, lang)}
+                  </span>
                 </div>
-
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    {lang === 'bn' ? 'মাধ্যম' : 'Method'}
-                  </label>
-                  <select
-                    value={repaymentMethod}
-                    onChange={(e) => setRepaymentMethod(e.target.value as LoanRepaymentMethod)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                  <span className="block text-xs font-semibold text-[#374151] dark:text-slate-400">
+                    {isBn ? 'পরিশোধ' : 'Paid'}
+                  </span>
+                  <span className="text-base font-extrabold text-[#059669] dark:text-emerald-400">
+                    {formatBDTExact(fin.paid, lang)}
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-xs font-semibold text-[#374151] dark:text-slate-400">
+                    {isBn ? 'বাকি' : 'Remaining'}
+                  </span>
+                  <span
+                    data-testid="detail-remaining-amount"
+                    className={`text-base font-extrabold ${
+                      fin.isOverdue ? 'text-[#DC2626] dark:text-red-400' : 'text-slate-900 dark:text-white'
+                    }`}
                   >
-                    <option value="cash">{lang === 'bn' ? 'নগদ (Cash)' : 'Cash'}</option>
-                    <option value="bkash">{lang === 'bn' ? 'বিকাশ (bKash)' : 'bKash'}</option>
-                    <option value="nagad">{lang === 'bn' ? 'নগদ (Nagad)' : 'Nagad'}</option>
-                    <option value="bank">{lang === 'bn' ? 'ব্যাংক ট্রান্সফার' : 'Bank'}</option>
-                  </select>
+                    {formatBDTExact(fin.remaining, lang)}
+                  </span>
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  {lang === 'bn' ? 'নোট বা রসিদ বিবরণ' : 'Note (optional)'}
-                </label>
-                <input
-                  type="text"
-                  value={repaymentNotes}
-                  onChange={(e) => setRepaymentNotes(e.target.value)}
-                  placeholder={lang === 'bn' ? 'যেমন: হাত নগদ পরিশোধ করা হলো' : 'e.g. Paid in cash'}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                />
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setRepaymentModalLoan(null)}
-                  className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 text-xs font-bold"
-                >
-                  {lang === 'bn' ? 'বাতিল' : 'Cancel'}
-                </button>
-                <button
-                  type="submit"
-                  data-testid="repayment-submit-btn"
-                  className="px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-xs"
-                >
-                  {lang === 'bn' ? 'কিস্তি যোগ করুন' : 'Record Payment'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* DRAWER / MODAL 3: DETAIL VIEW & REPAYMENT TIMELINE */}
-      {detailLoan && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl w-full max-w-lg border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-4 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
-              <div>
-                <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
-                  <UserCheck className="w-5 h-5 text-emerald-600" />
-                  <span>{getLoanPersonName(detailLoan)} — লেনদেন টাইমলাইন</span>
-                </h2>
-                {detailLoan.contactNumber && (
-                  <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                    {detailLoan.contactNumber}
+              <div className="text-sm text-[#374151] dark:text-slate-300 space-y-1">
+                {detailLoan.transactionDate && (
+                  <p>
+                    {isBn ? 'তারিখ: ' : 'Date: '}
+                    {formatDateWithWeekday(detailLoan.transactionDate, lang)}
+                  </p>
+                )}
+                {fin.dueDate && (
+                  <p className={fin.isOverdue ? 'font-bold text-[#DC2626] dark:text-red-400' : ''}>
+                    {isBn ? 'ফেরত তারিখ: ' : 'Due date: '}
+                    {formatDateWithWeekday(fin.dueDate, lang)}
+                  </p>
+                )}
+                {(detailLoan.notes || detailLoan.reason) && (
+                  <p>
+                    {isBn ? 'নোট: ' : 'Note: '}
+                    {detailLoan.notes || detailLoan.reason}
                   </p>
                 )}
               </div>
 
+              {/* Action buttons */}
+              <div className="flex flex-wrap gap-2">
+                {!fin.isSettled && (
+                  <>
+                    <button
+                      type="button"
+                      data-testid="detail-add-payment-btn"
+                      onClick={() => openAddPaymentForm(detailLoan)}
+                      className="flex-1 min-h-[48px] px-4 rounded-2xl bg-gradient-to-r from-[#064E3B] to-[#059669] text-white text-sm font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>
+                        {isBorrowed
+                          ? isBn
+                            ? 'পরিশোধ যোগ করুন'
+                            : 'Add payment'
+                          : isBn
+                          ? 'প্রাপ্তি যোগ করুন'
+                          : 'Record received'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="detail-mark-settled-btn"
+                      onClick={() => handleSettleFull(detailLoan)}
+                      className="min-h-[48px] px-4 rounded-2xl border border-[#D1FAE5] dark:border-emerald-800 bg-[#FFFBF2] dark:bg-slate-800 text-sm font-extrabold text-[#064E3B] dark:text-emerald-300 inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>{isBn ? 'পরিশোধিত' : 'Settle'}</span>
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  data-testid="detail-edit-loan-btn"
+                  onClick={() => {
+                    setDetailLoanId(null);
+                    openEditLoanSheet(detailLoan);
+                  }}
+                  className="min-h-[48px] px-4 rounded-2xl border border-slate-200 dark:border-slate-700 text-sm font-bold text-[#374151] dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Edit2 className="w-4 h-4" />
+                  <span>{isBn ? 'সম্পাদনা' : 'Edit'}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="detail-delete-loan-btn"
+                  onClick={() => setConfirmDeleteLoanId(detailLoan.id)}
+                  className="min-h-[48px] px-4 rounded-2xl border border-rose-200 dark:border-rose-900 text-sm font-bold text-[#DC2626] dark:text-red-400 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>{isBn ? 'মুছুন' : 'Delete'}</span>
+                </button>
+              </div>
+
+              {/* Inline delete confirmation */}
+              {confirmDeleteLoanId === detailLoan.id && (
+                <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-sm font-bold text-[#DC2626] dark:text-red-300">
+                    {isBn ? 'এই ধার-দেনার হিসাবটি মুছে ফেলবেন?' : 'Delete this loan record?'}
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteLoanId(null)}
+                      className="min-h-[44px] px-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-sm font-bold text-[#374151] dark:text-slate-200 cursor-pointer"
+                    >
+                      {isBn ? 'বাতিল' : 'Cancel'}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="detail-delete-loan-confirm"
+                      onClick={() => handleConfirmDeleteLoan(detailLoan)}
+                      className="min-h-[44px] px-3.5 rounded-xl bg-[#DC2626] text-white text-sm font-bold cursor-pointer"
+                    >
+                      {isBn ? 'হ্যাঁ, মুছুন' : 'Confirm Delete'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Partial payment form */}
+              {payFormOpen && !fin.isSettled && (
+                <form
+                  onSubmit={handleSavePayment}
+                  data-testid="loan-payment-form"
+                  className="p-4 rounded-2xl bg-[#FFFBF2] dark:bg-slate-800/70 border border-[#D1FAE5] dark:border-slate-700 space-y-3"
+                >
+                  <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                    {isBn
+                      ? `নতুন পরিশোধ (সর্বোচ্চ ${formatBDTExact(fin.remaining, 'bn')})`
+                      : `New payment (max ${formatBDTExact(fin.remaining, 'en')})`}
+                  </h3>
+                  <div className="space-y-1">
+                    <label className="block text-sm font-bold text-[#374151] dark:text-slate-200">
+                      {isBn ? 'পরিমাণ (৳)' : 'Amount (৳)'}
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      data-testid="payment-amount-input"
+                      value={payAmountText}
+                      onChange={(e) => {
+                        setPayAmountText(e.target.value);
+                        setPayError('');
+                      }}
+                      placeholder={isBn ? 'যেমন: ৫০০ বা ২৫০.৫০' : 'e.g. 500 or 250.50'}
+                      className="w-full min-h-[48px] px-3.5 rounded-xl border border-[#D1FAE5] dark:border-slate-700 bg-white dark:bg-slate-900 text-base font-bold tabular-nums text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="block text-sm font-bold text-[#374151] dark:text-slate-200">
+                        {isBn ? 'তারিখ' : 'Date'}
+                      </label>
+                      <DateInputDMY
+                        value={payDate}
+                        lang={lang}
+                        onChange={setPayDate}
+                        className="w-full min-h-[48px] px-3 rounded-xl border border-[#D1FAE5] dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-bold"
+                      />
+                      <p className="text-xs font-semibold text-[#064E3B] dark:text-emerald-300">
+                        {formatDateWithWeekday(payDate, lang)}
+                      </p>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block text-sm font-bold text-[#374151] dark:text-slate-200">
+                        {isBn ? 'মাধ্যম' : 'Method'}
+                      </label>
+                      <select
+                        value={payMethod}
+                        onChange={(e) => setPayMethod(e.target.value as LoanRepaymentMethod)}
+                        className="w-full min-h-[48px] px-3 rounded-xl border border-[#D1FAE5] dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-bold text-slate-900 dark:text-white"
+                      >
+                        {(['cash', 'bkash', 'nagad', 'rocket', 'bank', 'other'] as LoanRepaymentMethod[]).map(
+                          (m) => (
+                            <option key={m} value={m}>
+                              {getRepaymentMethodLabel(m, lang)}
+                            </option>
+                          )
+                        )}
+                      </select>
+                    </div>
+                  </div>
+                  <input
+                    type="text"
+                    value={payNote}
+                    onChange={(e) => setPayNote(e.target.value)}
+                    placeholder={isBn ? 'নোট (ঐচ্ছিক)' : 'Note (optional)'}
+                    className="w-full min-h-[44px] px-3 rounded-xl border border-[#D1FAE5] dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-slate-900 dark:text-white"
+                  />
+                  {payError && (
+                    <p
+                      role="alert"
+                      data-testid="payment-error-msg"
+                      className="text-sm font-bold text-[#DC2626] dark:text-red-400 flex items-center gap-1.5"
+                    >
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>{payError}</span>
+                    </p>
+                  )}
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPayFormOpen(false)}
+                      className="min-h-[44px] px-4 rounded-xl border border-slate-300 dark:border-slate-700 text-sm font-bold text-[#374151] dark:text-slate-200 cursor-pointer"
+                    >
+                      {isBn ? 'বাতিল' : 'Cancel'}
+                    </button>
+                    <button
+                      type="submit"
+                      data-testid="payment-save-btn"
+                      className="min-h-[44px] px-5 rounded-xl bg-[#059669] text-white text-sm font-extrabold cursor-pointer"
+                    >
+                      {isBn ? 'সংরক্ষণ করুন' : 'Save'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {/* Payment History */}
+              <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                  {isBn ? 'পরিশোধের ইতিহাস' : 'Payment history'}
+                </h3>
+                {reps.length === 0 ? (
+                  <p className="text-sm text-[#374151] dark:text-slate-400 py-2">
+                    {isBn ? 'এখনো কোনো কিস্তি লেখা হয়নি।' : 'No repayments recorded yet.'}
+                  </p>
+                ) : (
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {reps.map((r) => {
+                      const pDate = r.repaymentDate || r.paymentDate || '';
+                      return (
+                        <div
+                          key={r.id}
+                          data-testid={`repayment-row-${r.id}`}
+                          className="py-2.5 flex items-start justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-sm font-extrabold text-slate-900 dark:text-white tabular-nums">
+                              {formatBDTExact(r.amount, lang)} ·{' '}
+                              {getRepaymentMethodLabel(r.repaymentMethod || r.paymentMethod, lang)}
+                            </p>
+                            <p className="text-sm text-[#374151] dark:text-slate-300">
+                              {pDate ? formatDateWithWeekday(pDate, lang) : ''}
+                              {r.notes ? ` · ${r.notes}` : ''}
+                            </p>
+                          </div>
+                          {confirmDeleteRepId === r.id ? (
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteRepId(null)}
+                                className="min-h-[36px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-bold cursor-pointer"
+                              >
+                                {isBn ? 'না' : 'No'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleConfirmDeleteRepayment(detailLoan.id, r.id)}
+                                className="min-h-[36px] px-2.5 rounded-lg bg-[#DC2626] text-white text-xs font-bold cursor-pointer"
+                              >
+                                {isBn ? 'মুছুন' : 'Delete'}
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteRepId(r.id)}
+                              aria-label={isBn ? 'কিস্তি মুছুন' : 'Remove payment'}
+                              className="w-10 h-10 rounded-xl hover:bg-rose-50 dark:hover:bg-rose-950/40 text-[#DC2626] dark:text-red-400 flex items-center justify-center shrink-0 cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ADD / EDIT LOAN DRAFT SHEET */}
+      {editorOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="loan-editor-sheet"
+          className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <div
+            onClick={() => setEditorOpen(false)}
+            className="fixed inset-0"
+            aria-hidden="true"
+          />
+          <form
+            onSubmit={handleSaveLoanDraft}
+            className="relative z-10 w-full sm:max-w-lg max-h-[92dvh] overflow-y-auto rounded-t-[24px] sm:rounded-[24px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 p-5 space-y-4 shadow-2xl"
+          >
+            <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto sm:hidden" />
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-extrabold text-slate-900 dark:text-white">
+                {editingLoan
+                  ? isBn
+                    ? 'ধার-দেনা সম্পাদনা'
+                    : 'Edit loan'
+                  : isBn
+                  ? 'নতুন ধার-দেনা যোগ করুন'
+                  : 'Add new loan'}
+              </h2>
               <button
                 type="button"
-                onClick={() => setDetailLoan(null)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-700"
+                onClick={() => setEditorOpen(false)}
+                aria-label={isBn ? 'বন্ধ করুন' : 'Close'}
+                className="w-11 h-11 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
               >
-                <X className="w-5 h-5" />
+                <X className="w-5 h-5 text-slate-600 dark:text-slate-300" />
               </button>
             </div>
 
-            {/* Overview Box */}
-            <div className="grid grid-cols-3 gap-2 bg-slate-50 dark:bg-slate-800/60 p-3 rounded-xl border border-slate-200/80 dark:border-slate-700 text-xs">
-              <div>
-                <span className="text-[10px] text-slate-400 block font-semibold">
-                  {lang === 'bn' ? 'মূল টাকা' : 'Original'}
-                </span>
-                <span className="font-extrabold text-slate-900 dark:text-white tabular-nums">
-                  {formatBDT(getLoanOriginalAmount(detailLoan), lang)}
-                </span>
-              </div>
-              <div>
-                <span className="text-[10px] text-slate-400 block font-semibold">
-                  {lang === 'bn' ? 'পরিশোধিত' : 'Repaid'}
-                </span>
-                <span className="font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums">
-                  {formatBDT(getLoanRepaymentsTotal(detailLoan), lang)}
-                </span>
-              </div>
-              <div>
-                <span className="text-[10px] text-slate-400 block font-semibold">
-                  {lang === 'bn' ? 'অবশিষ্ট বকেয়া' : 'Remaining'}
-                </span>
-                <span className="font-black text-rose-600 dark:text-rose-400 tabular-nums">
-                  {formatBDT(getLoanRemainingBalance(detailLoan), lang)}
-                </span>
-              </div>
+            {/* Direction switch */}
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                data-testid="draft-dir-borrowed"
+                onClick={() => setDraftDirection('borrowed')}
+                className={`min-h-[48px] px-3 rounded-2xl text-sm font-extrabold border transition-colors cursor-pointer ${
+                  draftDirection === 'borrowed'
+                    ? 'bg-[#064E3B] text-white border-[#064E3B]'
+                    : 'bg-[#FFFBF2] dark:bg-slate-800 text-[#374151] dark:text-slate-200 border-[#D1FAE5] dark:border-slate-700'
+                }`}
+              >
+                {isBn ? 'আমি ধার নিয়েছি' : 'I borrowed'}
+              </button>
+              <button
+                type="button"
+                data-testid="draft-dir-lent"
+                onClick={() => setDraftDirection('lent')}
+                className={`min-h-[48px] px-3 rounded-2xl text-sm font-extrabold border transition-colors cursor-pointer ${
+                  draftDirection === 'lent'
+                    ? 'bg-[#064E3B] text-white border-[#064E3B]'
+                    : 'bg-[#FFFBF2] dark:bg-slate-800 text-[#374151] dark:text-slate-200 border-[#D1FAE5] dark:border-slate-700'
+                }`}
+              >
+                {isBn ? 'আমি ধার দিয়েছি' : 'I lent'}
+              </button>
             </div>
 
-            {/* Repayments Timeline List */}
-            <div className="space-y-2">
-              <h3 className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                {lang === 'bn' ? 'পরিশোধ ও কিস্তির হিস্ট্রি' : 'Repayment History'}
-              </h3>
-
-              {(!detailLoan.repayments || detailLoan.repayments.length === 0) ? (
-                <p className="py-6 text-center text-xs text-slate-400">
-                  {lang === 'bn' ? 'এখনো কোনো কিস্তি যোগ করা হয়নি।' : 'No repayments logged yet.'}
-                </p>
-              ) : (
-                <div className="space-y-1.5 max-h-52 overflow-y-auto pr-1 divide-y divide-slate-100 dark:divide-slate-800">
-                  {detailLoan.repayments.map((rep) => (
-                    <div
-                      key={rep.id}
-                      className="py-2 flex items-center justify-between text-xs font-medium"
+            {/* Person name (with saved contact picker) */}
+            <div className="space-y-1.5 relative">
+              <div className="flex items-center justify-between">
+                <label className="text-sm font-bold text-[#374151] dark:text-slate-200">
+                  {isBn ? 'ব্যক্তির নাম' : 'Person name'}
+                </label>
+                {contacts.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowContactPicker((v) => !v)}
+                    className="text-sm font-bold text-[#059669] dark:text-emerald-400 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <UserCheck className="w-4 h-4" />
+                    <span>{isBn ? 'কন্টাক্ট থেকে নিন' : 'From contacts'}</span>
+                  </button>
+                )}
+              </div>
+              <input
+                type="text"
+                data-testid="loan-draft-person"
+                value={draftPersonName}
+                onChange={(e) => {
+                  setDraftPersonName(e.target.value);
+                  setDraftError('');
+                }}
+                placeholder={isBn ? 'নাম লিখুন' : 'Enter name'}
+                className="w-full min-h-[48px] px-3.5 rounded-xl border border-[#D1FAE5] dark:border-slate-700 bg-white dark:bg-slate-800 text-base text-slate-900 dark:text-white"
+              />
+              {showContactPicker && matchingContacts.length > 0 && (
+                <div className="max-h-44 overflow-y-auto rounded-xl border border-[#D1FAE5] dark:border-slate-700 bg-[#FFFBF2] dark:bg-slate-800 divide-y divide-slate-200/70 dark:divide-slate-700">
+                  {matchingContacts.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => {
+                        setDraftPersonName(c.fullName || '');
+                        setDraftPhone(c.phone || '');
+                        setShowContactPicker(false);
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left hover:bg-[#D1FAE5]/40 dark:hover:bg-slate-700 flex items-center justify-between gap-2 cursor-pointer"
                     >
-                      <div>
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-bold text-slate-900 dark:text-white">
-                            ৳{rep.amount}
-                          </span>
-                          <span className="text-[10px] px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 uppercase">
-                            {rep.repaymentMethod}
-                          </span>
-                        </div>
-                        <p className="text-[10px] text-slate-400 mt-0.5">
-                          {formatDateReadable(rep.repaymentDate || rep.paymentDate || todayISO, lang)}{' '}
-                          {rep.notes && `· ${rep.notes}`}
-                        </p>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await deleteLoanRepayment(detailLoan.id, rep.id);
-                          // Refresh active detail
-                          const updated = loans.find((x) => x.id === detailLoan.id);
-                          setDetailLoan(updated || null);
-                        }}
-                        className="p-1 text-slate-400 hover:text-rose-600"
-                        title={lang === 'bn' ? 'কিস্তি মুছুন' : 'Delete Repayment'}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
+                      <span className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                        {c.fullName}
+                      </span>
+                      <span className="text-xs text-[#374151] dark:text-slate-300 tabular-nums shrink-0">
+                        {c.phone}
+                      </span>
+                    </button>
                   ))}
                 </div>
               )}
             </div>
 
-            {/* Modal Actions */}
-            <div className="flex justify-between items-center pt-2 border-t border-slate-100 dark:border-slate-800">
-              <button
-                type="button"
-                onClick={() => {
-                  setDetailLoan(null);
-                  handleOpenRepaymentModal(detailLoan);
+            {/* Amount */}
+            <div className="space-y-1">
+              <label className="block text-sm font-bold text-[#374151] dark:text-slate-200">
+                {isBn ? 'টাকার পরিমাণ (৳)' : 'Amount (৳)'}
+              </label>
+              <input
+                type="text"
+                inputMode="decimal"
+                data-testid="loan-draft-amount"
+                value={draftAmountText}
+                onChange={(e) => {
+                  setDraftAmountText(e.target.value);
+                  setDraftError('');
                 }}
-                className="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1.5"
-              >
-                <Plus className="w-4 h-4" />
-                <span>{lang === 'bn' ? 'নতুন কিস্তি যোগ করুন' : 'Add Repayment'}</span>
-              </button>
+                placeholder={isBn ? 'যেমন: ১,৫০০' : 'e.g. 1500'}
+                className="w-full min-h-[48px] px-3.5 rounded-xl border border-[#D1FAE5] dark:border-slate-700 bg-white dark:bg-slate-800 text-base font-bold tabular-nums text-slate-900 dark:text-white"
+              />
+            </div>
 
+            {/* Dates */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="block text-sm font-bold text-[#374151] dark:text-slate-200">
+                  {isBn ? 'তারিখ' : 'Date'}
+                </label>
+                <DateInputDMY
+                  value={draftDate}
+                  lang={lang}
+                  onChange={setDraftDate}
+                  className="w-full min-h-[48px] px-3 rounded-xl border border-[#D1FAE5] dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-bold"
+                />
+                <p className="text-xs font-semibold text-[#064E3B] dark:text-emerald-300">
+                  {formatDateWithWeekday(draftDate, lang)}
+                </p>
+              </div>
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <label className="text-sm font-bold text-[#374151] dark:text-slate-200">
+                    {isBn ? 'ফেরত তারিখ (ঐচ্ছিক)' : 'Due date (optional)'}
+                  </label>
+                  {draftDueDate && (
+                    <button
+                      type="button"
+                      onClick={() => setDraftDueDate('')}
+                      className="text-xs font-bold text-[#DC2626] cursor-pointer"
+                    >
+                      {isBn ? 'বাদ দিন' : 'Clear'}
+                    </button>
+                  )}
+                </div>
+                <DateInputDMY
+                  value={draftDueDate}
+                  lang={lang}
+                  onChange={setDraftDueDate}
+                  className="w-full min-h-[48px] px-3 rounded-xl border border-[#D1FAE5] dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-bold"
+                />
+                {draftDueDate && (
+                  <p className="text-xs font-semibold text-[#064E3B] dark:text-emerald-300">
+                    {formatDateWithWeekday(draftDueDate, lang)}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {/* Note */}
+            <div className="space-y-1">
+              <label className="block text-sm font-bold text-[#374151] dark:text-slate-200">
+                {isBn ? 'নোট (ঐচ্ছিক)' : 'Note (optional)'}
+              </label>
+              <input
+                type="text"
+                data-testid="loan-draft-note"
+                value={draftNote}
+                onChange={(e) => setDraftNote(e.target.value)}
+                placeholder={isBn ? 'কারণ বা মন্তব্য লিখুন' : 'Add a note'}
+                className="w-full min-h-[48px] px-3.5 rounded-xl border border-[#D1FAE5] dark:border-slate-700 bg-white dark:bg-slate-800 text-base text-slate-900 dark:text-white"
+              />
+            </div>
+
+            {draftError && (
+              <p role="alert" data-testid="loan-draft-error" className="text-sm font-bold text-[#DC2626] dark:text-red-400">
+                {draftError}
+              </p>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => setDetailLoan(null)}
-                className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300"
+                data-testid="loan-draft-cancel"
+                onClick={() => setEditorOpen(false)}
+                className="min-h-[48px] px-5 rounded-2xl border border-slate-300 dark:border-slate-700 text-sm font-bold text-[#374151] dark:text-slate-200 cursor-pointer"
               >
-                {lang === 'bn' ? 'বন্ধ করুন' : 'Close'}
+                {isBn ? 'বাতিল' : 'Cancel'}
+              </button>
+              <button
+                type="submit"
+                data-testid="loan-draft-save"
+                className="min-h-[48px] px-6 rounded-2xl bg-gradient-to-r from-[#064E3B] to-[#059669] text-white text-sm font-extrabold cursor-pointer"
+              >
+                {isBn ? 'সংরক্ষণ করুন' : 'Save'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ADD / EDIT ADVANCE DRAFT SHEET */}
+      {advEditorOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="advance-editor-sheet"
+          className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <div onClick={() => setAdvEditorOpen(false)} className="fixed inset-0" aria-hidden="true" />
+          <form
+            onSubmit={handleSaveAdvanceDraft}
+            className="relative z-10 w-full sm:max-w-md rounded-t-[24px] sm:rounded-[24px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-extrabold text-slate-900 dark:text-white">
+                {editingAdv
+                  ? isBn
+                    ? 'অগ্রিম সম্পাদনা'
+                    : 'Edit advance'
+                  : isBn
+                  ? 'কারখানার অগ্রিম লিখুন'
+                  : 'Add factory advance'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setAdvEditorOpen(false)}
+                aria-label={isBn ? 'বন্ধ করুন' : 'Close'}
+                className="w-11 h-11 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <p className="text-sm text-[#374151] dark:text-slate-300">
+              {isBn
+                ? 'সংরক্ষণের পর আপনি চাইলে আলাদাভাবে বেতনের সাথে সংযুক্ত করতে পারবেন।'
+                : 'After saving, you can explicitly choose whether to link it to Salary.'}
+            </p>
+
+            <div className="space-y-1">
+              <label className="block text-sm font-bold text-[#374151] dark:text-slate-200">
+                {isBn ? 'টাকার পরিমাণ (৳)' : 'Amount (৳)'}
+              </label>
+              <input
+                type="text"
+                inputMode="decimal"
+                data-testid="adv-draft-amount"
+                value={advDraftAmount}
+                onChange={(e) => {
+                  setAdvDraftAmount(e.target.value);
+                  setAdvDraftError('');
+                }}
+                placeholder={isBn ? 'যেমন: ২,০০০' : 'e.g. 2000'}
+                className="w-full min-h-[48px] px-3.5 rounded-xl border border-[#D1FAE5] dark:border-slate-700 bg-white dark:bg-slate-800 text-base font-bold tabular-nums text-slate-900 dark:text-white"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="block text-sm font-bold text-[#374151] dark:text-slate-200">
+                {isBn ? 'তারিখ' : 'Date'}
+              </label>
+              <DateInputDMY
+                value={advDraftDate}
+                lang={lang}
+                onChange={setAdvDraftDate}
+                className="w-full min-h-[48px] px-3 rounded-xl border border-[#D1FAE5] dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-bold"
+              />
+              <p className="text-xs font-semibold text-[#064E3B] dark:text-emerald-300">
+                {formatDateWithWeekday(advDraftDate, lang)}
+              </p>
+            </div>
+
+            <input
+              type="text"
+              data-testid="adv-draft-note"
+              value={advDraftNote}
+              onChange={(e) => setAdvDraftNote(e.target.value)}
+              placeholder={isBn ? 'নোট (ঐচ্ছিক)' : 'Note (optional)'}
+              className="w-full min-h-[48px] px-3.5 rounded-xl border border-[#D1FAE5] dark:border-slate-700 bg-white dark:bg-slate-800 text-base text-slate-900 dark:text-white"
+            />
+
+            {advDraftError && (
+              <p role="alert" className="text-sm font-bold text-[#DC2626] dark:text-red-400">
+                {advDraftError}
+              </p>
+            )}
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                data-testid="adv-draft-cancel"
+                onClick={() => setAdvEditorOpen(false)}
+                className="min-h-[48px] px-4 rounded-2xl border border-slate-300 dark:border-slate-700 text-sm font-bold text-[#374151] dark:text-slate-200 cursor-pointer"
+              >
+                {isBn ? 'বাতিল' : 'Cancel'}
+              </button>
+              <button
+                type="submit"
+                data-testid="adv-draft-save"
+                className="min-h-[48px] px-5 rounded-2xl bg-[#059669] text-white text-sm font-extrabold cursor-pointer"
+              >
+                {isBn ? 'সংরক্ষণ করুন' : 'Save'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* EXPLICIT SALARY LINK CONFIRMATION SHEET */}
+      {linkDialogAdv && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="advance-link-confirm-sheet"
+          className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <div onClick={() => setLinkDialogAdv(null)} className="fixed inset-0" aria-hidden="true" />
+          <div className="relative z-10 w-full sm:max-w-md rounded-t-[24px] sm:rounded-[24px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 p-5 space-y-4 shadow-2xl">
+            <h2 className="text-lg font-extrabold text-slate-900 dark:text-white">
+              {isBn ? 'বেতনের সাথে অগ্রিম সংযুক্ত করবেন?' : 'Link advance to salary?'}
+            </h2>
+            <p className="text-sm text-[#374151] dark:text-slate-300 leading-relaxed">
+              {isBn
+                ? `নিশ্চিত করলে নির্বাচিত মাসের বেতনে ${formatBDTExact(linkDialogAdv.amount, 'bn')} অগ্রিম কর্তন হিসেবে যোগ হবে এবং নিট প্রাপ্য বেতন একই পরিমাণ কমবে।`
+                : `Confirming adds ${formatBDTExact(linkDialogAdv.amount, 'en')} as an advance deduction to the selected month and reduces net payable by the same amount.`}
+            </p>
+            <div className="space-y-1">
+              <label className="block text-sm font-bold text-[#374151] dark:text-slate-200">
+                {isBn ? 'কোন মাসের বেতনে কাটবে' : 'Target salary month'}
+              </label>
+              <select
+                value={linkTargetMonth}
+                onChange={(e) => setLinkTargetMonth(e.target.value)}
+                className="w-full min-h-[48px] px-3 rounded-xl border border-[#D1FAE5] dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-bold text-slate-900 dark:text-white"
+              >
+                {linkMonthOptions.map((m) => (
+                  <option key={m} value={m}>
+                    {formatMonthLabel(m, lang)}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                data-testid="advance-link-cancel"
+                onClick={() => setLinkDialogAdv(null)}
+                className="min-h-[48px] px-4 rounded-2xl border border-slate-300 dark:border-slate-700 text-sm font-bold text-[#374151] dark:text-slate-200 cursor-pointer"
+              >
+                {isBn ? 'বাতিল' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                data-testid="advance-link-confirm"
+                onClick={handleConfirmLinkAdvanceToSalary}
+                className="min-h-[48px] px-5 rounded-2xl bg-[#064E3B] text-white text-sm font-extrabold cursor-pointer"
+              >
+                {isBn ? 'নিশ্চিত ও সংযুক্ত করুন' : 'Confirm link'}
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {pendingExceedRepaymentConfirm && (
+      {/* EXPLICIT SALARY UNLINK CONFIRMATION SHEET */}
+      {unlinkDialogAdv && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-labelledby="exceed-repayment-confirm-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
+          data-testid="advance-unlink-confirm-sheet"
+          className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
         >
-          <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-4">
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
-                <AlertCircle className="w-5 h-5" />
-              </div>
-              <div className="space-y-1">
-                <h3
-                  id="exceed-repayment-confirm-title"
-                  className="text-sm font-extrabold text-slate-900 dark:text-white"
-                >
-                  {lang === 'bn' ? 'অতিরিক্ত কিস্তি নিশ্চিত করুন' : 'Confirm Excess Repayment'}
-                </h3>
-                <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-                  {lang === 'bn'
-                    ? `অবশিষ্ট বকেয়া ৳${pendingExceedRepaymentConfirm.remaining}-এর চেয়ে পরিশোধের পরিমাণ ৳${pendingExceedRepaymentConfirm.amount} বেশি। আপনি কি অতিরিক্ত কিস্তি যোগ করতে চান?`
-                    : `Amount ৳${pendingExceedRepaymentConfirm.amount} exceeds remaining balance ৳${pendingExceedRepaymentConfirm.remaining}. Do you want to proceed?`}
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2.5 pt-1">
+          <div onClick={() => setUnlinkDialogAdv(null)} className="fixed inset-0" aria-hidden="true" />
+          <div className="relative z-10 w-full sm:max-w-md rounded-t-[24px] sm:rounded-[24px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 p-5 space-y-4 shadow-2xl">
+            <h2 className="text-lg font-extrabold text-slate-900 dark:text-white">
+              {isBn ? 'বেতন থেকে সংযোগ বিচ্ছিন্ন করবেন?' : 'Unlink from salary?'}
+            </h2>
+            <p className="text-sm text-[#374151] dark:text-slate-300 leading-relaxed">
+              {isBn
+                ? `${unlinkDialogAdv.linkedSalaryMonth ? formatMonthLabel(unlinkDialogAdv.linkedSalaryMonth, 'bn') : ''} মাসের বেতন থেকে ${formatBDTExact(unlinkDialogAdv.amount, 'bn')} অগ্রিম কর্তন সরিয়ে দেওয়া হবে।`
+                : `Removes ${formatBDTExact(unlinkDialogAdv.amount, 'en')} deduction from ${unlinkDialogAdv.linkedSalaryMonth ? formatMonthLabel(unlinkDialogAdv.linkedSalaryMonth, 'en') : ''} salary.`}
+            </p>
+            <div className="flex items-center justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setPendingExceedRepaymentConfirm(null)}
-                className="flex-1 py-2.5 px-3 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+                onClick={() => setUnlinkDialogAdv(null)}
+                className="min-h-[48px] px-4 rounded-2xl border border-slate-300 dark:border-slate-700 text-sm font-bold text-[#374151] dark:text-slate-200 cursor-pointer"
               >
-                {lang === 'bn' ? 'বাতিল' : 'Cancel'}
+                {isBn ? 'বাতিল' : 'Cancel'}
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  void executeSaveRepayment();
-                }}
-                className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold"
+                data-testid="advance-unlink-confirm"
+                onClick={handleConfirmUnlinkAdvance}
+                className="min-h-[48px] px-5 rounded-2xl bg-[#DC2626] text-white text-sm font-extrabold cursor-pointer"
               >
-                {lang === 'bn' ? 'হ্যাঁ, যুক্ত করুন' : 'Yes, Proceed'}
+                {isBn ? 'বিচ্ছিন্ন করুন' : 'Unlink'}
               </button>
             </div>
           </div>

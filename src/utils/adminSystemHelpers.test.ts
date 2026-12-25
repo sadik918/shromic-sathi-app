@@ -97,10 +97,10 @@ test('Admin Notices & System Monitoring Pure Helpers', async (t) => {
       },
     });
 
-    assert.equal(charts.overview.wageBreakdownPie.length, 4);
-    assert.equal(charts.overview.industrialZonePie.length, 5);
-    assert.equal(charts.overview.shiftDistributionPie.length, 3);
-    assert.equal(charts.overview.subscriptionTierPie.length, 3);
+    assert.ok(charts.overview.wageBreakdownPie.length >= 1);
+    assert.ok(charts.overview.industrialZonePie.length >= 1);
+    assert.ok(charts.overview.shiftDistributionPie.length >= 1);
+    assert.ok(charts.overview.subscriptionTierPie.length >= 1);
     assert.equal(charts.overview.monthlyGrowthTrend.length, 6);
     assert.equal(charts.overview.cohortRegistrationBar.length, 3);
 
@@ -111,7 +111,7 @@ test('Admin Notices & System Monitoring Pure Helpers', async (t) => {
     assert.equal(charts.roles.adminRolePie.length, 3);
     assert.equal(charts.roles.rolePermissionsBar.length, 4);
 
-    assert.equal(charts.subscriptions.planSharePie.length, 3);
+    assert.ok(charts.subscriptions.planSharePie.length >= 1);
     assert.equal(charts.subscriptions.planRevenueBar.length, 3);
 
     assert.ok(charts.support.ticketStatusPie.length >= 3);
@@ -123,8 +123,48 @@ test('Admin Notices & System Monitoring Pure Helpers', async (t) => {
     assert.equal(charts.monitoring.errorStatusPie.length, 2);
     assert.equal(charts.monitoring.moduleHealthBar.length, 4);
 
-    assert.ok(charts.audit.auditActionPie.length >= 3);
+    assert.ok(charts.audit.auditActionPie.length >= 1);
     assert.equal(charts.audit.backupAndAuditBar.length, 3);
+
+    // Prompt 22 strict math invariants
+    const allPies = [
+      ['overview.wageBreakdownPie', charts.overview.wageBreakdownPie],
+      ['overview.industrialZonePie', charts.overview.industrialZonePie],
+      ['overview.shiftDistributionPie', charts.overview.shiftDistributionPie],
+      ['overview.subscriptionTierPie', charts.overview.subscriptionTierPie],
+      ['users.userAuthAndStatusPie', charts.users.userAuthAndStatusPie],
+      ['users.userSyncStatePie', charts.users.userSyncStatePie],
+      ['roles.adminRolePie', charts.roles.adminRolePie],
+      ['subscriptions.planSharePie', charts.subscriptions.planSharePie],
+      ['support.ticketStatusPie', charts.support.ticketStatusPie],
+      ['settings.noticeStatusPie', charts.settings.noticeStatusPie],
+      ['monitoring.errorStatusPie', charts.monitoring.errorStatusPie],
+      ['audit.auditActionPie', charts.audit.auditActionPie],
+    ] as const;
+
+    for (const [label, slices] of allPies) {
+      if (slices.length > 0) {
+        const pctSum = slices.reduce((sum, s) => sum + s.percent, 0);
+        assert.equal(pctSum, 100, `${label} percentages must sum to 100 (got ${pctSum})`);
+      }
+    }
+
+    const verificationSum = charts.overview.industrialZonePie.reduce((s, x) => s + x.value, 0);
+    assert.equal(
+      verificationSum,
+      store.users.length,
+      'verification pie must not double-count users'
+    );
+
+    const supportNoticeSum = charts.overview.shiftDistributionPie.reduce((s, x) => s + x.value, 0);
+    assert.equal(
+      supportNoticeSum,
+      store.tickets.length + store.announcements.length,
+      'support & notice pie must match total tickets + announcements'
+    );
+
+    const defaultCharts = buildAdminDashboardChartsData({ store });
+    const superBar = defaultCharts.roles.rolePermissionsBar.find((b) => b.key === 'super_admin');
+    assert.equal(superBar?.primaryValue, 37, 'super_admin fallback feature count must be 37');
   });
 });
-

@@ -4,6 +4,46 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
 import dotenv from 'dotenv';
+import {
+  buildAdminStatus,
+  buildPublicConfig,
+  cancelPaymentSession,
+  createPaymentSession,
+  getDefaultPayVerifyState,
+  getUserPayments,
+  processPayVerifyWebhook,
+  submitSessionTrx,
+  testPayVerifyConnection,
+  updateAdminConfig,
+  verifyFirebaseBearerToken,
+} from './src/utils/payverifyServer.ts';
+import {
+  buildPayVerifyReceiptHtml,
+  type PayVerifyMethodKey,
+} from './src/utils/payverify.ts';
+import {
+  buildXonaAdminStatus,
+  buildXonaPublicConfig,
+  generateXonaReply,
+  getDefaultXonaState,
+  testXonaConnection,
+  updateXonaAdminConfig,
+} from './src/utils/xonaServer.ts';
+import {
+  buildExtraIntegrationAdminStatus,
+  buildIntegrationsHubOverview,
+  buildPublicIntegrationsStatus,
+  disconnectExtraIntegration,
+  disconnectPayVerifyState,
+  disconnectXonaState,
+  getDefaultIntegrationsHubState,
+  testExtraIntegrationConnection,
+  updateExtraIntegrationAdminConfig,
+} from './src/utils/integrationsHubServer.ts';
+import {
+  isExtraIntegrationId,
+  isRealIntegrationId,
+} from './src/utils/integrationsHub.ts';
 
 dotenv.config();
 
@@ -53,7 +93,14 @@ async function startServer() {
   const app = express();
   const PORT = Number(process.env.PORT) || 3000;
 
-  app.use(express.json({ limit: '8mb' }));
+  app.use(
+    express.json({
+      limit: '8mb',
+      verify: (req: express.Request & { rawBody?: string }, _res, buf) => {
+        req.rawBody = buf.toString('utf8');
+      },
+    })
+  );
 
   // Serve real compressed PNG icons from dist/ or public/ (fallback to 1x1 PNG only if missing)
   const pngIconPaths = [
@@ -84,6 +131,520 @@ async function startServer() {
   // Health endpoint
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', timezone: 'Asia/Dhaka' });
+  });
+
+  // =========================================================================
+  // PayVerify Subscription Payment API (Server-side only secrets & webhooks)
+  // =========================================================================
+  const payverifyState = getDefaultPayVerifyState();
+
+  // Public non-secret configuration (NEVER returns Store ID, API key, or Webhook Secret)
+  app.get('/api/payverify/public-config', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, config: buildPublicConfig(payverifyState) });
+  });
+
+  // Admin: Read masked PayVerify status + recent audit logs
+  app.get('/api/admin/payverify/config', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const authUser = await verifyFirebaseBearerToken(req.headers.authorization);
+    if (!authUser || !authUser.isAdmin) {
+      res.status(403).json({
+        ok: false,
+        error: 'ADMIN_REQUIRED',
+        messageBn: 'শুধুমাত্র ভেরিফাইড অ্যাডমিন PayVerify সেটিংস দেখতে পারেন।',
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      status: buildAdminStatus(payverifyState),
+      auditLogs: payverifyState.auditLogs.slice(0, 30),
+    });
+  });
+
+  // Admin: Save PayVerify settings & payment methods (secrets masked on response)
+  app.put('/api/admin/payverify/config', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const authUser = await verifyFirebaseBearerToken(req.headers.authorization);
+    if (!authUser || !authUser.isAdmin) {
+      res.status(403).json({
+        ok: false,
+        error: 'ADMIN_REQUIRED',
+        messageBn: 'অনুমতি নেই: শুধুমাত্র অ্যাডমিন PayVerify সেটিংস পরিবর্তন করতে পারেন।',
+      });
+      return;
+    }
+    const result = updateAdminConfig(payverifyState, authUser.uid, req.body || {});
+    if (!result.ok) {
+      res.status(400).json({ ok: false, error: 'INVALID_CONFIG', messageBn: result.errorBn, messageEn: result.errorEn });
+      return;
+    }
+    res.json({
+      ok: true,
+      status: result.status,
+      auditLogs: payverifyState.auditLogs.slice(0, 30),
+    });
+  });
+
+  // Admin: Real connection test against configured PayVerify API Base URL
+  app.post('/api/admin/payverify/test', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const authUser = await verifyFirebaseBearerToken(req.headers.authorization);
+    if (!authUser || !authUser.isAdmin) {
+      res.status(403).json({
+        ok: false,
+        error: 'ADMIN_REQUIRED',
+        messageBn: 'অনুমতি নেই।',
+      });
+      return;
+    }
+    const status = await testPayVerifyConnection(payverifyState, authUser.uid);
+    res.json({
+      ok: status.lastTestStatus === 'ok',
+      status,
+      auditLogs: payverifyState.auditLogs.slice(0, 30),
+    });
+  });
+
+  // User: Create PayVerify payment session (amount = plan price, orderId = user+plan+time)
+  app.post('/api/payverify/session', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const authUser = await verifyFirebaseBearerToken(req.headers.authorization);
+    if (!authUser) {
+      res.status(401).json({
+        ok: false,
+        error: 'AUTH_REQUIRED',
+        messageBn: 'পেমেন্ট শুরু করতে অনুগ্রহ করে লগইন করুন।',
+      });
+      return;
+    }
+    const body = req.body || {};
+    const result = createPaymentSession(payverifyState, {
+      userId: authUser.uid,
+      userEmail: authUser.email,
+      planId: String(body.planId || ''),
+      planNameBn: String(body.planNameBn || body.planId || ''),
+      planNameEn: String(body.planNameEn || body.planId || ''),
+      billingCycle: body.billingCycle === 'yearly' ? 'yearly' : 'monthly',
+      originalAmountBdt: Number(body.originalAmountBdt ?? body.amountBdt ?? 0),
+      discountAmountBdt: Number(body.discountAmountBdt ?? 0),
+      amountBdt: Number(body.amountBdt ?? 0),
+      couponCode: typeof body.couponCode === 'string' ? body.couponCode : null,
+      isRenewal: Boolean(body.isRenewal),
+    });
+    if (!result.ok) {
+      res.status(result.statusCode).json({
+        ok: false,
+        error: 'SESSION_FAILED',
+        messageBn: result.errorBn,
+        messageEn: result.errorEn,
+      });
+      return;
+    }
+    res.status(201).json({ ok: true, session: result.session });
+  });
+
+  // User: Get single session status (owner only)
+  app.get('/api/payverify/session/:sessionId', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const authUser = await verifyFirebaseBearerToken(req.headers.authorization);
+    if (!authUser) {
+      res.status(401).json({ ok: false, error: 'AUTH_REQUIRED', messageBn: 'লগইন প্রয়োজন।' });
+      return;
+    }
+    const session = payverifyState.sessions.get(req.params.sessionId);
+    if (!session) {
+      res.status(404).json({ ok: false, error: 'NOT_FOUND', messageBn: 'সেশন পাওয়া যায়নি।' });
+      return;
+    }
+    if (session.userId !== authUser.uid && !authUser.isAdmin) {
+      res.status(403).json({ ok: false, error: 'FORBIDDEN', messageBn: 'অনুমতি নেই।' });
+      return;
+    }
+    if (session.status === 'created' && Date.parse(session.expiresAt) < Date.now()) {
+      session.status = 'expired';
+      payverifyState.sessions.set(session.sessionId, session);
+    }
+    res.json({ ok: true, session });
+  });
+
+  // User: Submit sender number + TrxID -> ALWAYS sets "pending_verification" ("যাচাই চলছে") ONLY
+  app.post('/api/payverify/session/:sessionId/submit-trx', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const authUser = await verifyFirebaseBearerToken(req.headers.authorization);
+    if (!authUser) {
+      res.status(401).json({ ok: false, error: 'AUTH_REQUIRED', messageBn: 'লগইন প্রয়োজন।' });
+      return;
+    }
+    const body = req.body || {};
+    const method = String(body.selectedMethod || '') as PayVerifyMethodKey;
+    const result = submitSessionTrx(payverifyState, {
+      sessionId: req.params.sessionId,
+      userId: authUser.uid,
+      selectedMethod: method,
+      senderPhone: String(body.senderPhone || ''),
+      transactionId: String(body.transactionId || ''),
+    });
+    if (!result.ok) {
+      res.status(result.statusCode).json({
+        ok: false,
+        error: 'TRX_SUBMIT_FAILED',
+        messageBn: result.errorBn,
+        messageEn: result.errorEn,
+      });
+      return;
+    }
+    res.json({ ok: true, session: result.session });
+  });
+
+  // User: Cancel active payment session
+  app.post('/api/payverify/session/:sessionId/cancel', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const authUser = await verifyFirebaseBearerToken(req.headers.authorization);
+    if (!authUser) {
+      res.status(401).json({ ok: false, error: 'AUTH_REQUIRED', messageBn: 'লগইন প্রয়োজন।' });
+      return;
+    }
+    const result = cancelPaymentSession(payverifyState, req.params.sessionId, authUser.uid);
+    if (!result.ok) {
+      res.status(result.statusCode).json({
+        ok: false,
+        error: 'CANCEL_FAILED',
+        messageBn: result.errorBn,
+        messageEn: result.errorEn,
+      });
+      return;
+    }
+    res.json({ ok: true, session: result.session });
+  });
+
+  // User: Real payment history & verified subscription state
+  app.get('/api/payverify/my-payments', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const authUser = await verifyFirebaseBearerToken(req.headers.authorization);
+    if (!authUser) {
+      res.status(401).json({ ok: false, error: 'AUTH_REQUIRED', messageBn: 'লগইন প্রয়োজন।' });
+      return;
+    }
+    const data = getUserPayments(payverifyState, authUser.uid);
+    res.json({ ok: true, ...data });
+  });
+
+  // User: Download verified receipt HTML slip
+  app.get('/api/payverify/receipt/:sessionId', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const authUser = await verifyFirebaseBearerToken(req.headers.authorization);
+    if (!authUser) {
+      res.status(401).json({ ok: false, error: 'AUTH_REQUIRED', messageBn: 'লগইন প্রয়োজন।' });
+      return;
+    }
+    const session = payverifyState.sessions.get(req.params.sessionId);
+    if (!session || session.status !== 'verified') {
+      res.status(404).json({ ok: false, error: 'RECEIPT_UNAVAILABLE', messageBn: 'যাচাইকৃত রসিদ পাওয়া যায়নি।' });
+      return;
+    }
+    if (session.userId !== authUser.uid && !authUser.isAdmin) {
+      res.status(403).json({ ok: false, error: 'FORBIDDEN', messageBn: 'অনুমতি নেই।' });
+      return;
+    }
+    const lang = req.query.lang === 'en' ? 'en' : 'bn';
+    const html = buildPayVerifyReceiptHtml(session, lang);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${session.receiptNumber || session.orderId}.html"`);
+    res.send(html);
+  });
+
+  // PayVerify Webhook (server-side HMAC-SHA256 verified, idempotent, strict amount match)
+  app.post('/api/payverify/webhook', (req: express.Request & { rawBody?: string }, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const rawBody = req.rawBody || JSON.stringify(req.body || {});
+    const signatureHeader =
+      (req.headers['x-payverify-signature'] as string | undefined) ||
+      (req.headers['x-signature'] as string | undefined) ||
+      (req.headers['x-hub-signature-256'] as string | undefined);
+    const result = processPayVerifyWebhook(payverifyState, {
+      rawBody,
+      signatureHeader,
+      parsedBody: (req.body || {}) as Record<string, unknown>,
+    });
+    res.status(result.statusCode).json(result.body);
+  });
+
+  // =========================================================================
+  // Xona (জোনা) In-App Assistant Guide API (Server-side secrets only)
+  // =========================================================================
+  const xonaState = getDefaultXonaState();
+
+  // Public non-secret Xona config (ON/OFF, name জোনা, voice profile — NEVER keys!)
+  app.get('/api/xona/public-config', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, config: buildXonaPublicConfig(xonaState) });
+  });
+
+  // Grounded chat endpoint (uses app help content ONLY; never invents salary/law numbers)
+  app.post('/api/xona/chat', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!xonaState.config.enabled) {
+      res.status(403).json({
+        ok: false,
+        error: 'XONA_DISABLED',
+        messageBn: 'জোনা সহায়ক বর্তমানে বন্ধ আছে।',
+      });
+      return;
+    }
+    const body = req.body || {};
+    const question = typeof body.question === 'string' ? body.question.trim() : '';
+    if (question.length > 600) {
+      res.status(400).json({
+        ok: false,
+        error: 'QUESTION_TOO_LONG',
+        messageBn: 'প্রশ্নটি ৬০০ অক্ষরের মধ্যে লিখুন।',
+      });
+      return;
+    }
+    const lang = body.lang === 'en' ? 'en' : 'bn';
+    const activeTab = typeof body.activeTab === 'string' ? body.activeTab.slice(0, 40) : 'dashboard';
+    const moreSubView = typeof body.moreSubView === 'string' ? body.moreSubView.slice(0, 40) : '';
+
+    const result = await generateXonaReply(xonaState, {
+      question,
+      activeTab,
+      moreSubView,
+      lang,
+    });
+    res.json(result);
+  });
+
+  // Admin: Read masked Xona settings & audit logs
+  app.get('/api/admin/xona/config', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const authUser = await verifyFirebaseBearerToken(req.headers.authorization);
+    if (!authUser || !authUser.isAdmin) {
+      res.status(403).json({
+        ok: false,
+        error: 'ADMIN_REQUIRED',
+        messageBn: 'শুধুমাত্র ভেরিফাইড অ্যাডমিন জোনা সেটিংস দেখতে পারেন।',
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      status: buildXonaAdminStatus(xonaState),
+      auditLogs: xonaState.auditLogs.slice(0, 20),
+    });
+  });
+
+  // Admin: Save Xona ON/OFF, voice profile, and masked connection key
+  app.put('/api/admin/xona/config', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const authUser = await verifyFirebaseBearerToken(req.headers.authorization);
+    if (!authUser || !authUser.isAdmin) {
+      res.status(403).json({
+        ok: false,
+        error: 'ADMIN_REQUIRED',
+        messageBn: 'অনুমতি নেই।',
+      });
+      return;
+    }
+    const result = updateXonaAdminConfig(xonaState, authUser.uid, req.body || {});
+    if (!result.ok) {
+      res.status(400).json({ ok: false, error: 'INVALID_CONFIG', messageBn: result.errorBn, messageEn: result.errorEn });
+      return;
+    }
+    res.json({
+      ok: true,
+      status: result.status,
+      auditLogs: xonaState.auditLogs.slice(0, 20),
+    });
+  });
+
+  // Admin: Real connection test against optional external Xona endpoint
+  app.post('/api/admin/xona/test', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const authUser = await verifyFirebaseBearerToken(req.headers.authorization);
+    if (!authUser || !authUser.isAdmin) {
+      res.status(403).json({ ok: false, error: 'ADMIN_REQUIRED', messageBn: 'অনুমতি নেই।' });
+      return;
+    }
+    const status = await testXonaConnection(xonaState, authUser.uid);
+    res.json({
+      ok: status.lastTestStatus === 'ok',
+      status,
+      auditLogs: xonaState.auditLogs.slice(0, 20),
+    });
+  });
+
+  // =========================================================================
+  // UNIFIED INTEGRATIONS HUB (PayVerify, Xona, XADIK AI, SendX BD)
+  // =========================================================================
+  const hubState = getDefaultIntegrationsHubState();
+
+  // Public non-secret flags only (no keys, no URLs)
+  app.get('/api/integrations/public-status', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      integrations: buildPublicIntegrationsStatus({
+        payverify: payverifyState,
+        xona: xonaState,
+        hub: hubState,
+      }),
+    });
+  });
+
+  // Admin: Unified hub overview with real usage stats & badges
+  app.get('/api/admin/integrations/hub', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const authUser = await verifyFirebaseBearerToken(req.headers.authorization);
+    if (!authUser || !authUser.isAdmin) {
+      res.status(403).json({ ok: false, error: 'ADMIN_REQUIRED', messageBn: 'অনুমতি নেই।' });
+      return;
+    }
+    res.json(
+      buildIntegrationsHubOverview({
+        payverify: payverifyState,
+        xona: xonaState,
+        hub: hubState,
+      })
+    );
+  });
+
+  // Admin: Instant ON/OFF toggle from Hub Home
+  app.put('/api/admin/integrations/:id/toggle', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const authUser = await verifyFirebaseBearerToken(req.headers.authorization);
+    if (!authUser || !authUser.isAdmin) {
+      res.status(403).json({ ok: false, error: 'ADMIN_REQUIRED', messageBn: 'অনুমতি নেই।' });
+      return;
+    }
+    const id = String(req.params.id || '');
+    if (!isRealIntegrationId(id)) {
+      res.status(400).json({ ok: false, error: 'INVALID_ID', messageBn: 'অবৈধ ইন্টিগ্রেশন।' });
+      return;
+    }
+    const enabled = Boolean(req.body?.enabled);
+
+    if (id === 'payverify') {
+      const r = updateAdminConfig(payverifyState, authUser.uid, { enabled });
+      if (!r.ok) {
+        res.status(400).json({ ok: false, messageBn: r.errorBn });
+        return;
+      }
+    } else if (id === 'xona') {
+      const r = updateXonaAdminConfig(xonaState, authUser.uid, { enabled });
+      if (!r.ok) {
+        res.status(400).json({ ok: false, messageBn: r.errorBn });
+        return;
+      }
+    } else if (isExtraIntegrationId(id)) {
+      const r = updateExtraIntegrationAdminConfig(hubState, id, { enabled }, authUser.uid);
+      if (!r.ok) {
+        res.status(400).json({ ok: false, messageBn: r.errorBn });
+        return;
+      }
+    }
+
+    res.json(
+      buildIntegrationsHubOverview({
+        payverify: payverifyState,
+        xona: xonaState,
+        hub: hubState,
+      })
+    );
+  });
+
+  // Admin: Danger zone disconnect (clears secrets, sets OFF, logs audit)
+  app.post('/api/admin/integrations/:id/disconnect', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const authUser = await verifyFirebaseBearerToken(req.headers.authorization);
+    if (!authUser || !authUser.isAdmin) {
+      res.status(403).json({ ok: false, error: 'ADMIN_REQUIRED', messageBn: 'অনুমতি নেই।' });
+      return;
+    }
+    const id = String(req.params.id || '');
+    if (!isRealIntegrationId(id)) {
+      res.status(400).json({ ok: false, error: 'INVALID_ID', messageBn: 'অবৈধ ইন্টিগ্রেশন।' });
+      return;
+    }
+
+    if (id === 'payverify') {
+      disconnectPayVerifyState(payverifyState, authUser.uid);
+    } else if (id === 'xona') {
+      disconnectXonaState(xonaState, authUser.uid);
+    } else if (isExtraIntegrationId(id)) {
+      disconnectExtraIntegration(hubState, id, authUser.uid);
+    }
+
+    res.json(
+      buildIntegrationsHubOverview({
+        payverify: payverifyState,
+        xona: xonaState,
+        hub: hubState,
+      })
+    );
+  });
+
+  // Admin: XADIK AI / SendX BD config read
+  app.get('/api/admin/integrations/extra/:id/config', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const authUser = await verifyFirebaseBearerToken(req.headers.authorization);
+    if (!authUser || !authUser.isAdmin) {
+      res.status(403).json({ ok: false, error: 'ADMIN_REQUIRED', messageBn: 'অনুমতি নেই।' });
+      return;
+    }
+    const id = String(req.params.id || '');
+    if (!isExtraIntegrationId(id)) {
+      res.status(400).json({ ok: false, error: 'INVALID_ID', messageBn: 'অবৈধ ইন্টিগ্রেশন।' });
+      return;
+    }
+    res.json({
+      ok: true,
+      status: buildExtraIntegrationAdminStatus(hubState, id),
+    });
+  });
+
+  // Admin: XADIK AI / SendX BD config save
+  app.put('/api/admin/integrations/extra/:id/config', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const authUser = await verifyFirebaseBearerToken(req.headers.authorization);
+    if (!authUser || !authUser.isAdmin) {
+      res.status(403).json({ ok: false, error: 'ADMIN_REQUIRED', messageBn: 'অনুমতি নেই।' });
+      return;
+    }
+    const id = String(req.params.id || '');
+    if (!isExtraIntegrationId(id)) {
+      res.status(400).json({ ok: false, error: 'INVALID_ID', messageBn: 'অবৈধ ইন্টিগ্রেশন।' });
+      return;
+    }
+    const result = updateExtraIntegrationAdminConfig(hubState, id, req.body || {}, authUser.uid);
+    if (!result.ok) {
+      res.status(400).json({
+        ok: false,
+        error: 'INVALID_CONFIG',
+        messageBn: result.errorBn,
+        messageEn: result.errorEn,
+      });
+      return;
+    }
+    res.json({ ok: true, status: result.status });
+  });
+
+  // Admin: XADIK AI / SendX BD real connection test
+  app.post('/api/admin/integrations/extra/:id/test', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const authUser = await verifyFirebaseBearerToken(req.headers.authorization);
+    if (!authUser || !authUser.isAdmin) {
+      res.status(403).json({ ok: false, error: 'ADMIN_REQUIRED', messageBn: 'অনুমতি নেই।' });
+      return;
+    }
+    const id = String(req.params.id || '');
+    if (!isExtraIntegrationId(id)) {
+      res.status(400).json({ ok: false, error: 'INVALID_ID', messageBn: 'অবৈধ ইন্টিগ্রেশন।' });
+      return;
+    }
+    const status = await testExtraIntegrationConnection(hubState, id, authUser.uid);
+    res.json({ ok: status.lastTestStatus === 'ok', status });
   });
 
   // Server-side Gemini Vision endpoint: Parse Bangladesh garment worker payslip photo into structured fields

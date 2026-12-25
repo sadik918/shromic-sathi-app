@@ -58,7 +58,7 @@ export type DemoFeatureId =
   | 'subscriptions'
   | 'offline-sync-share';
 
-export type DemoNavTab = 'home' | 'overtime' | 'attendance' | 'more';
+export type DemoNavTab = 'home' | 'overtime' | 'attendance' | 'salary' | 'finance' | 'loans' | 'more';
 
 export interface DemoFeatureSpec {
   id: DemoFeatureId;
@@ -602,39 +602,51 @@ const DemoScreenShell: React.FC<{
       <div className="flex-1 flex flex-col gap-2 min-h-0 overflow-hidden">{children}</div>
     </div>
 
-    {/* Consistent 4-Tab Bottom Nav (visible on Mobile, Tablet & Desktop) */}
-    <div className="grid grid-cols-4 pt-1.5 mt-1.5 border-t border-slate-200/80 dark:border-slate-800 text-center text-[8px] lg:text-[9px] font-semibold text-slate-400 dark:text-slate-500 shrink-0">
+    {/* Consistent 5-Tab Bottom Nav matching live app: হোম, হাজিরা, বেতন, হিসাব, আরও */}
+    <div className="grid grid-cols-5 pt-1.5 mt-1.5 border-t border-slate-200/80 dark:border-slate-800 text-center text-[7.5px] lg:text-[8.5px] font-semibold text-slate-400 dark:text-slate-500 shrink-0">
       <div
         className={`flex flex-col items-center gap-0.5 ${
           navTab === 'home' ? 'text-[#047857] dark:text-emerald-400 font-bold' : ''
         }`}
       >
-        <Home className="w-3.5 h-3.5" />
-        <span>{isBn ? 'হোম' : 'Home'}</span>
+        <Home className="w-3 h-3" />
+        <span className="whitespace-nowrap">{isBn ? 'হোম' : 'Home'}</span>
       </div>
       <div
         className={`flex flex-col items-center gap-0.5 ${
-          navTab === 'overtime' ? 'text-[#047857] dark:text-emerald-400 font-bold' : ''
+          navTab === 'attendance' || navTab === 'overtime'
+            ? 'text-[#047857] dark:text-emerald-400 font-bold'
+            : ''
         }`}
       >
-        <Clock className="w-3.5 h-3.5" />
-        <span>{isBn ? 'ওটি' : 'OT'}</span>
+        <Calendar className="w-3 h-3" />
+        <span className="whitespace-nowrap">{isBn ? 'হাজিরা' : 'Attend'}</span>
       </div>
       <div
         className={`flex flex-col items-center gap-0.5 ${
-          navTab === 'attendance' ? 'text-[#047857] dark:text-emerald-400 font-bold' : ''
+          navTab === 'salary' ? 'text-[#047857] dark:text-emerald-400 font-bold' : ''
         }`}
       >
-        <Calendar className="w-3.5 h-3.5" />
-        <span>{isBn ? 'হাজিরা' : 'Attend'}</span>
+        <Banknote className="w-3 h-3" />
+        <span className="whitespace-nowrap">{isBn ? 'বেতন' : 'Salary'}</span>
+      </div>
+      <div
+        className={`flex flex-col items-center gap-0.5 ${
+          navTab === 'finance' || navTab === 'loans'
+            ? 'text-[#047857] dark:text-emerald-400 font-bold'
+            : ''
+        }`}
+      >
+        <Wallet className="w-3 h-3" />
+        <span className="whitespace-nowrap">{isBn ? 'হিসাব' : 'Accounts'}</span>
       </div>
       <div
         className={`flex flex-col items-center gap-0.5 ${
           navTab === 'more' ? 'text-[#047857] dark:text-emerald-400 font-bold' : ''
         }`}
       >
-        <Menu className="w-3.5 h-3.5" />
-        <span>{isBn ? 'আরও' : 'More'}</span>
+        <Menu className="w-3 h-3" />
+        <span className="whitespace-nowrap">{isBn ? 'আরও' : 'More'}</span>
       </div>
     </div>
   </div>

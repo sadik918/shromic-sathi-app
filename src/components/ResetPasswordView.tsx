@@ -10,6 +10,11 @@ import {
   Moon,
   Sun,
 } from 'lucide-react';
+import {
+  maskEmailForSecurityLog,
+  recordAdminPasswordResetAlert,
+} from '../utils/adminSecurityGuard';
+import { evaluatePasswordStrength } from '../utils/authSecurityLogic';
 
 export interface ResetPasswordViewProps {
   onGoToLogin: () => void;
@@ -197,11 +202,28 @@ export const ResetPasswordView: React.FC<ResetPasswordViewProps> = ({
 
     setIsSubmitting(true);
     try {
-      const [{ confirmPasswordReset }, { auth }] = await Promise.all([
+      const [{ confirmPasswordReset, signOut }, { auth }] = await Promise.all([
         import('firebase/auth'),
         import('../firebase'),
       ]);
       await confirmPasswordReset(auth, verifiedOobCode, newPassword);
+      // Silently flag reset alert if admin email was reset via user-app link (no UI enumeration)
+      if (accountEmail) {
+        recordAdminPasswordResetAlert({
+          email: accountEmail,
+          source: 'user_app_reset_link',
+          requiresGoogleReauth: true,
+        });
+      }
+      // Revoke active local session immediately so old session cannot stay signed in
+      try {
+        await signOut(auth);
+      } catch {
+        // Proceed cleanly even if no active local session existed
+      }
+      setNewPassword('');
+      setConfirmPassword('');
+      setVerifiedOobCode('');
       setStatus('success');
     } catch {
       setStatus('invalid');
@@ -209,6 +231,9 @@ export const ResetPasswordView: React.FC<ResetPasswordViewProps> = ({
       setIsSubmitting(false);
     }
   };
+
+  const resetPasswordStrength = evaluatePasswordStrength(newPassword);
+  const maskedAccountEmail = accountEmail ? maskEmailForSecurityLog(accountEmail) : '';
 
   return (
     <div
@@ -325,16 +350,24 @@ export const ResetPasswordView: React.FC<ResetPasswordViewProps> = ({
                 <h1 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white">
                   {isBn ? 'নতুন পাসওয়ার্ড সেট করুন' : 'Set New Password'}
                 </h1>
-                {accountEmail && (
+                {maskedAccountEmail && (
                   <p
                     data-testid="reset-account-email"
                     className="text-xs font-medium text-slate-600 dark:text-slate-400 break-all"
                   >
                     {isBn
-                      ? `অ্যাকাউন্ট: ${accountEmail}`
-                      : `Account: ${accountEmail}`}
+                      ? `অ্যাকাউন্ট: ${maskedAccountEmail}`
+                      : `Account: ${maskedAccountEmail}`}
                   </p>
                 )}
+                <p
+                  data-testid="reset-link-single-use-note"
+                  className="text-[11px] font-medium text-slate-500 dark:text-slate-400"
+                >
+                  {isBn
+                    ? 'নিরাপত্তার জন্য এই লিংকটি একবারই ব্যবহারযোগ্য এবং পাসওয়ার্ড বদলালে বর্তমান সেশন লগআউট হয়ে যাবে।'
+                    : 'For security, this link is single-use and changing your password signs out your active session.'}
+                </p>
               </div>
 
               <form
@@ -393,6 +426,34 @@ export const ResetPasswordView: React.FC<ResetPasswordViewProps> = ({
                       )}
                     </button>
                   </div>
+                  {resetPasswordStrength.level !== 'empty' && (
+                    <div
+                      data-testid="reset-password-strength"
+                      className="mt-1.5 space-y-1"
+                    >
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {[1, 2, 3].map((step) => (
+                          <span
+                            key={step}
+                            className={`h-1.5 rounded-full transition-colors ${
+                              resetPasswordStrength.score >= step
+                                ? resetPasswordStrength.level === 'strong'
+                                  ? 'bg-emerald-600'
+                                  : resetPasswordStrength.level === 'medium'
+                                  ? 'bg-amber-500'
+                                  : 'bg-rose-500'
+                                : 'bg-slate-200 dark:bg-slate-700'
+                            }`}
+                          />
+                        ))}
+                      </div>
+                      <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                        {isBn
+                          ? `পাসওয়ার্ড শক্তি: ${resetPasswordStrength.labelBn}`
+                          : `Password strength: ${resetPasswordStrength.labelEn}`}
+                      </p>
+                    </div>
+                  )}
                   {passwordError ? (
                     <p
                       role="alert"

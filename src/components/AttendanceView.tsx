@@ -44,7 +44,6 @@ import {
   formatBDT,
   formatNumber,
   getDefaultDateForMonth,
-  getMissingRecordsForMonth,
   getPublicHolidayForDate,
   isFutureDate,
   isFutureMonth,
@@ -54,11 +53,17 @@ import {
   toBengaliDigits,
   validateNotBeforeJoiningDate,
 } from '../utils/calculations';
-import { stepMonthISO } from '../utils/calendarReminders';
+import {
+  getCalendarCellBadgeMeta,
+  getRemindersForCalendarMonth,
+  stepMonthISO,
+} from '../utils/calendarReminders';
 import {
   formatDateWithWeekday,
   formatMonthLabel,
 } from '../utils/i18n';
+import { CalendarDateReminderSection } from './CalendarDateReminderSection';
+import { MissingRecordsSection } from './MissingRecordsSection';
 import { parseIncrementEntriesFromDocuments } from '../utils/salaryV2';
 import {
   buildAttendanceCalendarGrid,
@@ -300,6 +305,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     leaveApplications,
     salaryRecords,
     payments,
+    reminders,
     documents,
     isProfileSetupIncomplete,
     reopenOnboarding,
@@ -388,18 +394,6 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         weeklyHolidayDay: profile.weeklyHolidayDay || 'friday',
       }),
     [selectedMonth, todayISO, lang, attendance, overtime, leaveApplications, profile.weeklyHolidayDay]
-  );
-
-  const missingPastEntries = useMemo(
-    () =>
-      getMissingRecordsForMonth(
-        selectedMonth,
-        attendance,
-        overtime,
-        profile.joiningDate,
-        todayISO
-      ).filter((item) => item.isAttendanceMissing),
-    [selectedMonth, attendance, overtime, profile.joiningDate, todayISO]
   );
 
   const selectedYear = Number(selectedMonth.slice(0, 4)) || Number(todayISO.slice(0, 4)) || 2026;
@@ -512,6 +506,26 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
   // ==================== DAY BOTTOM SHEET / MODAL STATE ====================
   const [sheetDate, setSheetDate] = useState<string | null>(null);
+  const [calendarReminderDate, setCalendarReminderDate] = useState<string>(() =>
+    getDefaultDateForMonth(selectedMonth, todayISO)
+  );
+
+  useEffect(() => {
+    if (!calendarReminderDate || !calendarReminderDate.startsWith(selectedMonth)) {
+      setCalendarReminderDate(getDefaultDateForMonth(selectedMonth, todayISO));
+    }
+  }, [selectedMonth, todayISO, calendarReminderDate]);
+
+  const monthReminderByDateMap = useMemo(() => {
+    const entries = getRemindersForCalendarMonth(reminders, selectedMonth);
+    const map = new Map<string, typeof reminders>();
+    for (const { item, effectiveDate } of entries) {
+      const list = map.get(effectiveDate) || [];
+      list.push(item);
+      map.set(effectiveDate, list);
+    }
+    return map;
+  }, [reminders, selectedMonth]);
   const [isSheetEditing, setIsSheetEditing] = useState(true);
   const [sheetStatus, setSheetStatus] = useState<AttendanceStatus>('present');
   const [sheetLeaveCat, setSheetLeaveCat] = useState<LeaveCategory>('casual');
@@ -567,6 +581,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     const isFuture = isFutureDate(dateISO, todayISO);
     const holidayCheck = isWeeklyOrPublicHoliday(dateISO, profile.weeklyHolidayDay || 'friday');
 
+    setCalendarReminderDate(dateISO);
     setSheetDate(dateISO);
     setSheetError('');
     setConfirmDeleteSheet(false);
@@ -1380,7 +1395,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       <div className="space-y-3.5" data-testid="attendance-skeleton">
         <div className="rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 space-y-3">
           <div className="h-9 w-44 rounded-full wow-shimmer" />
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="ss-kpi-grid">
             <div className="h-16 rounded-2xl wow-shimmer" />
             <div className="h-16 rounded-2xl wow-shimmer" />
             <div className="h-16 rounded-2xl wow-shimmer" />
@@ -1469,7 +1484,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               data-testid="attendance-prev-month-btn"
               onClick={() => setSelectedMonth(stepMonthISO(selectedMonth, -1))}
               aria-label={lang === 'bn' ? 'আগের মাস' : 'Previous month'}
-              className="w-9 h-9 rounded-full hover:bg-[#D1FAE5]/60 dark:hover:bg-slate-700 flex items-center justify-center text-[#064E3B] dark:text-emerald-300 transition-colors cursor-pointer"
+              className="lg:hidden w-9 h-9 rounded-full hover:bg-[#D1FAE5]/60 dark:hover:bg-slate-700 flex items-center justify-center text-[#064E3B] dark:text-emerald-300 transition-colors cursor-pointer"
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
@@ -1484,7 +1499,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               data-testid="attendance-next-month-btn"
               onClick={() => setSelectedMonth(stepMonthISO(selectedMonth, 1))}
               aria-label={lang === 'bn' ? 'পরের মাস' : 'Next month'}
-              className="w-9 h-9 rounded-full hover:bg-[#D1FAE5]/60 dark:hover:bg-slate-700 flex items-center justify-center text-[#064E3B] dark:text-emerald-300 transition-colors cursor-pointer"
+              className="lg:hidden w-9 h-9 rounded-full hover:bg-[#D1FAE5]/60 dark:hover:bg-slate-700 flex items-center justify-center text-[#064E3B] dark:text-emerald-300 transition-colors cursor-pointer"
             >
               <ChevronRight className="w-4 h-4" />
             </button>
@@ -1495,26 +1510,16 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               <button
                 type="button"
                 onClick={() => setSelectedMonth(currentMonthISO)}
-                className="min-h-[38px] px-3 rounded-full bg-[#D1FAE5]/60 dark:bg-emerald-950/60 text-xs font-bold text-[#064E3B] dark:text-emerald-300 hover:bg-[#D1FAE5] transition-colors cursor-pointer"
+                className="min-h-[38px] px-3 rounded-full bg-[#D1FAE5]/60 dark:bg-emerald-950/60 text-xs font-bold text-[#064E3B] dark:text-emerald-300 hover:bg-[#D1FAE5] transition-colors cursor-pointer whitespace-nowrap"
               >
                 {lang === 'bn' ? 'চলতি মাসে ফিরুন' : 'Current Month'}
-              </button>
-            )}
-            {onOpenReports && (
-              <button
-                type="button"
-                onClick={onOpenReports}
-                className="min-h-[38px] px-3 rounded-full border border-[#D1FAE5] dark:border-slate-700 bg-[#FFFBF2] dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 hover:bg-[#D1FAE5]/40 transition-colors cursor-pointer"
-              >
-                <FileBarChart2 className="w-3.5 h-3.5 text-[#059669]" />
-                <span>{lang === 'bn' ? 'রিপোর্ট' : 'Reports'}</span>
               </button>
             )}
           </div>
         </div>
 
         {/* Single Canonical 4-Stat Summary Strip */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+        <div className="ss-kpi-grid">
           <div
             data-testid="attendance-stat-present"
             className="rounded-2xl bg-[#FFFBF2] dark:bg-slate-800/70 border border-[#D1FAE5] dark:border-slate-700 p-3"
@@ -1697,7 +1702,12 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
       {/* ==================== 3. হাজিরা SUB-TAB ==================== */}
       {subTab === 'attendance' && (
-        <div className="space-y-3.5" data-testid="attendance-subtab-panel">
+        <div
+          className="ss-split-main"
+          data-testid="attendance-subtab-panel"
+        >
+          {/* LEFT: Calendar + Date Reminders + Leave Balance Forecast */}
+          <div className="space-y-4 min-w-0">
           {/* Calendar Heatmap Card */}
           <section
             data-testid="attendance-calendar-card"
@@ -1750,7 +1760,10 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               ))}
 
               {calendarGrid.cells.map((cell) => {
-                const isSelected = sheetDate === cell.dateISO;
+                const isSelected = sheetDate === cell.dateISO || calendarReminderDate === cell.dateISO;
+                const cellReminders = monthReminderByDateMap.get(cell.dateISO) || [];
+                const cellRemMeta =
+                  cellReminders.length > 0 ? getCalendarCellBadgeMeta(cellReminders) : null;
                 return (
                   <button
                     key={cell.dateISO}
@@ -1800,14 +1813,27 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                         <span />
                       )}
 
-                      {cell.hasNote && (
-                        <span
-                          aria-label={lang === 'bn' ? 'নোট আছে' : 'Has note'}
-                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                            cell.visualStatus === 'present' ? 'bg-amber-300' : 'bg-[#064E3B] dark:bg-emerald-400'
-                          }`}
-                        />
-                      )}
+                      <span className="flex items-center gap-0.5 shrink-0">
+                        {cellRemMeta && (
+                          <span
+                            data-testid={`calendar-day-reminder-dot-${cell.dateISO}`}
+                            title={
+                              lang === 'bn'
+                                ? `${cellRemMeta.labelBn} (${toBengaliDigits(cellReminders.length)})`
+                                : `${cellRemMeta.labelEn} (${cellReminders.length})`
+                            }
+                            className={`w-2 h-2 rounded-full ring-1 ring-white/80 dark:ring-slate-900/80 ${cellRemMeta.cellBadgeColor}`}
+                          />
+                        )}
+                        {cell.hasNote && (
+                          <span
+                            aria-label={lang === 'bn' ? 'নোট আছে' : 'Has note'}
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                              cell.visualStatus === 'present' ? 'bg-amber-300' : 'bg-[#064E3B] dark:bg-emerald-400'
+                            }`}
+                          />
+                        )}
+                      </span>
                     </div>
                   </button>
                 );
@@ -1837,38 +1863,44 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 <span>{lang === 'bn' ? 'পরিকল্পিত ছুটি' : 'Planned'}</span>
               </span>
             </div>
-          </section>
 
-          {/* Compact Unmarked Past Days Prompt (Tapping opens Day Sheet — no fake checkboxes) */}
-          {missingPastEntries.length > 0 && (
-            <section
-              data-testid="attendance-missing-days-strip"
-              className="rounded-[24px] p-[18px] bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 space-y-2.5"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-sm font-extrabold text-amber-950 dark:text-amber-200 flex items-center gap-2">
-                  <AlertCircle className="w-4 h-4 text-[#F59E0B] shrink-0" />
-                  <span>
-                    {lang === 'bn'
-                      ? `${formatNumber(missingPastEntries.length, 'bn')}টি বিগত দিনের হাজিরা বাকি আছে`
-                      : `${missingPastEntries.length} past dates unmarked`}
-                  </span>
+            {monthReminderByDateMap.size > 0 && (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full bg-amber-600" />
+                  <span>{lang === 'bn' ? 'টাস্ক' : 'Task'}</span>
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full bg-teal-600" />
+                  <span>{lang === 'bn' ? 'ইভেন্ট' : 'Event'}</span>
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full bg-pink-600" />
+                  <span>{lang === 'bn' ? 'জন্মদিন' : 'Birthday'}</span>
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full bg-emerald-600" />
+                  <span>{lang === 'bn' ? 'নোট' : 'Note'}</span>
                 </span>
               </div>
-              <div className="flex flex-wrap gap-2">
-                {missingPastEntries.slice(0, 6).map((item) => (
-                  <button
-                    key={item.date}
-                    type="button"
-                    onClick={() => openDaySheet(item.date)}
-                    className="min-h-[38px] px-3 rounded-xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 text-xs font-bold text-slate-800 dark:text-slate-100 hover:bg-amber-100/70 transition-colors cursor-pointer"
-                  >
-                    {formatDateWithWeekday(item.date, lang)}
-                  </button>
-                ))}
-              </div>
-            </section>
-          )}
+            )}
+          </section>
+
+          {/* Restored Calendar Date Rules: Task, Event, Birthday (yearly), Note with Past-Date Lock */}
+          <CalendarDateReminderSection
+            selectedDate={calendarReminderDate}
+            selectedMonth={selectedMonth}
+            onSelectDate={(d) => {
+              if (d && /^\d{4}-\d{2}-\d{2}$/.test(d)) {
+                const m = d.slice(0, 7);
+                if (m !== selectedMonth) {
+                  setSelectedMonth(m);
+                }
+                setCalendarReminderDate(d);
+              }
+            }}
+            testIdPrefix="att-cal"
+          />
 
           {/* 4. COLLAPSIBLE LEAVE BALANCE FORECAST CARD (Strict: asks to set if unset) */}
           <section
@@ -2087,11 +2119,16 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               </div>
             )}
           </section>
+          </div>
+
+          {/* RIGHT 5-COL: Missing Records Quick-Fill + Monthly Log */}
+          <div className="space-y-4 min-w-0">
+          <MissingRecordsSection onSelectDate={(d) => openDaySheet(d)} />
 
           {/* 5. MONTHLY LOG & SHIFT-SWAP NOTES LIST */}
           <section
             data-testid="attendance-monthly-log-card"
-            className="rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_6px_22px_-10px_rgba(6,78,59,0.12)] space-y-3"
+            className="lg:max-h-[680px] lg:overflow-y-auto rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_6px_22px_-10px_rgba(6,78,59,0.12)] space-y-3"
           >
             <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
               {lang === 'bn' ? 'এই মাসের হাজিরা ও নোট তালিকা' : 'Monthly Attendance & Notes'}
@@ -2185,6 +2222,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               </div>
             )}
           </section>
+          </div>
         </div>
       )}
 
@@ -2652,7 +2690,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-4 gap-2">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     {[1, 2, 3, 4].map((h) => (
                       <button
                         key={h}

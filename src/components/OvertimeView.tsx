@@ -766,7 +766,7 @@ export const OvertimeView: React.FC = () => {
       )}
 
       {/* Daily, Weekly, Monthly, Yearly Summaries */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="ss-kpi-grid-4">
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4">
           <p className="text-xs text-slate-500 dark:text-slate-400">
             {lang === 'bn'
@@ -835,12 +835,12 @@ export const OvertimeView: React.FC = () => {
       />
 
       {/* Main Split: Add/Edit Overtime Form + Monthly Overtime List */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <div className="ss-split-main">
         {/* Left: Saved Overtime Compact Card OR Add / Edit Overtime Form */}
         {isFormCollapsed && existingSameDateRecord ? (
           <div
             data-testid="overtime-saved-compact-card"
-            className="lg:col-span-5 bg-white dark:bg-slate-900 border border-emerald-200/90 dark:border-emerald-800/80 rounded-2xl p-5 space-y-4 self-start shadow-xs"
+            className="bg-white dark:bg-slate-900 border border-emerald-200/90 dark:border-emerald-800/80 rounded-2xl p-5 space-y-4 self-start shadow-xs"
           >
             <div className="flex items-center justify-between gap-2 text-xs sm:text-sm whitespace-nowrap overflow-hidden pb-2.5 border-b border-emerald-100 dark:border-slate-800">
               <div className="flex items-center gap-2 min-w-0 truncate">
@@ -916,7 +916,7 @@ export const OvertimeView: React.FC = () => {
             id="overtime-entry-form"
             data-testid="overtime-entry-form"
             onSubmit={handleSubmit}
-            className={`lg:col-span-5 bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 space-y-4 self-start transition-all scroll-mt-20 ${
+            className={`bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 space-y-4 self-start transition-all scroll-mt-20 ${
               editingId
                 ? 'border-2 border-emerald-500 dark:border-emerald-500 ring-4 ring-emerald-500/10 shadow-sm'
                 : 'border border-slate-200 dark:border-slate-800'
@@ -1120,7 +1120,7 @@ export const OvertimeView: React.FC = () => {
                 ? 'কত ঘণ্টা ওভারটাইম করেছেন?'
                 : 'How many hours of overtime?'}
             </span>
-            <div className="grid grid-cols-6 gap-1.5">
+            <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
               {[1, 2, 3, 4, 5, 8].map((h) => (
                 <button
                   key={h}
@@ -1284,7 +1284,7 @@ export const OvertimeView: React.FC = () => {
         {/* Right: Monthly Overtime List + Prominent Total Hours & Total Taka Summary */}
         <div
           data-testid="monthly-overtime-list-card"
-          className="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col justify-between space-y-4"
+          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col justify-between space-y-4"
         >
           <div className="space-y-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2.5 pb-3 border-b border-slate-100 dark:border-slate-800">

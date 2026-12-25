@@ -6,6 +6,9 @@ import {
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
   sendEmailVerification,
+  verifyBeforeUpdateEmail,
+  setPersistence,
+  browserSessionPersistence,
   updateProfile as updateFirebaseAuthProfile,
   updatePassword,
   EmailAuthProvider,
@@ -181,15 +184,30 @@ import {
   sortSupportFeedbackNewestFirst,
 } from '../utils/supportHelpers';
 import {
+  ADMIN_INVALID_CREDENTIALS_BN,
+  ADMIN_INVALID_CREDENTIALS_EN,
+  checkAdminLoginLockout,
+  clearAdminLoginLockout,
+  isPrimaryAdminEmail,
+  mapAdminLoginErrorGeneric,
+  maskEmailForSecurityLog,
+  queuePendingAdminSecurityAudit,
+  recordAdminLoginFailure,
+  recordAdminPasswordResetAlert,
+  shouldBlockPasswordAdminLoginAfterReset,
+} from '../utils/adminSecurityGuard';
+import {
   IDENTITY_PLATFORM_MFA_REQUIRED_NOTE_BN,
   IDENTITY_PLATFORM_MFA_REQUIRED_NOTE_EN,
   MIN_ACCOUNT_PASSWORD_LENGTH,
   canUnlinkProvider,
+  classifyEmailTransferError,
   classifyMfaAvailabilityError,
   classifyTotpVerificationError,
   isValidTotpCode,
   resolveLoginMethodsState,
   validateSetPasswordInput,
+  validateTransferEmailInput,
   type EnrolledMfaFactorSummary,
   type LoginMethodsState,
 } from '../utils/authSecurityLogic';
@@ -293,12 +311,22 @@ interface DataContextValue {
   cancelMfaSignIn: () => void;
   loginWithGoogle: (mode?: 'signin' | 'signup') => Promise<void>;
   loginWithCredentials: (identifier: string, password: string) => Promise<void>;
+  adminLoginWithGoogle: () => Promise<{ isAdmin: boolean; cancelled?: boolean }>;
+  adminLoginWithCredentials: (identifier: string, password: string) => Promise<{ isAdmin: boolean }>;
   signUpWithCredentials: (fullName: string, identifier: string, password: string) => Promise<void>;
   sendPasswordReset: (identifier: string) => Promise<PasswordResetResult>;
   setAccountPassword: (newPassword: string) => Promise<void>;
   changeUserPassword: (currentPassword: string, newPassword: string) => Promise<void>;
   linkGoogleAccount: () => Promise<void>;
   unlinkGoogleAccount: (reauthPassword?: string) => Promise<void>;
+  pendingEmailTransfer: string | null;
+  requestAccountEmailTransfer: (params: {
+    newEmail: string;
+    reauthPassword?: string;
+    reauthWithGoogle?: boolean;
+  }) => Promise<string>;
+  checkEmailTransferVerified: () => Promise<{ status: 'completed' | 'pending'; email: string }>;
+  cancelPendingEmailTransfer: () => void;
   startTotpEnrollment: (reauthPassword?: string) => Promise<StartedTotpEnrollment>;
   confirmTotpEnrollment: (secret: TotpSecret, verificationCode: string) => Promise<void>;
   disableTotpEnrollment: (factorUid: string, reauthPassword?: string) => Promise<void>;
@@ -1316,6 +1344,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const nonRetryableFailedMutationsRef = useRef<Map<string, string>>(new Map());
   const lastTokenRefreshAtRef = useRef<number>(0);
   const [hasAdminsDoc, setHasAdminsDoc] = useState<boolean>(false);
+  const [pendingEmailTransfer, setPendingEmailTransfer] = useState<string | null>(null);
   const fbProfileNameRef = useRef<string>('');
   const langStateRef = useRef<Language>(langState);
 
@@ -2082,25 +2111,64 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     let cancelled = false;
     const adminDocRef = doc(db, 'admins', user.uid);
+    const liveCurrent = auth.currentUser;
     const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
-    (isCurrentlyOffline
-      ? getDoc(adminDocRef)
-      : getDocFromServer(adminDocRef).catch(() => getDoc(adminDocRef))
-    )
-      .then((snap) => {
-        if (!cancelled) {
-          setHasAdminsDoc(Boolean(snap?.exists()));
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setHasAdminsDoc(false);
-        }
-      });
+    const checkAdminDoc = () =>
+      (isCurrentlyOffline
+        ? getDoc(adminDocRef)
+        : getDocFromServer(adminDocRef).catch(() => getDoc(adminDocRef))
+      )
+        .then((snap) => {
+          if (!cancelled) {
+            setHasAdminsDoc(Boolean(snap?.exists()));
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setHasAdminsDoc(false);
+          }
+        });
+
+    if (liveCurrent) {
+      liveCurrent
+        .getIdTokenResult(false)
+        .then((res) => {
+          if (cancelled) return;
+          if (res?.claims?.admin === true) {
+            setHasAdminsDoc(true);
+            return;
+          }
+          void checkAdminDoc();
+        })
+        .catch(() => {
+          if (!cancelled) void checkAdminDoc();
+        });
+    } else {
+      void checkAdminDoc();
+    }
     return () => {
       cancelled = true;
     };
   }, [authReady, user, liveAuthUid, isDemoMode, isReadOnlyDemo]);
+
+  // Restore pending email transfer target across reloads for the signed-in UID only
+  useEffect(() => {
+    if (typeof window === 'undefined' || !user?.uid || isDemoMode) {
+      setPendingEmailTransfer(null);
+      return;
+    }
+    try {
+      const saved = window.sessionStorage.getItem(`shromik_pending_email_transfer_${user.uid}`);
+      if (saved && user.email && saved.toLowerCase() === user.email.toLowerCase()) {
+        window.sessionStorage.removeItem(`shromik_pending_email_transfer_${user.uid}`);
+        setPendingEmailTransfer(null);
+      } else {
+        setPendingEmailTransfer(saved || null);
+      }
+    } catch {
+      setPendingEmailTransfer(null);
+    }
+  }, [user?.uid, user?.email, isDemoMode]);
 
   const isVerifiedAdmin = resolveVerifiedAdminSession({
     user,
@@ -4396,6 +4464,200 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const verifyLiveAdminAuthorization = async (targetUser: User): Promise<boolean> => {
+    if (isStrictAdminSession(targetUser, false)) {
+      return true;
+    }
+    if (!targetUser.emailVerified) {
+      return false;
+    }
+    try {
+      const tokenResult = await targetUser.getIdTokenResult(false).catch(() => null);
+      if (tokenResult?.claims?.admin === true) {
+        return true;
+      }
+    } catch {
+      // Fall through to /admins/{uid} doc check
+    }
+    try {
+      const snap = await getDocFromServer(doc(db, 'admins', targetUser.uid)).catch(() =>
+        getDoc(doc(db, 'admins', targetUser.uid))
+      );
+      return Boolean(snap?.exists());
+    } catch {
+      return false;
+    }
+  };
+
+  const adminLoginWithGoogle = async (): Promise<{ isAdmin: boolean; cancelled?: boolean }> => {
+    setIsReadOnlyDemo(false);
+    localStorage.removeItem('shromik_sathi_readonly_demo');
+    setPendingGoogleLink(null);
+    setPendingMfaChallenge(null);
+
+    try {
+      await setPersistence(auth, browserSessionPersistence);
+    } catch {
+      // Proceed even if browser blocks sessionStorage persistence
+    }
+
+    let cred;
+    try {
+      cred = await signInWithPopup(auth, googleProvider);
+    } catch (fbErr: any) {
+      const code = fbErr?.code || '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return { isAdmin: false, cancelled: true };
+      }
+      if (code === 'auth/account-exists-with-different-credential') {
+        const pendingCred = GoogleAuthProvider.credentialFromError(fbErr);
+        const existingEmail =
+          typeof fbErr?.customData?.email === 'string' ? fbErr.customData.email.trim() : '';
+        if (existingEmail) {
+          setPendingGoogleLink({
+            email: existingEmail,
+            credential: pendingCred || null,
+          });
+          return { isAdmin: false, cancelled: true };
+        }
+      }
+      if (openMfaChallengeFromError(fbErr)) {
+        return { isAdmin: false, cancelled: true };
+      }
+      reportFirebaseSetupError(fbErr);
+      throw new Error(mapFirebaseAuthError(fbErr, lang));
+    }
+
+    if (!cred.user) return { isAdmin: false };
+    const allowed = await verifyLiveAdminAuthorization(cred.user);
+    if (!allowed) {
+      queuePendingAdminSecurityAudit({
+        actionType: 'admin_login_denied',
+        targetId: maskEmailForSecurityLog(cred.user.email),
+        targetLabel: `Google login denied (${maskEmailForSecurityLog(cred.user.email)})`,
+        outcome: 'denied',
+        reason: 'Google sign-in account is not on the admin allowlist.',
+        metadata: { provider: 'google.com' },
+      });
+    } else {
+      clearAdminLoginLockout();
+    }
+    setHasAdminsDoc(allowed);
+    await hydrateAuthenticatedSession(cred.user, { clearOnboarding: true });
+    return { isAdmin: allowed };
+  };
+
+  const adminLoginWithCredentials = async (
+    identifier: string,
+    password: string
+  ): Promise<{ isAdmin: boolean }> => {
+    const cleanId = identifier.trim();
+    if (!cleanId || !password) {
+      throw new Error(
+        lang === 'bn'
+          ? 'অনুগ্রহ করে অ্যাডমিন ইমেইল এবং পাসওয়ার্ড লিখুন।'
+          : 'Please enter both admin email and password.'
+      );
+    }
+
+    // Enforce progressive rate-limit / lockout before hitting Firebase Auth
+    const lockoutStatus = checkAdminLoginLockout();
+    if (lockoutStatus.locked) {
+      queuePendingAdminSecurityAudit({
+        actionType: 'admin_login_failed',
+        targetId: maskEmailForSecurityLog(cleanId),
+        targetLabel: `Admin login blocked (locked)`,
+        outcome: 'denied',
+        reason: 'Blocked admin sign-in attempt while temporary lockout was active.',
+        metadata: { failedCount: lockoutStatus.failedCount },
+      });
+      throw new Error(lang === 'bn' ? lockoutStatus.messageBn : lockoutStatus.messageEn);
+    }
+
+    if (isDemoAccountEmail(cleanId)) {
+      recordAdminLoginFailure();
+      queuePendingAdminSecurityAudit({
+        actionType: 'admin_login_denied',
+        targetId: 'demo_account',
+        targetLabel: 'Demo account blocked on admin portal',
+        outcome: 'denied',
+        reason: 'Attempted to access admin portal with demo account.',
+        metadata: { provider: 'password' },
+      });
+      throw new Error(lang === 'bn' ? ADMIN_INVALID_CREDENTIALS_BN : ADMIN_INVALID_CREDENTIALS_EN);
+    }
+
+    const email = normalizeIdentifierToEmail(cleanId);
+    const maskedEmail = maskEmailForSecurityLog(email);
+
+    // Layer 3: If an admin email was recently reset via the user-app link,
+    // require Google sign-in verification before allowing password-only admin login.
+    if (shouldBlockPasswordAdminLoginAfterReset(email)) {
+      queuePendingAdminSecurityAudit({
+        actionType: 'admin_login_denied',
+        targetId: maskedEmail,
+        targetLabel: `Password login blocked after reset (${maskedEmail})`,
+        outcome: 'denied',
+        reason: 'Admin password was reset via user-app link; Google verification is required first.',
+        metadata: { provider: 'password', requiresGoogleReauth: true },
+      });
+      throw new Error(
+        lang === 'bn'
+          ? 'নিরাপত্তা সতর্কতা: এই অ্যাডমিন ইমেইলে পাসওয়ার্ড রিসেট করা হয়েছে। প্রবেশ করতে প্রথমে Google দিয়ে যাচাই করুন অথবা মালিকের অনুমোদন নিন।'
+          : 'Security alert: Password was recently reset for this admin email. Please verify with Google Sign-In first.'
+      );
+    }
+
+    setIsReadOnlyDemo(false);
+    localStorage.removeItem('shromik_sathi_readonly_demo');
+    setPendingGoogleLink(null);
+    setPendingMfaChallenge(null);
+
+    try {
+      await setPersistence(auth, browserSessionPersistence);
+    } catch {
+      // Proceed even if browser blocks sessionStorage persistence
+    }
+
+    try {
+      const cred = await signInWithEmailAndPassword(auth, email, password);
+      const allowed = await verifyLiveAdminAuthorization(cred.user);
+      if (!allowed) {
+        const nextLock = recordAdminLoginFailure();
+        queuePendingAdminSecurityAudit({
+          actionType: 'admin_login_denied',
+          targetId: maskedEmail,
+          targetLabel: `Non-admin login blocked (${maskedEmail})`,
+          outcome: 'denied',
+          reason: 'Valid password credentials did not match any allowlisted admin UID.',
+          metadata: { provider: 'password', failedCount: nextLock.failedCount },
+        });
+      } else {
+        clearAdminLoginLockout();
+      }
+      setHasAdminsDoc(allowed);
+      await hydrateAuthenticatedSession(cred.user, { clearOnboarding: true });
+      return { isAdmin: allowed };
+    } catch (fbErr: any) {
+      if (openMfaChallengeFromError(fbErr)) {
+        return { isAdmin: false };
+      }
+      const nextLock = recordAdminLoginFailure();
+      queuePendingAdminSecurityAudit({
+        actionType: 'admin_login_failed',
+        targetId: maskedEmail,
+        targetLabel: `Failed admin login (${maskedEmail})`,
+        outcome: 'failed',
+        reason: 'Invalid admin email or password attempt (no secret logged).',
+        metadata: { provider: 'password', failedCount: nextLock.failedCount, locked: nextLock.locked },
+      });
+      if (nextLock.locked) {
+        throw new Error(lang === 'bn' ? nextLock.messageBn : nextLock.messageEn);
+      }
+      throw new Error(mapAdminLoginErrorGeneric(fbErr, lang));
+    }
+  };
+
   const setAccountPassword = async (newPassword: string) => {
     if (isReadOnlyDemo) {
       triggerReadOnlyBlock();
@@ -4526,8 +4788,12 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       );
     }
     try {
-      await linkWithPopup(current, googleProvider);
-      const refreshed = await refreshLiveUserSnapshot(current);
+      const hintProvider = new GoogleAuthProvider();
+      if (current.email && !current.email.endsWith('@shromiksathi.app')) {
+        hintProvider.setCustomParameters({ login_hint: current.email });
+      }
+      const linked = await linkWithPopup(current, hintProvider);
+      const refreshed = await refreshLiveUserSnapshot(linked.user || current);
       void syncUserDirectoryEntry(refreshed, { language: lang });
     } catch (err: any) {
       const code = err?.code || '';
@@ -4538,11 +4804,18 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             : 'Cancelled. Please try again.'
         );
       }
+      if (code === 'auth/provider-already-linked') {
+        throw new Error(
+          lang === 'bn'
+            ? 'এই অ্যাকাউন্টের সাথে ইতিমধ্যে একটি Google অ্যাকাউন্ট সংযুক্ত আছে।'
+            : 'A Google account is already linked to this account.'
+        );
+      }
       if (code === 'auth/credential-already-in-use' || code === 'auth/email-already-in-use') {
         throw new Error(
           lang === 'bn'
-            ? 'এই Google অ্যাকাউন্টটি ইতিমধ্যে অন্য একটি অ্যাকাউন্টের সাথে যুক্ত আছে।'
-            : 'This Google account is already linked to another account.'
+            ? 'এই Google অ্যাকাউন্টটি ইতিমধ্যে অন্য একটি অ্যাকাউন্টের সাথে যুক্ত আছে। দুটি অ্যাকাউন্ট স্বয়ংক্রিয়ভাবে একত্র করা হবে না।'
+            : 'This Google account is already linked to another account. Accounts are never merged automatically.'
         );
       }
       if (code === 'auth/requires-recent-login') {
@@ -4555,6 +4828,132 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       throw new Error(mapFirebaseAuthError(err, lang));
     }
   };
+
+  const requestAccountEmailTransfer = async (params: {
+    newEmail: string;
+    reauthPassword?: string;
+    reauthWithGoogle?: boolean;
+  }): Promise<string> => {
+    if (isReadOnlyDemo) {
+      triggerReadOnlyBlock();
+      throw new Error(
+        lang === 'bn'
+          ? 'টেস্ট/ডেমো মোডে অ্যাকাউন্ট ইমেইল স্থানান্তর করা যাবে না।'
+          : 'Account email cannot be transferred in demo mode.'
+      );
+    }
+    const current = auth.currentUser;
+    if (!current || !current.email) {
+      throw new Error(
+        lang === 'bn'
+          ? 'লাইভ অ্যাকাউন্ট সেশন পাওয়া যায়নি। পুনরায় লগইন করুন।'
+          : 'No active signed-in session found. Please sign in again.'
+      );
+    }
+
+    const validation = validateTransferEmailInput({
+      currentEmail: current.email,
+      newEmail: params.newEmail,
+      requireGmail: true,
+    });
+    if (!validation.valid) {
+      throw new Error(lang === 'bn' ? validation.errorBn : validation.errorEn);
+    }
+
+    try {
+      if (params.reauthWithGoogle) {
+        await reauthenticateWithPopup(current, googleProvider);
+      } else if (params.reauthPassword) {
+        const cred = EmailAuthProvider.credential(current.email, params.reauthPassword);
+        await reauthenticateWithCredential(current, cred);
+      } else {
+        throw new Error(
+          lang === 'bn'
+            ? 'নিরাপত্তার জন্য আগে পুনরায় যাচাই করুন।'
+            : 'Please re-authenticate before continuing.'
+        );
+      }
+    } catch (reauthErr: any) {
+      const code = String(reauthErr?.code || '').toLowerCase();
+      if (code) {
+        throw new Error(classifyEmailTransferError(reauthErr, lang));
+      }
+      throw reauthErr instanceof Error
+        ? reauthErr
+        : new Error(classifyEmailTransferError(reauthErr, lang));
+    }
+
+    try {
+      await verifyBeforeUpdateEmail(current, validation.normalizedEmail);
+      setPendingEmailTransfer(validation.normalizedEmail);
+      try {
+        window.sessionStorage.setItem(
+          `shromik_pending_email_transfer_${current.uid}`,
+          validation.normalizedEmail
+        );
+      } catch {
+        // Ignore storage errors
+      }
+      return validation.normalizedEmail;
+    } catch (err: any) {
+      throw new Error(classifyEmailTransferError(err, lang));
+    }
+  };
+
+  const checkEmailTransferVerified = async (): Promise<{
+    status: 'completed' | 'pending';
+    email: string;
+  }> => {
+    const current = auth.currentUser;
+    if (!current) {
+      throw new Error(
+        lang === 'bn'
+          ? 'লাইভ অ্যাকাউন্ট সেশন পাওয়া যায়নি। নতুন Gmail দিয়ে পুনরায় লগইন করুন।'
+          : 'Session ended. Please sign in with your new Gmail address.'
+      );
+    }
+    try {
+      await reload(current);
+      const refreshed = await refreshLiveUserSnapshot(current);
+      const actualEmail = String(refreshed.email || '').trim().toLowerCase();
+      const targetEmail = String(pendingEmailTransfer || '').trim().toLowerCase();
+      if (targetEmail && actualEmail === targetEmail) {
+        setPendingEmailTransfer(null);
+        try {
+          window.sessionStorage.removeItem(`shromik_pending_email_transfer_${current.uid}`);
+        } catch {
+          // Ignore
+        }
+        setActiveLocalEmail(refreshed.email || '');
+        localStorage.setItem('shromik_sathi_active_email', refreshed.email || '');
+        void syncUserDirectoryEntry(refreshed, { language: lang });
+        return { status: 'completed', email: refreshed.email || targetEmail };
+      }
+      return { status: 'pending', email: refreshed.email || '' };
+    } catch (err: any) {
+      const code = String(err?.code || '').toLowerCase();
+      if (code === 'auth/user-token-expired' || code === 'auth/requires-recent-login') {
+        throw new Error(
+          lang === 'bn'
+            ? 'ইমেইল পরিবর্তনের পর নিরাপত্তার কারণে বর্তমান সেশন মেয়াদোত্তীর্ণ হয়েছে। অনুগ্রহ করে নতুন Gmail দিয়ে পুনরায় লগইন করুন।'
+            : 'For security, your session expired after email verification. Please sign in with your new Gmail.'
+        );
+      }
+      throw new Error(classifyEmailTransferError(err, lang));
+    }
+  };
+
+  const cancelPendingEmailTransfer = useCallback(() => {
+    const uid = auth.currentUser?.uid || user?.uid;
+    setPendingEmailTransfer(null);
+    if (uid && typeof window !== 'undefined') {
+      try {
+        window.sessionStorage.removeItem(`shromik_pending_email_transfer_${uid}`);
+      } catch {
+        // Ignore
+      }
+    }
+  }, [user?.uid]);
 
   const unlinkGoogleAccount = async (reauthPassword?: string) => {
     if (isReadOnlyDemo) {
@@ -4950,6 +5349,25 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const sendPasswordReset = async (identifier: string): Promise<PasswordResetResult> => {
+    // Defence-in-depth: never dispatch password reset emails from /admin-login or /admin
+    if (
+      typeof window !== 'undefined' &&
+      /^\/admin(-login)?\/?$/i.test(window.location.pathname || '')
+    ) {
+      queuePendingAdminSecurityAudit({
+        actionType: 'password_reset_blocked',
+        targetId: 'admin_portal',
+        targetLabel: 'Blocked reset attempt on admin portal',
+        outcome: 'denied',
+        reason: 'Blocked password reset request originating from admin portal route.',
+      });
+      throw new Error(
+        lang === 'bn'
+          ? 'নিরাপত্তার কারণে অ্যাডমিন পোর্টালে পাসওয়ার্ড রিসেট বন্ধ আছে।'
+          : 'Password reset is disabled on the admin portal.'
+      );
+    }
+
     const cleanId = identifier.trim();
     if (!cleanId) {
       throw new Error(
@@ -4974,10 +5392,20 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const neutralResult: PasswordResetResult = {
       status: 'email_sent',
       messageBn:
-        'আপনার ইমেইলে পাসওয়ার্ড রিসেট লিংক পাঠানো হয়েছে। ইনবক্স/স্প্যাম চেক করুন।',
+        'যদি এই ইমেইলে অ্যাকাউন্ট থেকে থাকে, তাহলে পাসওয়ার্ড রিসেট লিংক পাঠানো হয়েছে। ইনবক্স/স্প্যাম চেক করুন।',
       messageEn:
-        'A password reset link has been sent to your email. Please check your inbox and spam folder.',
+        'If an account exists for this email, a password reset link has been sent. Please check your inbox and spam folder.',
     };
+
+    // Silently record security alert if an admin email was entered in user-app reset
+    // (never changes visible message or reveals admin status).
+    if (isPrimaryAdminEmail(email)) {
+      recordAdminPasswordResetAlert({
+        email,
+        source: 'user_app_reset_request',
+        requiresGoogleReauth: true,
+      });
+    }
 
     try {
       await sendPasswordResetEmail(auth, email);
@@ -4985,7 +5413,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch (fbErr: any) {
       const code = fbErr?.code || '';
       // Never reveal whether an email exists in the system
-      if (code === 'auth/user-not-found') {
+      if (code === 'auth/user-not-found' || code === 'auth/invalid-credential') {
         return neutralResult;
       }
       if (code === 'auth/invalid-email') {
@@ -8000,12 +8428,18 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     cancelMfaSignIn,
     loginWithGoogle,
     loginWithCredentials,
+    adminLoginWithGoogle,
+    adminLoginWithCredentials,
     signUpWithCredentials,
     sendPasswordReset,
     setAccountPassword,
     changeUserPassword,
     linkGoogleAccount,
     unlinkGoogleAccount,
+    pendingEmailTransfer,
+    requestAccountEmailTransfer,
+    checkEmailTransferVerified,
+    cancelPendingEmailTransfer,
     startTotpEnrollment,
     confirmTotpEnrollment,
     disableTotpEnrollment,

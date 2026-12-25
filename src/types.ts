@@ -519,6 +519,7 @@ export type NavTab =
   | 'admin';
 
 export type MoreSubView =
+  | 'menu'
   | 'profile'
   | 'contacts'
   | 'factory'
@@ -533,6 +534,7 @@ export type MoreSubView =
   | 'alarm'
   | 'calculator'
   | 'subscriptions'
+  | 'settings'
   | 'admin_panel';
 
 export interface AlarmItem {

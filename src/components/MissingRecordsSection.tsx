@@ -169,27 +169,37 @@ export const MissingRecordsSection: React.FC<MissingRecordsSectionProps> = ({
   return (
     <section
       data-testid="missing-records-section"
-      className={`p-4 sm:p-5 rounded-2xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 space-y-3.5 shadow-2xs ${className}`}
+      className={`p-4 sm:p-5 rounded-[24px] bg-amber-50/90 dark:bg-amber-950/35 border border-amber-200/90 dark:border-amber-800/70 space-y-3.5 shadow-[0_6px_22px_-12px_rgba(217,119,6,0.18)] ${className}`}
     >
       {/* Header */}
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0 font-bold shadow-2xs">
-            <AlertCircle className="w-4 h-4" />
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-9 h-9 rounded-2xl bg-amber-500 text-white flex items-center justify-center shrink-0 shadow-xs">
+            <AlertCircle className="w-4.5 h-4.5" />
           </div>
-          <div>
-            <h2 className="text-sm sm:text-base font-bold text-amber-950 dark:text-amber-200 flex items-center gap-2">
+          <div className="min-w-0">
+            <h2 className="text-sm sm:text-base font-extrabold text-amber-950 dark:text-amber-100 flex items-center gap-2 flex-wrap">
               <span>{lang === 'bn' ? 'মিসিং রেকর্ড' : 'Missing Records'}</span>
-              <span className="px-2 py-0.5 rounded-full bg-amber-200/80 dark:bg-amber-900 text-amber-900 dark:text-amber-200 text-xs font-extrabold tabular-nums">
-                {missingEntries.length}
+              <span className="px-2 py-0.5 rounded-full bg-amber-200/90 dark:bg-amber-900/80 text-amber-950 dark:text-amber-200 text-xs font-extrabold tabular-nums">
+                {lang === 'bn'
+                  ? missingEntries.length.toLocaleString('bn-BD')
+                  : missingEntries.length}
               </span>
             </h2>
+            <p className="text-[11.5px] font-medium text-amber-900/75 dark:text-amber-200/75">
+              {lang === 'bn'
+                ? 'বিগত দিনের বাকি হাজিরা ও ওভারটাইম দ্রুত যোগ করুন'
+                : 'Quickly fill unmarked past attendance & overtime'}
+            </p>
           </div>
         </div>
       </div>
 
       {savedNotice && (
-        <div className="p-2.5 rounded-xl bg-emerald-100 dark:bg-emerald-950/70 text-emerald-900 dark:text-emerald-200 text-xs font-semibold flex items-center gap-2">
+        <div
+          role="status"
+          className="p-2.5 rounded-xl bg-emerald-100 dark:bg-emerald-950/70 border border-emerald-200/80 dark:border-emerald-800/70 text-emerald-900 dark:text-emerald-200 text-xs font-semibold flex items-center gap-2"
+        >
           <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
           <span>{savedNotice}</span>
         </div>
@@ -205,45 +215,50 @@ export const MissingRecordsSection: React.FC<MissingRecordsSectionProps> = ({
             <div
               key={entry.date}
               data-testid={`missing-item-${entry.date}`}
-              className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-amber-200/80 dark:border-slate-800 space-y-3 shadow-2xs"
+              className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-amber-200/80 dark:border-slate-800 space-y-3 shadow-2xs"
             >
               {/* Date with Weekday, Badges & Edit Link Row */}
-              <div className="flex items-center justify-between gap-1.5 min-w-0">
-                <div className="flex items-center gap-1.5 min-w-0 truncate">
+              <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                   <CalendarCheck className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                  <span className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white truncate">
+                  <span className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white">
                     {formatDateWithWeekday(entry.date, lang)}
                   </span>
                   <div className="flex items-center gap-1 shrink-0">
                     {entry.isAttendanceMissing && (
-                      <span className="px-1.5 py-0.5 rounded-md bg-rose-100 text-rose-800 dark:bg-rose-950/80 dark:text-rose-300 text-[10px] sm:text-[11px] font-bold shrink-0">
-                        {lang === 'bn' ? 'হাজিরা' : 'Att'}
+                      <span className="px-1.5 py-0.5 rounded-md bg-rose-50 dark:bg-rose-950/70 border border-rose-200/70 dark:border-rose-800/70 text-rose-700 dark:text-rose-300 text-[10px] sm:text-[11px] font-bold shrink-0">
+                        {lang === 'bn' ? 'হাজিরা বাকি' : 'Att'}
                       </span>
                     )}
                     {entry.isOvertimeMissing && (
-                      <span className="px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300 text-[10px] sm:text-[11px] font-bold shrink-0">
-                        {lang === 'bn' ? 'ওভারটাইম' : 'OT'}
+                      <span className="px-1.5 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/70 border border-amber-200/70 dark:border-amber-800/70 text-amber-800 dark:text-amber-300 text-[10px] sm:text-[11px] font-bold shrink-0">
+                        {lang === 'bn' ? 'ওভারটাইম বাকি' : 'OT'}
                       </span>
                     )}
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => onSelectDate?.(entry.date)}
-                  className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-[11px] font-bold shrink-0 inline-flex items-center gap-1 border border-emerald-200/80 dark:border-emerald-800 transition-colors"
-                  title={lang === 'bn' ? 'ভিতরে গিয়ে বিস্তারিত লিখুন' : 'Edit details in main view'}
-                >
-                  <span>{lang === 'bn' ? 'ভিতরে যান' : 'Edit'}</span>
-                  <ExternalLink className="w-3 h-3" />
-                </button>
+                {onSelectDate && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectDate(entry.date)}
+                    className="min-h-[34px] px-2.5 py-1 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 text-[11px] font-bold shrink-0 inline-flex items-center gap-1 border border-emerald-200/80 dark:border-emerald-800 transition-colors cursor-pointer whitespace-nowrap"
+                    title={lang === 'bn' ? 'ভিতরে গিয়ে বিস্তারিত লিখুন' : 'Edit details in main view'}
+                  >
+                    <span>{lang === 'bn' ? 'ভিতরে যান' : 'Edit'}</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </button>
+                )}
               </div>
 
-              {/* Inline Controls: Attendance Dropdown + Overtime Buttons + Save Button */}
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800 items-center">
+              {/* Inline Controls: Stacked clean layout so nothing clips or overlaps at narrow column widths */}
+              <div className="flex flex-col gap-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-800">
                 {/* Attendance Status Dropdown */}
-                <div className="sm:col-span-5 flex items-center gap-1.5">
-                  <label htmlFor={`att-drop-${entry.date}`} className="text-[11px] font-bold text-slate-600 dark:text-slate-400 shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <label
+                    htmlFor={`att-drop-${entry.date}`}
+                    className="text-xs font-bold text-slate-600 dark:text-slate-400 shrink-0 whitespace-nowrap"
+                  >
                     {lang === 'bn' ? 'হাজিরা:' : 'Status:'}
                   </label>
                   <select
@@ -261,7 +276,7 @@ export const MissingRecordsSection: React.FC<MissingRecordsSectionProps> = ({
                         otHours: nextSt === 'present' || nextSt === 'late' ? state.otHours : 0,
                       });
                     }}
-                    className="w-full min-h-[36px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 text-xs font-bold text-slate-900 dark:text-white"
+                    className="flex-1 min-w-0 min-h-[38px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-600/35 focus:border-emerald-600"
                   >
                     {ATTENDANCE_DROPDOWN_OPTIONS.map((opt) => (
                       <option key={opt.value} value={opt.value}>
@@ -271,11 +286,11 @@ export const MissingRecordsSection: React.FC<MissingRecordsSectionProps> = ({
                   </select>
                 </div>
 
-                {/* Overtime OT Select Buttons & Bonus Checkbox */}
-                <div className="sm:col-span-4 flex items-center justify-between sm:justify-start gap-2 flex-wrap">
+                {/* Overtime OT Select Buttons + Bonus Checkbox */}
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   {state.status === 'present' || state.status === 'late' ? (
-                    <div className="flex items-center gap-1">
-                      <span className="text-[11px] font-bold text-slate-600 dark:text-slate-400 shrink-0 mr-0.5">
+                    <div className="flex items-center gap-1 flex-wrap">
+                      <span className="text-xs font-bold text-slate-600 dark:text-slate-400 shrink-0 mr-0.5 whitespace-nowrap">
                         {lang === 'bn' ? 'ওটি:' : 'OT:'}
                       </span>
                       {[0, 1, 2, 3, 4].map((h) => (
@@ -283,17 +298,13 @@ export const MissingRecordsSection: React.FC<MissingRecordsSectionProps> = ({
                           key={h}
                           type="button"
                           onClick={() => updateItemState(entry.date, { otHours: h })}
-                          className={`px-2 py-1 rounded-lg text-[11px] font-bold tabular-nums transition-colors cursor-pointer ${
+                          className={`min-h-[32px] min-w-[36px] px-2 rounded-lg text-[11px] font-bold tabular-nums transition-colors cursor-pointer whitespace-nowrap ${
                             state.otHours === h
-                              ? 'bg-amber-600 text-white'
-                              : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-amber-100'
+                              ? 'bg-emerald-700 text-white shadow-2xs'
+                              : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-emerald-50 dark:hover:bg-slate-700'
                           }`}
                         >
-                          {h === 0
-                            ? lang === 'bn'
-                              ? '০ঘঃ'
-                              : '0h'
-                            : `${h}${lang === 'bn' ? 'ঘঃ' : 'h'}`}
+                          {lang === 'bn' ? `${h.toLocaleString('bn-BD')}ঘঃ` : `${h}h`}
                         </button>
                       ))}
                     </div>
@@ -301,34 +312,38 @@ export const MissingRecordsSection: React.FC<MissingRecordsSectionProps> = ({
                     <button
                       type="button"
                       onClick={() => updateItemState(entry.date, { status: 'present', otHours: 2 })}
-                      className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline text-left cursor-pointer"
+                      className="text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:underline text-left cursor-pointer"
                     >
                       {lang === 'bn'
                         ? 'শুক্রবার ডিউটি ছিল? উপস্থিত ও ওটি যোগ করুন'
                         : 'Worked Friday? Mark Present & Add OT'}
                     </button>
                   ) : (
-                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
                       {state.status === 'absent'
-                        ? lang === 'bn' ? 'অনুপস্থিতিতে ওটি নেই' : 'No OT on absent'
-                        : lang === 'bn' ? 'ছুটিতে ওটি প্রযোজ্য নয়' : 'No OT on leave'}
+                        ? lang === 'bn'
+                          ? 'অনুপস্থিতিতে ওটি নেই'
+                          : 'No OT on absent'
+                        : lang === 'bn'
+                        ? 'ছুটিতে ওটি প্রযোজ্য নয়'
+                        : 'No OT on leave'}
                     </span>
                   )}
 
                   {/* Bonus Toggle Checkbox */}
-                  <label className="flex items-center gap-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-300 cursor-pointer shrink-0">
+                  <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer shrink-0 whitespace-nowrap">
                     <input
                       type="checkbox"
                       checked={state.hasBonus !== false}
                       onChange={(e) => updateItemState(entry.date, { hasBonus: e.target.checked })}
-                      className="w-3.5 h-3.5 rounded text-emerald-600 focus:ring-emerald-500 border-slate-300 dark:border-slate-700"
+                      className="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 border-slate-300 dark:border-slate-700"
                     />
                     <span>{lang === 'bn' ? 'বোনাস' : 'Bonus'}</span>
                   </label>
                 </div>
 
                 {/* Save Action */}
-                <div className="sm:col-span-3 flex items-center justify-end w-full sm:w-auto">
+                <div className="flex justify-end">
                   <button
                     type="button"
                     onClick={() =>
@@ -339,9 +354,9 @@ export const MissingRecordsSection: React.FC<MissingRecordsSectionProps> = ({
                         entry.existingAttendanceStatus
                       )
                     }
-                    className="min-h-[36px] px-3.5 py-1 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center justify-center gap-1 w-full sm:w-auto transition-colors shadow-2xs cursor-pointer"
+                    className="min-h-[38px] px-4 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 w-full sm:w-auto transition-colors shadow-xs cursor-pointer whitespace-nowrap"
                   >
-                    <Check className="w-3.5 h-3.5" />
+                    <Check className="w-3.5 h-3.5 shrink-0" />
                     <span>{lang === 'bn' ? 'সংরক্ষণ' : 'Save'}</span>
                   </button>
                 </div>
@@ -358,19 +373,19 @@ export const MissingRecordsSection: React.FC<MissingRecordsSectionProps> = ({
             type="button"
             data-testid="missing-records-see-more-btn"
             onClick={() => setIsExpanded((prev) => !prev)}
-            className="min-h-[38px] px-4 py-1.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-amber-100/70 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-2xs transition-colors"
+            className="min-h-[44px] sm:min-h-[38px] px-4 py-1.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-amber-100/70 dark:hover:bg-slate-800 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
           >
             {isExpanded ? (
               <>
-                <ChevronUp className="w-4 h-4 text-amber-700" />
+                <ChevronUp className="w-4 h-4 text-amber-700 dark:text-amber-400" />
                 <span>{lang === 'bn' ? 'কমিয়ে আনুন' : 'Show Less'}</span>
               </>
             ) : (
               <>
-                <ChevronDown className="w-4 h-4 text-amber-700" />
+                <ChevronDown className="w-4 h-4 text-amber-700 dark:text-amber-400" />
                 <span>
                   {lang === 'bn'
-                    ? `সি মোর (আরও ${remainingCount}টি তারিখ দেখুন)`
+                    ? `আরও দেখুন (আরও ${remainingCount.toLocaleString('bn-BD')}টি তারিখ)`
                     : `See More (${remainingCount} more)`}
                 </span>
               </>

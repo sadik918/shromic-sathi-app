@@ -102,3 +102,58 @@ test('buildMonthlyLeaveReport and buildMonthlySalaryReport compute accurate bala
   assert.ok(salaryRep.estimatedNetPayable > 0);
   assert.equal(salaryRep.payments.length, 1);
 });
+
+test('buildMonthlyLeaveReport and buildMonthlyAttendanceReport deduplicate duplicate dates cleanly', () => {
+  const demo = getInitialDemoState();
+  const duplicatedAttendance = [
+    ...demo.attendance,
+    {
+      id: 'att_dup_nov_06',
+      userId: 'demo_worker_01',
+      date: '2026-11-06',
+      month: '2026-11',
+      status: 'weekly_holiday' as const,
+      leaveCategory: 'none' as const,
+      checkIn: '',
+      checkOut: '',
+      notes: 'duplicate weekly off',
+      updatedAt: 2000,
+    },
+    {
+      id: 'att_dup_nov_07',
+      userId: 'demo_worker_01',
+      date: '2026-11-07',
+      month: '2026-11',
+      status: 'public_holiday' as const,
+      leaveCategory: 'festival' as const,
+      checkIn: '',
+      checkOut: '',
+      notes: 'duplicate public holiday',
+      updatedAt: 2000,
+    },
+  ];
+
+  const leaveRep = buildMonthlyLeaveReport({
+    month: '2026-11',
+    attendance: duplicatedAttendance,
+    lang: 'bn',
+  });
+  const keys = leaveRep.rows.map((r) => `${r.date}-${r.status}`);
+  assert.equal(keys.length, new Set(keys).size);
+  assert.equal(keys.filter((k) => k === '2026-11-06-weekly_holiday').length, 1);
+  assert.equal(keys.filter((k) => k === '2026-11-07-public_holiday').length, 1);
+  assert.equal(leaveRep.monthlySummary.weeklyHolidays, 2);
+  assert.equal(leaveRep.monthlySummary.publicHolidays, 1);
+
+  const attRep = buildMonthlyAttendanceReport({
+    month: '2026-11',
+    attendance: duplicatedAttendance,
+    overtime: demo.overtime,
+    profile: demo.profile,
+    lang: 'bn',
+    todayISO: '2026-11-15',
+  });
+  assert.equal(attRep.summary.totalWeeklyHolidays, 2);
+  assert.equal(attRep.summary.totalPublicHolidays, 1);
+  assert.equal(attRep.rows.length, 15);
+});

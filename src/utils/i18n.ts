@@ -249,10 +249,25 @@ export function buildUniqueSortedMonthOptions(params: {
   recentCount?: number;
 }): string[] {
   const { anchorMonthISO, selectedMonth, extraMonths = [], recentCount = 12 } = params;
-  const normAnchor = normalizeMonthISO(anchorMonthISO) || '2026-11';
+  const nowFallbackMonth = (() => {
+    try {
+      return new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Dhaka',
+        year: 'numeric',
+        month: '2-digit',
+      })
+        .format(new Date())
+        .slice(0, 7);
+    } catch {
+      const now = new Date();
+      return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    }
+  })();
+  const normAnchor = normalizeMonthISO(anchorMonthISO) || nowFallbackMonth;
   const [yStr, mStr] = normAnchor.split('-');
-  const baseYear = Number(yStr) || 2026;
-  const baseMonth = Number(mStr) || 11;
+  const [fbYear, fbMonth] = nowFallbackMonth.split('-').map(Number);
+  const baseYear = Number(yStr) || fbYear;
+  const baseMonth = Number(mStr) || fbMonth;
 
   const set = new Set<string>();
   const count = Math.max(1, recentCount);

@@ -231,15 +231,20 @@ const TEST_NOTICE_PATTERNS = [
   /\btest\s+announcement\b/i,
   /টেস্ট\s*(?:অ্যাডমিন\s*)?নোটিশ/i,
   /টেস্ট\s*ঘোষণা/i,
+  /^test$/i,
+  /hkkkxbn/i,
+  /lorem\s+ipsum/i,
 ];
 
 /**
- * Excludes test-only admin notices from regular users' visible notice feed while preserving
- * all genuine published platform announcements.
+ * Excludes test-only or non-published admin notices from regular users' visible notice feed
+ * while preserving all saved admin records untouched.
  */
 export function isTestAnnouncementArtifact(ann: PlatformAnnouncement): boolean {
   const id = (ann.id || '').toLowerCase();
-  if (id.startsWith('test_') || id.includes('test_notice')) return true;
+  if (id.startsWith('test_') || id.includes('test_notice') || id.includes('draft_test')) {
+    return true;
+  }
   const texts = [ann.titleBn, ann.titleEn, ann.messageBn, ann.messageEn]
     .map((v) => String(v || '').trim())
     .filter(Boolean);
@@ -251,5 +256,15 @@ export function filterVisibleUserAnnouncements(
   isAdminUser = false
 ): PlatformAnnouncement[] {
   if (isAdminUser) return announcements;
-  return announcements.filter((ann) => !isTestAnnouncementArtifact(ann));
+  return announcements.filter((ann) => {
+    if (!ann) return false;
+    // Only published notices are ever visible to regular users (draft/archived stay admin-only)
+    if (ann.status && ann.status !== 'published') return false;
+    const hasContent = Boolean(
+      (ann.titleBn || ann.titleEn || '').trim() ||
+        (ann.messageBn || ann.messageEn || '').trim()
+    );
+    if (!hasContent) return false;
+    return !isTestAnnouncementArtifact(ann);
+  });
 }

@@ -22,7 +22,6 @@ import { BrandWordmark } from './BrandWordmark';
 import { TermsPrivacyModal } from './TermsPrivacyModal';
 import { validateSignupTermsAcceptance } from '../utils/termsContent';
 import { LoginFeaturesSection } from './LoginFeaturesSection';
-import { LoginTestimonialsSection } from './LoginTestimonialsSection';
 import { LoginFooter } from './LoginFooter';
 import { LoginPhoneShowcase } from './LoginPhoneShowcase';
 import { getLoginDemoDateBundle } from '../utils/loginDemoDates';
@@ -1034,9 +1033,6 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
 
       {/* Full-Width Features Showcase Section (Below Login Hero) */}
       <LoginFeaturesSection lang={lang} />
-
-      {/* Attributable Worker Testimonial Strip */}
-      <LoginTestimonialsSection lang={lang} />
 
       {/* Login-Page-Only Solid Deep Emerald Footer */}
       <LoginFooter lang={lang} onOpenTerms={() => setShowTermsModal(true)} />

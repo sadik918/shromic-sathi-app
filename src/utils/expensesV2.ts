@@ -57,6 +57,8 @@ export interface SalaryAdvanceEntry {
   note: string;
   adjusted: boolean;
   adjustedDate?: string;
+  linkedSalaryMonth?: string; // YYYY-MM only when user explicitly confirmed linking to Salary
+  linkedAtISO?: string;
   updatedAt: string;
 }
 
@@ -441,6 +443,11 @@ export function parseAdvancesJsonSafe(raw: string | null | undefined): SalaryAdv
         note: typeof x.note === 'string' ? x.note.slice(0, 200) : '',
         adjusted: Boolean(x.adjusted),
         adjustedDate: typeof x.adjustedDate === 'string' ? x.adjustedDate.slice(0, 10) : undefined,
+        linkedSalaryMonth:
+          typeof x.linkedSalaryMonth === 'string' && /^\d{4}-\d{2}$/.test(x.linkedSalaryMonth)
+            ? x.linkedSalaryMonth
+            : undefined,
+        linkedAtISO: typeof x.linkedAtISO === 'string' ? x.linkedAtISO.slice(0, 10) : undefined,
         updatedAt: typeof x.updatedAt === 'string' ? x.updatedAt : '',
       }));
   } catch {

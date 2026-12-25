@@ -9,6 +9,7 @@ export type AdminSectionId =
   | 'roles'
   | 'subscriptions'
   | 'support'
+  | 'integrations'
   | 'settings'
   | 'monitoring'
   | 'audit';
@@ -73,6 +74,13 @@ export const ADMIN_MENU_SECTIONS: AdminMenuSectionMeta[] = [
     titleEn: 'Support & Feedback',
     subtitleBn: 'সাপোর্ট টিকিট, অভিযোগ, বাগ রিপোর্ট, ফিচার রিকোয়েস্ট',
     subtitleEn: 'Support tickets, complaints, bug reports, feature requests',
+  },
+  {
+    id: 'integrations',
+    titleBn: 'ইন্টিগ্রেশন',
+    titleEn: 'Integrations',
+    subtitleBn: 'PayVerify, জোনা (Xona), XADIK AI, SendX BD সংযোগ ও টেস্ট',
+    subtitleEn: 'Connect & manage PayVerify, Xona, XADIK AI, and SendX BD',
   },
   {
     id: 'settings',
@@ -306,6 +314,12 @@ export interface SystemErrorLog {
 
 export type AuditActionType =
   | 'admin_login'
+  | 'admin_login_failed'
+  | 'admin_login_denied'
+  | 'admin_session_timeout'
+  | 'password_reset_blocked'
+  | 'password_reset_alert'
+  | 'reauth_verified'
   | 'user_suspended'
   | 'user_reactivated'
   | 'account_recovery_triggered'
@@ -317,7 +331,8 @@ export type AuditActionType =
   | 'ticket_assigned'
   | 'ticket_status_updated'
   | 'error_resolved'
-  | 'backup_verified';
+  | 'backup_verified'
+  | 'account_security_updated';
 
 export interface AdminAuditLog {
   id: string;
@@ -381,23 +396,66 @@ export function canAdminPerform(
 }
 
 /**
+ * Masks an email address for privacy in Admin directories/tables (e.g. sa***@gmail.com).
+ */
+export function maskEmailForAdmin(email?: string | null): string {
+  const clean = (email || '').trim();
+  if (!clean) return '—';
+  const atIdx = clean.indexOf('@');
+  if (atIdx <= 0) {
+    return clean.length <= 4 ? '••••' : `${clean.slice(0, 2)}••••`;
+  }
+  const local = clean.slice(0, atIdx);
+  const domain = clean.slice(atIdx + 1);
+  if (local.length <= 2) {
+    return `${local[0]}***@${domain}`;
+  }
+  return `${local.slice(0, 2)}***@${domain}`;
+}
+
+/**
+ * Masks a Firebase UID for privacy in Admin directories/tables (e.g. abcd…wxyz).
+ */
+export function maskUidForAdmin(uid?: string | null): string {
+  const clean = (uid || '').trim();
+  if (!clean) return '—';
+  if (clean.length <= 8) return `${clean.slice(0, 2)}••••`;
+  return `${clean.slice(0, 4)}…${clean.slice(-4)}`;
+}
+
+/**
  * Enforces strict server-grade RBAC rules on role changes:
  * - Only super_admin can modify roles.
+ * - No admin/moderator (including Super Admin) can change their OWN role.
  * - Cannot demote or revoke the primary bootstrapped Super Admin.
  * - Admin or Support Moderator cannot promote themselves or others.
  */
 export function validateRoleChange(params: {
   actorRole: AdminRole | null;
   actorEmail: string;
+  actorUid?: string;
   targetEmail: string;
+  targetUid?: string;
   newRole: AdminRole;
 }): { valid: boolean; errorBn?: string; errorEn?: string } {
-  const { actorRole, targetEmail, newRole } = params;
+  const { actorRole, actorEmail, actorUid, targetEmail, targetUid, newRole } = params;
   if (actorRole !== 'super_admin') {
     return {
       valid: false,
       errorBn: 'শুধুমাত্র সুপার অ্যাডমিন রোল ও পারমিশন পরিবর্তন করতে পারবেন।',
       errorEn: 'Only a Super Admin can modify administrator roles and permissions.',
+    };
+  }
+  const isSelfByUid = Boolean(actorUid && targetUid && actorUid === targetUid);
+  const isSelfByEmail =
+    Boolean(actorEmail.trim()) &&
+    Boolean(targetEmail.trim()) &&
+    actorEmail.trim().toLowerCase() === targetEmail.trim().toLowerCase();
+  if (isSelfByUid || isSelfByEmail) {
+    return {
+      valid: false,
+      errorBn: 'নিরাপত্তার কারণে নিজের রোল নিজে পরিবর্তন করা যাবে না।',
+      errorEn: 'For security, you cannot change your own role.',
     };
   }
   if (
@@ -994,7 +1052,18 @@ export function buildDefaultAdminStore(todayISO = '2026-10-28'): AdminStoreState
         status: 'active',
       },
     ],
-    tickets: [
+    tickets: (() => {
+      const shiftDate = (daysAgo: number): string => {
+        const base = /^\d{4}-\d{2}-\d{2}$/.test(todayISO)
+          ? new Date(`${todayISO}T00:00:00Z`)
+          : new Date();
+        base.setUTCDate(base.getUTCDate() - daysAgo);
+        return base.toISOString().slice(0, 10);
+      };
+      const d1 = shiftDate(1);
+      const d2 = shiftDate(2);
+      const d5 = shiftDate(5);
+      return [
       {
         id: 'tkt_1001',
         ticketNumber: 'TKT-1001',
@@ -1010,12 +1079,12 @@ export function buildDefaultAdminStore(todayISO = '2026-10-28'): AdminStoreState
             id: 'note_1',
             authorName: 'ফারজানা ইয়াসমিন',
             note: 'Firestore IndexedDB persistence queue চেক করা হয়েছে, নেটওয়ার্ক রিকানেক্ট রিট্রাই স্বাভাবিক আছে।',
-            createdAt: `${currentMonth}-27 14:20`,
+            createdAt: `${d1} 14:20`,
           },
         ],
         replies: [],
-        createdAt: `${currentMonth}-27`,
-        updatedAt: `${currentMonth}-27`,
+        createdAt: d1,
+        updatedAt: d1,
       },
       {
         id: 'tkt_1002',
@@ -1033,11 +1102,11 @@ export function buildDefaultAdminStore(todayISO = '2026-10-28'): AdminStoreState
             id: 'rep_1',
             authorName: 'তানভীর আহমেদ',
             message: 'হাজিরা পাতায় শুক্রবার উপস্থিত নির্বাচন করে ওভারটাইম ঘণ্টা দিলেই স্বয়ংক্রিয়ভাবে হিসাব হয়ে যাবে।',
-            createdAt: `${currentMonth}-26 18:10`,
+            createdAt: `${d2} 18:10`,
           },
         ],
-        createdAt: `${currentMonth}-26`,
-        updatedAt: `${currentMonth}-26`,
+        createdAt: d2,
+        updatedAt: d2,
       },
       {
         id: 'tkt_1003',
@@ -1058,12 +1127,23 @@ export function buildDefaultAdminStore(todayISO = '2026-10-28'): AdminStoreState
             createdAt: `${todayISO} 09:30`,
           },
         ],
-        createdAt: `${currentMonth}-20`,
+        createdAt: d5,
         updatedAt: todayISO,
         resolvedAt: todayISO,
       },
-    ],
-    announcements: [
+    ];
+    })(),
+    announcements: (() => {
+      const shiftDate = (deltaDays: number): string => {
+        const base = /^\d{4}-\d{2}-\d{2}$/.test(todayISO)
+          ? new Date(`${todayISO}T00:00:00Z`)
+          : new Date();
+        base.setUTCDate(base.getUTCDate() + deltaDays);
+        return base.toISOString().slice(0, 10);
+      };
+      const endPlus30 = shiftDate(30);
+      const startMinus15 = shiftDate(-15);
+      return [
       {
         id: 'ann_01',
         titleBn: 'নতুন সুবিধা: ধার-দেনা ও কিস্তি ট্র্যাকার এবং গুগল কন্টাক্ট সিঙ্ক চালু হয়েছে',
@@ -1074,7 +1154,7 @@ export function buildDefaultAdminStore(todayISO = '2026-10-28'): AdminStoreState
         status: 'published',
         audience: 'all',
         startDate: `${currentMonth}-01`,
-        endDate: '2026-12-31',
+        endDate: endPlus30,
         publishedBy: PRIMARY_SUPER_ADMIN_EMAIL,
         publishedAt: `${currentMonth}-01`,
         createdAt: `${currentMonth}-01`,
@@ -1089,12 +1169,12 @@ export function buildDefaultAdminStore(todayISO = '2026-10-28'): AdminStoreState
         category: 'important_update',
         status: 'published',
         audience: 'all',
-        startDate: '2026-09-01',
-        endDate: '2026-12-31',
+        startDate: startMinus15,
+        endDate: endPlus30,
         publishedBy: PRIMARY_SUPER_ADMIN_EMAIL,
-        publishedAt: '2026-09-01',
-        createdAt: '2026-09-01',
-        updatedAt: '2026-09-01',
+        publishedAt: startMinus15,
+        createdAt: startMinus15,
+        updatedAt: startMinus15,
       },
       {
         id: 'ann_03',
@@ -1105,18 +1185,19 @@ export function buildDefaultAdminStore(todayISO = '2026-10-28'): AdminStoreState
         category: 'maintenance',
         status: 'draft',
         audience: 'all',
-        startDate: '2026-11-05',
-        endDate: '2026-11-06',
+        startDate: todayISO,
+        endDate: shiftDate(1),
         publishedBy: PRIMARY_SUPER_ADMIN_EMAIL,
         createdAt: todayISO,
         updatedAt: todayISO,
       },
-    ],
+    ];
+    })(),
     config: {
       appNameBn: 'শ্রমিক সাথী (Shromik Sathi)',
       appNameEn: 'Shromik Sathi — Worker Finance & OT Companion',
       supportEmail: 'support@shromiksathi.org',
-      supportPhone: '+880 1700-000000 (হেল্পলাইন: ১৬৩৫৭ সরকারি শ্রম কল সেন্টার)',
+      supportPhone: '১৬৩৫৭ (সরকারি শ্রম কল সেন্টার)',
       supportHoursBn: 'শনিবার – বৃহস্পতিবার, সকাল ৯:০০ – রাত ৮:০০',
       defaultLanguage: 'bn',
       maintenanceMode: false,
@@ -1213,7 +1294,15 @@ export function buildDefaultAdminStore(todayISO = '2026-10-28'): AdminStoreState
         retryAvailable: false,
       },
     ],
-    auditLogs: [
+    auditLogs: ((): AdminAuditLog[] => {
+      const shiftDate = (daysAgo: number): string => {
+        const base = /^\d{4}-\d{2}-\d{2}$/.test(todayISO)
+          ? new Date(`${todayISO}T00:00:00Z`)
+          : new Date();
+        base.setUTCDate(base.getUTCDate() - daysAgo);
+        return base.toISOString().slice(0, 10);
+      };
+      return [
       {
         id: 'aud_9001',
         timestamp: `${todayISO} 09:35:00`,
@@ -1229,7 +1318,7 @@ export function buildDefaultAdminStore(todayISO = '2026-10-28'): AdminStoreState
       },
       {
         id: 'aud_9002',
-        timestamp: '2026-10-20 11:15:00',
+        timestamp: `${shiftDate(3)} 11:15:00`,
         actorUid: 'admin_super_01',
         actorName: 'সাদিকুল ইসলাম (Super Admin)',
         actorRole: 'super_admin',
@@ -1242,7 +1331,7 @@ export function buildDefaultAdminStore(todayISO = '2026-10-28'): AdminStoreState
       },
       {
         id: 'aud_9003',
-        timestamp: '2026-09-02 16:42:10',
+        timestamp: `${shiftDate(8)} 16:42:10`,
         actorUid: 'admin_super_01',
         actorName: 'সাদিকুল ইসলাম (Super Admin)',
         actorRole: 'super_admin',
@@ -1253,7 +1342,8 @@ export function buildDefaultAdminStore(todayISO = '2026-10-28'): AdminStoreState
         reason: 'অস্বাভাবিক স্বয়ংক্রিয় স্প্যাম টিকিট সাবমিশন (Automated spam abuse)',
         metadata: { previousStatus: 'active', newStatus: 'suspended' },
       },
-    ],
+      ];
+    })(),
     backups: [
       {
         id: 'bkp_oct_2026',
@@ -1325,14 +1415,14 @@ export function loadAdminStore(
   const initial = useProdEmpty
     ? buildEmptyProductionAdminStore(todayISO)
     : buildDefaultAdminStore(todayISO);
-  saveAdminStore(initial);
+  saveAdminStore(initial, { silent: true });
   return initial;
 }
 
-export function saveAdminStore(state: AdminStoreState): void {
+export function saveAdminStore(state: AdminStoreState, options?: { silent?: boolean }): void {
   try {
     localStorage.setItem(ADMIN_STORAGE_KEY, JSON.stringify(state));
-    if (typeof window !== 'undefined') {
+    if (!options?.silent && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('shromik-sathi-admin-store-updated'));
     }
   } catch {

@@ -1,6 +1,7 @@
 import React, { Suspense, useEffect, useState } from 'react';
 import { isTestHostname } from '../utils/firebaseEnvironment';
 import {
+  ArrowLeft,
   Banknote,
   Bell,
   BookOpen,
@@ -23,17 +24,18 @@ import {
   LogOut,
   Megaphone,
   Menu,
-  PhoneCall,
+  Moon,
   Printer,
   RefreshCw,
   RotateCcw,
   Scale,
   Send,
+  Settings,
   Share2,
   ShieldAlert,
   ShieldCheck,
   Smartphone,
-  Sparkles,
+  Sun,
   Trash2,
   Upload,
   UserCheck,
@@ -45,8 +47,7 @@ import { useData } from '../context/DataContext';
 import { DateInputDMY } from './DateInputDMY';
 import { SalaryView } from './SalaryView';
 import { ExpensesView } from './ExpensesView';
-import { GarmentContactBookView } from './GarmentContactBookView';
-import { FactoryShiftCareerView } from './FactoryShiftCareerView';
+import { ContactsFactoryView } from './ContactsFactoryView';
 import { AlarmView } from './AlarmView';
 import { CalculatorView } from './CalculatorView';
 import { AdminDashboardView } from './AdminDashboardView';
@@ -56,9 +57,10 @@ import { ShareAppModal } from './ShareAppModal';
 import { UserSubscriptionView } from './UserSubscriptionView';
 import { ReportsView } from './ReportsView';
 import { SupportFeedbackView } from './SupportFeedbackView';
+import { DocumentVaultView } from './DocumentVaultView';
+import { ProfileViewV2 } from './ProfileViewV2';
 import { parseCalendarReminderMeta } from '../utils/calendarReminders';
 import { buildGroupedMoreNav } from '../utils/moreNavigation';
-import { answerLabourLawQuestion } from '../utils/labourLawHelper';
 import { resolveHeaderSyncStatus } from '../utils/syncStatusDisplay';
 import { filterVisibleUserAnnouncements } from '../utils/homeDashboardV2';
 import { isInternalTrackerVaultDoc } from '../utils/expensesV2';
@@ -81,7 +83,6 @@ import {
   resolveWorkerShiftForDate,
   shiftDateISO,
   validateVaultFile,
-  VERIFIED_WORKER_HELPLINES,
   type BackupBundle,
 } from '../utils/calculations';
 import { formatDateReadable, formatDateSlashDMY } from '../utils/i18n';
@@ -89,9 +90,15 @@ import { formatDateReadable, formatDateSlashDMY } from '../utils/i18n';
 interface MoreHubViewProps {
   activeSubView: MoreSubView;
   onChangeSubView: (sub: MoreSubView) => void;
-  onNavigateTab?: (tab: NavTab, sub?: MoreSubView) => void;
+  onNavigateTab?: (tab: NavTab, sub?: MoreSubView, targetDateISO?: string) => void;
   openDrawerTrigger?: number;
   openRenewalTrigger?: number;
+  calculatorSubTab?: 'calculators' | 'law';
+  onChangeCalculatorSubTab?: (subTab: 'calculators' | 'law') => void;
+  alarmSubTab?: 'alarm' | 'reminders';
+  onChangeAlarmSubTab?: (subTab: 'alarm' | 'reminders') => void;
+  contactsFactorySubTab?: 'contacts' | 'factory';
+  onChangeContactsFactorySubTab?: (subTab: 'contacts' | 'factory') => void;
 }
 
 export const MoreHubView: React.FC<MoreHubViewProps> = ({
@@ -100,11 +107,20 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
   onNavigateTab,
   openDrawerTrigger = 0,
   openRenewalTrigger = 0,
+  calculatorSubTab = 'calculators',
+  onChangeCalculatorSubTab,
+  alarmSubTab = 'alarm',
+  onChangeAlarmSubTab,
+  contactsFactorySubTab = 'contacts',
+  onChangeContactsFactorySubTab,
 }) => {
   const {
     user,
     profile,
     lang,
+    setLang,
+    darkMode,
+    toggleDarkMode,
     todayISO,
     selectedMonth,
     overtime,
@@ -174,12 +190,14 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
     () => openDrawerTrigger > 0 && typeof window !== 'undefined' && window.innerWidth < 768
   );
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
+  const [isLogoutConfirmOpen, setIsLogoutConfirmOpen] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [isManualSyncing, setIsManualSyncing] = useState(false);
 
   useEffect(() => {
-    if (openDrawerTrigger > 0 && typeof window !== 'undefined' && window.innerWidth < 768) {
-      setIsDrawerOpen(true);
+    if (openDrawerTrigger > 0) {
+      setNotice('');
+      setErrorMsg('');
     }
   }, [openDrawerTrigger]);
 
@@ -256,11 +274,6 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
   const [remCategory, setRemCategory] = useState<ReminderCategory>('salary_date');
   const [remDate, setRemDate] = useState(`${selectedMonth}-10`);
   const [remNotes, setRemNotes] = useState('');
-
-  // Labor Law / High-Thinking Advisor state
-  const [advisorQuery, setAdvisorQuery] = useState('');
-  const [advisorAnswer, setAdvisorAnswer] = useState('');
-  const [advisorLoading, setAdvisorLoading] = useState(false);
 
   const [editingSection, setEditingSection] = useState<'personal' | 'job' | 'salary' | null>(null);
 
@@ -644,150 +657,95 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
     }
   };
 
-  const handleAskAdvisor = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmedQuery = advisorQuery.trim();
-    if (!trimmedQuery) return;
-    setAdvisorLoading(true);
-    setAdvisorAnswer('');
-
-    // First compute deterministic exact answer for numeric/statutory Labour Law queries
-    const localResult = answerLabourLawQuestion(trimmedQuery, profile, lang);
-    const localAnswerText = lang === 'bn' ? localResult.answerBn : localResult.answerEn;
-    const hasNumericIntent =
-      localResult.usedQuestionNumbers ||
-      /[\d০-৯]/.test(trimmedQuery) ||
-      /ot|ওভারটাইম|overtime|ইনক্রিমেন্ট|increment|ছুটি|leave|মাতৃত্ব|maternity|বোনাস|bonus|সার্ভিস|gratuity/i.test(
-        trimmedQuery
-      );
-    if (hasNumericIntent && localAnswerText) {
-      setAdvisorAnswer(localAnswerText);
-      setAdvisorLoading(false);
-      return;
-    }
-
-    const isOnlineNow = typeof navigator === 'undefined' ? true : navigator.onLine;
-    if (isOnlineNow) {
-      try {
-        const resp = await fetch('/api/gemini/analyze-records', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            query: trimmedQuery,
-            contextSummary: {
-              basicSalary: canonicalSalary.basicSalary,
-              grossSalary: canonicalSalary.grossSalary,
-              otDivisor: profile.otDivisor,
-              otMultiplier: profile.otMultiplier,
-            },
-          }),
-        });
-        if (resp.ok) {
-          const data = await resp.json();
-          if (data.answer) {
-            setAdvisorAnswer(data.answer);
-            setAdvisorLoading(false);
-            return;
-          }
-        }
-      } catch {
-        // Fallback to built-in deterministic labor law calculation explanation
-      }
-    }
-
-    setAdvisorAnswer(localAnswerText);
-    setAdvisorLoading(false);
-  };
-
   const subTabs: Array<{
     id: MoreSubView;
     labelBn: string;
     labelEn: string;
+    descBn: string;
+    descEn: string;
     icon: React.ReactNode;
+    accentClass: string;
   }> = [
     {
       id: 'profile',
       labelBn: 'শ্রমিক প্রোফাইল',
       labelEn: 'Worker Profile',
-      icon: <UserCheck className="w-3.5 h-3.5 shrink-0" />,
+      descBn: 'আইডি, বেতন কাঠামো ও নিরাপত্তা',
+      descEn: 'ID card, salary setup & security',
+      icon: <UserCheck className="w-5 h-5 shrink-0" />,
+      accentClass: 'bg-emerald-50 text-[#064E3B] dark:bg-emerald-950/70 dark:text-emerald-300',
     },
     {
       id: 'alarm',
-      labelBn: 'অ্যালার্ম',
-      labelEn: 'Alarm',
-      icon: <BellRing className="w-3.5 h-3.5 shrink-0" />,
+      labelBn: 'অ্যালার্ম ও রিমাইন্ডার',
+      labelEn: 'Alarms & Reminders',
+      descBn: 'শিফট অ্যালার্ম ও জরুরি রিমাইন্ডার',
+      descEn: 'Shift alarms & due reminders',
+      icon: <BellRing className="w-5 h-5 shrink-0" />,
+      accentClass: 'bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300',
     },
     {
       id: 'calculator',
-      labelBn: 'বেতন ও সুবিধা ক্যালকুলেটর',
-      labelEn: 'Salary & Benefits Calculator',
-      icon: <CalcIcon className="w-3.5 h-3.5 shrink-0" />,
+      labelBn: 'ক্যালকুলেটর ও শ্রম আইন',
+      labelEn: 'Calculators & Law',
+      descBn: '২১টি ক্যালকুলেটর ও শ্রম আইন',
+      descEn: '21 calculators & labour law guide',
+      icon: <CalcIcon className="w-5 h-5 shrink-0" />,
+      accentClass: 'bg-teal-50 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300',
     },
     {
       id: 'contacts',
-      labelBn: 'গার্মেন্টস ও কন্ট্যাক্ট বুক',
-      labelEn: 'Garment & Contacts',
-      icon: <BookOpen className="w-3.5 h-3.5 shrink-0" />,
-    },
-    {
-      id: 'factory',
-      labelBn: 'কারখানা ও শিফট',
-      labelEn: 'Factory & Shift',
-      icon: <Building2 className="w-3.5 h-3.5 shrink-0" />,
-    },
-    {
-      id: 'salary',
-      labelBn: 'বেতন ও পে-স্লিপ',
-      labelEn: 'Salary & Payslip',
-      icon: <Banknote className="w-3.5 h-3.5 shrink-0" />,
-    },
-    {
-      id: 'finance',
-      labelBn: 'ব্যক্তিগত হিসাব',
-      labelEn: 'Personal Finance',
-      icon: <Wallet className="w-3.5 h-3.5 shrink-0" />,
-    },
-    {
-      id: 'personal_loans',
-      labelBn: 'ধার-দেনা ও ঋণ হিসাব',
-      labelEn: 'Personal Loans & Debt',
-      icon: <Scale className="w-3.5 h-3.5 shrink-0" />,
+      labelBn: 'যোগাযোগ ও কারখানা',
+      labelEn: 'Contacts & Factory',
+      descBn: 'জরুরি নম্বর, সুপারভাইজার ও শিফট',
+      descEn: 'Numbers, supervisors & workplace',
+      icon: <BookOpen className="w-5 h-5 shrink-0" />,
+      accentClass: 'bg-sky-50 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300',
     },
     {
       id: 'documents',
       labelBn: 'কাগজপত্র ভল্ট',
       labelEn: 'Document Vault',
-      icon: <FolderLock className="w-3.5 h-3.5 shrink-0" />,
+      descBn: 'ব্যক্তিগত কাগজ ও নিরাপদ শেয়ার',
+      descEn: 'Private documents & family share',
+      icon: <FolderLock className="w-5 h-5 shrink-0" />,
+      accentClass: 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300',
     },
     {
       id: 'reports',
       labelBn: 'রিপোর্টসমূহ',
-      labelEn: 'Reports & Backup',
-      icon: <Download className="w-3.5 h-3.5 shrink-0" />,
-    },
-    {
-      id: 'reminders',
-      labelBn: 'রিমাইন্ডার ও আইন',
-      labelEn: 'Reminders & Law',
-      icon: <Bell className="w-3.5 h-3.5 shrink-0" />,
-    },
-    {
-      id: 'announcements',
-      labelBn: 'অ্যাডমিন নোটিশ',
-      labelEn: 'Announcements',
-      icon: <Megaphone className="w-3.5 h-3.5 shrink-0" />,
+      labelEn: 'Reports',
+      descBn: 'হাজিরা, ছুটি, বেতন ও এক্সপোর্ট',
+      descEn: 'Attendance, leave, salary & export',
+      icon: <Download className="w-5 h-5 shrink-0" />,
+      accentClass: 'bg-indigo-50 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300',
     },
     {
       id: 'support',
-      labelBn: 'সহায়তা ও নীতিমালা',
-      labelEn: 'Support & Privacy',
-      icon: <HelpCircle className="w-3.5 h-3.5 shrink-0" />,
+      labelBn: 'সাপোর্ট ও নোটিশ',
+      labelEn: 'Support & Notices',
+      descBn: 'সাহায্য বার্তা ও প্রকাশিত নোটিশ',
+      descEn: 'Help messages & official notices',
+      icon: <HelpCircle className="w-5 h-5 shrink-0" />,
+      accentClass: 'bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300',
     },
     {
       id: 'subscriptions',
       labelBn: 'সাবস্ক্রিপশন ও প্ল্যান',
-      labelEn: 'Subscriptions & Plans',
-      icon: <Layers className="w-3.5 h-3.5 shrink-0" />,
+      labelEn: 'Subscriptions',
+      descBn: 'বর্তমান প্ল্যান ও পেমেন্ট ইতিহাস',
+      descEn: 'Active plan & payment history',
+      icon: <Layers className="w-5 h-5 shrink-0" />,
+      accentClass: 'bg-teal-50 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300',
+    },
+    {
+      id: 'settings',
+      labelBn: 'ব্যাকআপ ও সেটিংস',
+      labelEn: 'Backup & Settings',
+      descBn: 'JSON ব্যাকআপ ও রেকর্ড পুনরুদ্ধার',
+      descEn: 'JSON backup & record recovery',
+      icon: <Settings className="w-5 h-5 shrink-0" />,
+      accentClass: 'bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-200',
     },
     ...(isAdminUser
       ? [
@@ -795,386 +753,216 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
             id: 'admin_panel' as MoreSubView,
             labelBn: 'অ্যাডমিন ড্যাশবোর্ড',
             labelEn: 'Admin Dashboard',
-            icon: <ShieldCheck className="w-3.5 h-3.5 shrink-0" />,
+            descBn: 'সিস্টেম পরিচালনা প্যানেল',
+            descEn: 'System administration console',
+            icon: <ShieldCheck className="w-5 h-5 shrink-0" />,
+            accentClass: 'bg-emerald-100 text-[#064E3B] dark:bg-emerald-950/80 dark:text-emerald-300',
           },
         ]
       : []),
   ];
 
-  const currentTabInfo = subTabs.find((s) => s.id === activeSubView);
+  const legacyLabelFallback: Partial<Record<MoreSubView, { bn: string; en: string }>> = {
+    factory: { bn: 'যোগাযোগ ও কারখানা', en: 'Contacts & Factory' },
+    reminders: { bn: 'অ্যালার্ম ও রিমাইন্ডার', en: 'Alarms & Reminders' },
+    announcements: { bn: 'সাপোর্ট ও নোটিশ', en: 'Support & Notices' },
+    salary: { bn: 'বেতন ও পে-স্লিপ', en: 'Salary & Payslip' },
+    finance: { bn: 'হিসাব ও ধার-দেনা', en: 'Expenses & Loans' },
+    personal_loans: { bn: 'হিসাব ও ধার-দেনা', en: 'Expenses & Loans' },
+  };
+  const currentTabInfo = subTabs.find((s) => s.id === activeSubView) || (
+    legacyLabelFallback[activeSubView]
+      ? {
+          id: activeSubView,
+          labelBn: legacyLabelFallback[activeSubView]!.bn,
+          labelEn: legacyLabelFallback[activeSubView]!.en,
+          descBn: '',
+          descEn: '',
+          icon: null,
+          accentClass: '',
+        }
+      : undefined
+  );
 
   const groupedDesktopSections = buildGroupedMoreNav(subTabs, isAdminUser);
 
-  return (
-    <div className="space-y-4 md:space-y-0">
-      {/* Mobile-Only Minimal Slide Menu Bar (Always accessible on Mobile across all More sub-views) */}
-      <div className="md:hidden flex items-center justify-between gap-2 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-xl px-3 py-2 no-print">
-        <button
-          type="button"
-          data-testid="open-slide-menu-btn"
-          onClick={() => setIsDrawerOpen(true)}
-          className="min-h-[34px] px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 border border-emerald-200/80 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-xs font-medium inline-flex items-center gap-1.5 transition-colors shrink-0 cursor-pointer"
-        >
-          <Menu className="w-3.5 h-3.5" />
-          <span>{lang === 'bn' ? 'সব মেনু তালিকা' : 'All Menus'}</span>
-        </button>
+  const openSubView = (id: MoreSubView) => {
+    if (id === 'admin_panel' && onNavigateTab) {
+      onNavigateTab('admin');
+      return;
+    }
+    if ((id === 'personal_loans' || id === 'finance') && onNavigateTab) {
+      onNavigateTab('expenses', id);
+      return;
+    }
+    onChangeSubView(id);
+    setNotice('');
+    setErrorMsg('');
+    if (typeof window !== 'undefined') {
+      window.scrollTo(0, 0);
+    }
+  };
 
-        <div className="flex items-center gap-1.5 min-w-0">
-          <PWAInstallButton lang={lang} variant="compact" />
-          <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 truncate">
+  return (
+    <div className="space-y-4">
+      {/* Compact Back Bar when inside any More sub-view (zero double sidebar) */}
+      {activeSubView !== 'menu' && (
+        <div
+          data-testid="more-subview-backbar"
+          className="lg:hidden flex items-center justify-between gap-2 bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 rounded-[20px] px-3 py-2.5 no-print"
+        >
+          <button
+            type="button"
+            data-testid="more-back-to-menu-btn"
+            onClick={() => openSubView('menu')}
+            className="min-h-[42px] px-3 rounded-xl bg-[#ECFDF5] hover:bg-[#D1FAE5] dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 text-[#064E3B] dark:text-emerald-300 text-sm font-bold inline-flex items-center gap-1.5 transition-colors shrink-0 cursor-pointer whitespace-nowrap"
+          >
+            <ArrowLeft className="w-4 h-4 shrink-0" />
+            <span>{lang === 'bn' ? 'আরও মেনু' : 'More Menu'}</span>
+          </button>
+
+          <span className="text-sm font-bold text-slate-800 dark:text-slate-100 truncate px-2">
             {lang === 'bn' ? currentTabInfo?.labelBn : currentTabInfo?.labelEn}
           </span>
         </div>
-      </div>
+      )}
 
-      {/* Responsive Desktop Two-Column Shell: Vertical Sidebar Left + Dynamic Workspace Right */}
-      <div className="md:flex md:items-start md:gap-5 lg:gap-6">
-        <aside
-          data-testid="more-desktop-subnav"
-          aria-label={lang === 'bn' ? 'আরও মেনু নেভিগেশন' : 'More Navigation'}
-          className={`hidden md:flex md:flex-col w-60 lg:w-64 xl:w-[272px] shrink-0 md:sticky ${
-            isTestHostname() ? 'md:top-24' : 'md:top-18'
-          } bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl p-3 shadow-2xs no-print max-h-[calc(100vh-5.5rem)] overflow-y-auto [scrollbar-width:none]`}
-        >
-          {/* Compact Worker Identity Strip */}
-          <div className="flex items-center gap-2.5 px-2 pb-3 mb-2 border-b border-slate-100 dark:border-slate-800">
-            {profile.photoUrl || user?.photoURL ? (
-              <img
-                src={profile.photoUrl || user?.photoURL || ''}
-                alt={profile.fullName || (lang === 'bn' ? 'প্রোফাইল' : 'Profile')}
-                className="w-9 h-9 rounded-full object-cover border border-emerald-200 dark:border-emerald-800 shrink-0"
-              />
-            ) : (
-              <div className="w-9 h-9 rounded-full bg-emerald-100 dark:bg-emerald-950/80 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 flex items-center justify-center text-xs font-bold shrink-0">
-                {(profile.fullName || user?.displayName || 'শ্র').charAt(0)}
-              </div>
-            )}
-            <div className="min-w-0 flex-1">
-              <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                {profile.fullName ||
-                  user?.displayName ||
-                  (lang === 'bn' ? 'শ্রমিক প্রোফাইল' : 'Worker Profile')}
-              </p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                {user?.email && !user.email.endsWith('@shromiksathi.app')
-                  ? user.email
-                  : factoryName || (lang === 'bn' ? 'আরও ও সেটিংস' : 'More & Tools')}
-              </p>
-            </div>
-          </div>
-
-          {/* Vertically Stacked Grouped Navigation Items */}
-          <nav className="space-y-3.5 flex-1">
-            {onNavigateTab && (
-              <div className="space-y-1">
-                <button
-                  type="button"
-                  data-testid="more-subtab-overtime-link"
-                  onClick={() => onNavigateTab('overtime')}
-                  className="w-full min-h-[38px] px-2.5 py-2 rounded-xl text-xs text-slate-700 dark:text-slate-200 font-semibold hover:bg-emerald-50/90 dark:hover:bg-slate-800/80 hover:text-emerald-800 dark:hover:text-emerald-300 transition-colors flex items-center justify-between gap-2 text-left cursor-pointer"
-                >
-                  <span className="flex items-center gap-2.5 min-w-0 flex-1">
-                    <span className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0 bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-400">
-                      <Clock className="w-3.5 h-3.5 shrink-0" />
-                    </span>
-                    <span className="truncate whitespace-nowrap">
-                      {lang === 'bn' ? 'ওভারটাইম খাতা' : 'Overtime Tracker'}
-                    </span>
-                  </span>
-                  <ChevronRight className="w-3.5 h-3.5 shrink-0 text-slate-300 dark:text-slate-600" />
-                </button>
-              </div>
-            )}
-            {groupedDesktopSections.map((section) => (
-              <div key={section.id} className="space-y-1">
-                <div className="px-2.5 text-[11px] font-bold tracking-wide text-slate-400 dark:text-slate-500">
-                  {lang === 'bn' ? section.titleBn : section.titleEn}
-                </div>
-                <div className="space-y-0.5">
-                  {section.items.map((t) => {
-                    const isActive = activeSubView === t.id;
-                    return (
-                      <button
-                        key={t.id}
-                        type="button"
-                        data-testid={`more-subtab-${t.id}`}
-                        aria-current={isActive ? 'page' : undefined}
-                        onClick={() => {
-                          if (t.id === 'admin_panel' && onNavigateTab) {
-                            onNavigateTab('admin');
-                            return;
-                          }
-                          if ((t.id === 'personal_loans' || t.id === 'finance') && onNavigateTab) {
-                            onNavigateTab('expenses', t.id);
-                            return;
-                          }
-                          onChangeSubView(t.id);
-                          setNotice('');
-                          setErrorMsg('');
-                        }}
-                        className={`w-full min-h-[38px] px-2.5 py-2 rounded-xl text-xs transition-colors flex items-center justify-between gap-2 text-left cursor-pointer ${
-                          isActive
-                            ? 'bg-emerald-700 text-white font-bold shadow-2xs'
-                            : 'text-slate-700 dark:text-slate-200 font-semibold hover:bg-emerald-50/90 dark:hover:bg-slate-800/80 hover:text-emerald-800 dark:hover:text-emerald-300'
-                        }`}
-                      >
-                        <span className="flex items-center gap-2.5 min-w-0 flex-1">
-                          <span
-                            className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 ${
-                              isActive
-                                ? 'bg-white/15 text-white'
-                                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                            }`}
-                          >
-                            {t.icon}
-                          </span>
-                          <span className="truncate whitespace-nowrap">
-                            {lang === 'bn' ? t.labelBn : t.labelEn}
-                          </span>
-                        </span>
-                        <ChevronRight
-                          className={`w-3.5 h-3.5 shrink-0 ${
-                            isActive
-                              ? 'text-emerald-100'
-                              : 'text-slate-300 dark:text-slate-600'
-                          }`}
-                        />
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-          </nav>
-
-          {/* Sticky Bottom Share, Install & Logout Controls */}
-          <div className="pt-3 mt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
-            <button
-              type="button"
-              data-testid="more-desktop-share-app-btn"
-              onClick={() => setIsShareModalOpen(true)}
-              className="w-full min-h-[40px] px-2.5 py-2 rounded-xl bg-teal-50/90 hover:bg-teal-100/90 dark:bg-teal-950/50 dark:hover:bg-teal-900/60 border border-teal-200/80 dark:border-teal-800/70 text-teal-800 dark:text-teal-200 text-xs font-bold flex items-center justify-between gap-2 transition-colors cursor-pointer"
-            >
-              <span className="flex items-center gap-2.5 min-w-0">
-                <span className="w-6 h-6 rounded-lg bg-teal-600 text-white flex items-center justify-center shrink-0">
-                  <Share2 className="w-3.5 h-3.5" />
-                </span>
-                <span className="truncate whitespace-nowrap">
-                  {lang === 'bn' ? 'অ্যাপ শেয়ার করুন' : 'Share App'}
-                </span>
-              </span>
-              <ChevronRight className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
-            </button>
-            <PWAInstallButton lang={lang} variant="menu-item" />
-            <button
-              type="button"
-              onClick={logout}
-              className="w-full min-h-[38px] px-3 py-2 rounded-xl bg-red-50 hover:bg-red-100 dark:bg-red-950/40 dark:hover:bg-red-950/60 border border-red-200/80 dark:border-red-800/70 text-red-700 dark:text-red-300 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5 shrink-0" />
-              <span>{lang === 'bn' ? 'লগআউট' : 'Logout'}</span>
-            </button>
-          </div>
-        </aside>
-
-        {/* Right Main Content Workspace */}
-        <div
-          data-testid="more-desktop-workspace"
-          className="flex-1 min-w-0 space-y-4 sm:space-y-5"
-        >
-
-      {/* Mobile-Only Compact Minimal Slide-Over Drawer (No Scrollbar, Lightweight Typography) */}
-      {isDrawerOpen && (
-        <div className="md:hidden fixed inset-0 z-50 flex no-print">
-          {/* Backdrop */}
-          <div
-            data-testid="slide-menu-backdrop"
-            onClick={() => setIsDrawerOpen(false)}
-            className="fixed inset-0 bg-slate-900/40 backdrop-blur-[1px] transition-opacity"
-          />
-
-          {/* Compact Minimal Slide-In Sidebar */}
-          <div
-            data-testid="slide-menu-drawer"
-            className="relative w-[240px] max-w-[78vw] bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 shadow-xl flex flex-col h-full z-10 overflow-hidden"
-          >
-            {/* Compact Drawer Header */}
-            <div className="px-3 py-2.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="text-sm font-bold text-slate-900 dark:text-white truncate">
-                  {lang === 'bn' ? 'শ্রমিক সাথী' : 'Shromik Sathi'}
-                </span>
-              </div>
-
+      {/* Full-Width Single Workspace */}
+      <div
+        data-testid="more-desktop-workspace"
+        className="w-full min-w-0 space-y-4 sm:space-y-5"
+      >
+        {/* 0. UNIFIED MORE MENU (Mobile 2-col icon grid / Desktop 3-col card grid) */}
+        {activeSubView === 'menu' && (
+          <div data-testid="more-unified-menu" className="space-y-4">
+            {/* Compact Worker Identity Card */}
+            <section className="rounded-[24px] p-4 sm:p-5 bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_6px_24px_-10px_rgba(6,78,59,0.08)] flex items-center justify-between gap-3">
               <button
                 type="button"
-                data-testid="close-slide-menu-btn"
-                onClick={() => setIsDrawerOpen(false)}
-                className="w-7 h-7 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center transition-colors cursor-pointer"
-                aria-label="বন্ধ করুন"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {/* Minimal Feature List — Scrollbar Hidden & Compact Single-Line Items */}
-            <div className="flex-1 overflow-y-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden p-2 space-y-0.5">
-              {onNavigateTab && (
-                <button
-                  type="button"
-                  data-testid="drawer-item-overtime"
-                  onClick={() => {
-                    setIsDrawerOpen(false);
-                    onNavigateTab('overtime');
-                  }}
-                  className="w-full text-left px-2.5 py-2 rounded-xl transition-colors flex items-center justify-between gap-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 text-slate-600 dark:text-slate-300 font-normal"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0 bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-400">
-                      <Clock className="w-3.5 h-3.5 shrink-0" />
-                    </div>
-                    <span className="text-xs truncate">
-                      {lang === 'bn' ? 'ওভারটাইম খাতা' : 'Overtime Tracker'}
-                    </span>
-                  </div>
-                  <ChevronRight className="w-3.5 h-3.5 shrink-0 text-slate-300 dark:text-slate-600" />
-                </button>
-              )}
-              {subTabs.map((item) => {
-                const isCurrent = activeSubView === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    data-testid={`drawer-item-${item.id}`}
-                    onClick={() => {
-                      setIsDrawerOpen(false);
-                      if (item.id === 'admin_panel' && onNavigateTab) {
-                        onNavigateTab('admin');
-                        return;
-                      }
-                      if ((item.id === 'personal_loans' || item.id === 'finance') && onNavigateTab) {
-                        onNavigateTab('expenses', item.id);
-                        return;
-                      }
-                      onChangeSubView(item.id);
-                      setNotice('');
-                      setErrorMsg('');
-                    }}
-                    className={`w-full text-left px-2.5 py-2 rounded-xl transition-colors flex items-center justify-between gap-2 ${
-                      isCurrent
-                        ? 'bg-emerald-50/90 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 font-medium'
-                        : 'hover:bg-slate-50 dark:hover:bg-slate-800/60 text-slate-600 dark:text-slate-300 font-normal'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div
-                        className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 ${
-                          isCurrent
-                            ? 'bg-emerald-600 text-white'
-                            : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
-                        }`}
-                      >
-                        {item.icon}
-                      </div>
-                      <span className="text-xs truncate">
-                        {lang === 'bn' ? item.labelBn : item.labelEn}
-                      </span>
-                    </div>
-
-                    <ChevronRight
-                      className={`w-3.5 h-3.5 shrink-0 ${
-                        isCurrent
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : 'text-slate-300 dark:text-slate-600'
-                      }`}
-                    />
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Clean In-Menu Share & Install Actions (No Subtitles) */}
-            <div className="px-2 pb-2 space-y-1.5">
-              <button
-                type="button"
-                data-testid="drawer-share-app-btn"
-                onClick={() => {
-                  setIsDrawerOpen(false);
-                  setIsShareModalOpen(true);
-                }}
-                className="w-full min-h-[40px] px-2.5 py-2 rounded-xl bg-teal-50/90 hover:bg-teal-100/90 dark:bg-teal-950/50 dark:hover:bg-teal-900/60 border border-teal-200/80 dark:border-teal-800/70 text-teal-800 dark:text-teal-200 text-xs font-bold flex items-center justify-between gap-2 transition-colors cursor-pointer"
-              >
-                <span className="flex items-center gap-2.5 min-w-0">
-                  <span className="w-6 h-6 rounded-lg bg-teal-600 text-white flex items-center justify-center shrink-0">
-                    <Share2 className="w-3.5 h-3.5" />
-                  </span>
-                  <span className="truncate whitespace-nowrap">
-                    {lang === 'bn' ? 'অ্যাপ শেয়ার করুন' : 'Share App'}
-                  </span>
-                </span>
-                <ChevronRight className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
-              </button>
-              <PWAInstallButton
-                lang={lang}
-                variant="menu-item"
-                onActionComplete={() => setIsDrawerOpen(false)}
-              />
-            </div>
-
-            {/* Bottom Profile & Logout Bar */}
-            <div className="p-2.5 border-t border-slate-100 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/50 flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  onChangeSubView('profile');
-                  setIsDrawerOpen(false);
-                }}
-                className="flex items-center gap-2 min-w-0 flex-1 text-left rounded-xl p-1 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                onClick={() => openSubView('profile')}
+                className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
               >
                 {profile.photoUrl || user?.photoURL ? (
                   <img
                     src={profile.photoUrl || user?.photoURL || ''}
-                    alt={profile.fullName || 'প্রোফাইল'}
-                    className="w-8 h-8 rounded-full object-cover border border-emerald-200 dark:border-emerald-800 shrink-0"
+                    alt={profile.fullName || (lang === 'bn' ? 'প্রোফাইল' : 'Profile')}
+                    className="w-12 h-12 rounded-full object-cover border-2 border-[#D1FAE5] dark:border-emerald-800 shrink-0"
                   />
                 ) : (
-                  <div className="w-8 h-8 rounded-full bg-emerald-100 dark:bg-emerald-950/80 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 flex items-center justify-center text-xs font-bold shrink-0">
-                    {(profile.fullName || user?.displayName || 'শ্র').charAt(0)}
+                  <div className="w-12 h-12 rounded-full bg-[#D1FAE5] dark:bg-emerald-950/80 border-2 border-emerald-200 dark:border-emerald-800 text-[#064E3B] dark:text-emerald-200 flex items-center justify-center text-base font-extrabold shrink-0">
+                    {(profile.fullName || user?.displayName || 'স').charAt(0)}
                   </div>
                 )}
                 <div className="min-w-0 flex-1">
-                  <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                    {profile.fullName || user?.displayName || (lang === 'bn' ? 'শ্রমিক প্রোফাইল' : 'Worker Profile')}
+                  <p className="text-base font-extrabold text-slate-900 dark:text-white truncate">
+                    {profile.fullName ||
+                      user?.displayName ||
+                      (lang === 'bn' ? 'শ্রমিক প্রোফাইল' : 'Worker Profile')}
                   </p>
-                  <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                  <p className="text-sm text-slate-600 dark:text-slate-300 truncate">
                     {user?.email && !user.email.endsWith('@shromiksathi.app')
                       ? user.email
-                      : lang === 'bn'
-                      ? 'প্রোফাইল দেখুন'
-                      : 'View Profile'}
+                      : factoryName || (lang === 'bn' ? 'সব সুবিধা ও সেটিংস' : 'All tools & settings')}
                   </p>
                 </div>
               </button>
 
               <button
                 type="button"
-                data-testid="drawer-logout-btn"
-                onClick={() => {
-                  setIsDrawerOpen(false);
-                  logout();
-                }}
-                title={lang === 'bn' ? 'লগআউট করুন' : 'Sign Out'}
-                aria-label={lang === 'bn' ? 'লগআউট করুন' : 'Sign Out'}
-                className="min-h-[34px] px-2.5 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 dark:bg-red-950/50 border border-red-200/80 dark:border-red-800/70 text-red-700 dark:text-red-300 text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 transition-colors"
+                onClick={() => openSubView('profile')}
+                className="min-h-[42px] px-3.5 rounded-xl bg-[#ECFDF5] hover:bg-[#D1FAE5] dark:bg-emerald-950/60 text-[#064E3B] dark:text-emerald-300 text-xs sm:text-sm font-bold shrink-0 cursor-pointer whitespace-nowrap"
               >
-                <LogOut className="w-3.5 h-3.5 shrink-0" />
+                {lang === 'bn' ? 'প্রোফাইল' : 'Profile'}
+              </button>
+            </section>
+
+            {/* Grouped Feature Grid: mobile 2-col icon cards / desktop 3-col cards */}
+            {groupedDesktopSections.map((section) => (
+              <section key={section.id} className="space-y-2.5">
+                <h2 className="px-1 text-sm font-bold text-[#064E3B] dark:text-emerald-300">
+                  {lang === 'bn' ? section.titleBn : section.titleEn}
+                </h2>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  {section.items.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      data-testid={`more-menu-card-${item.id}`}
+                      onClick={() => openSubView(item.id)}
+                      className="rounded-[24px] p-4 bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 hover:border-[#059669] shadow-[0_6px_24px_-10px_rgba(6,78,59,0.08)] flex flex-col items-start gap-2.5 text-left transition-all active:scale-[0.98] cursor-pointer"
+                    >
+                      <span
+                        className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${item.accentClass}`}
+                      >
+                        {item.icon}
+                      </span>
+                      <div className="min-w-0 w-full space-y-0.5">
+                        <p className="text-sm sm:text-[15px] font-extrabold text-slate-900 dark:text-white leading-snug">
+                          {lang === 'bn' ? item.labelBn : item.labelEn}
+                        </p>
+                        <p className="hidden sm:block text-xs text-slate-600 dark:text-slate-400 leading-snug">
+                          {lang === 'bn' ? item.descBn : item.descEn}
+                        </p>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            ))}
+
+            {/* Quick Preferences & Actions Strip (Dark Mode toggle on mobile, Share, Install, Logout) */}
+            <section className="rounded-[24px] p-4 bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_6px_24px_-10px_rgba(6,78,59,0.08)] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              <button
+                type="button"
+                data-testid="more-menu-theme-toggle-btn"
+                onClick={toggleDarkMode}
+                className="min-h-[48px] px-4 rounded-2xl bg-[#FFFBF2] dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center justify-between gap-2 cursor-pointer whitespace-nowrap"
+              >
+                <span className="flex items-center gap-2">
+                  {darkMode ? (
+                    <Sun className="w-4 h-4 text-amber-500 shrink-0" />
+                  ) : (
+                    <Moon className="w-4 h-4 text-[#064E3B] shrink-0" />
+                  )}
+                  <span>{lang === 'bn' ? 'থিম' : 'Theme'}</span>
+                </span>
+                <span className="text-xs font-extrabold text-[#059669] dark:text-emerald-300">
+                  {darkMode
+                    ? lang === 'bn'
+                      ? 'ডার্ক'
+                      : 'Dark'
+                    : lang === 'bn'
+                      ? 'লাইট'
+                      : 'Light'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="more-desktop-share-app-btn"
+                onClick={() => setIsShareModalOpen(true)}
+                className="min-h-[48px] px-4 rounded-2xl bg-teal-50/90 hover:bg-teal-100/90 dark:bg-teal-950/50 border border-teal-200/80 dark:border-teal-800/70 text-teal-800 dark:text-teal-200 text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Share2 className="w-4 h-4 shrink-0" />
+                <span>{lang === 'bn' ? 'অ্যাপ শেয়ার' : 'Share App'}</span>
+              </button>
+
+              <div className="flex items-center">
+                <PWAInstallButton lang={lang} variant="menu-item" />
+              </div>
+
+              <button
+                type="button"
+                data-testid="more-menu-logout-btn"
+                onClick={() => setIsLogoutConfirmOpen(true)}
+                className="min-h-[48px] px-4 rounded-2xl bg-red-50 hover:bg-red-100 dark:bg-red-950/40 border border-red-200/80 dark:border-red-800/70 text-red-700 dark:text-red-300 text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <LogOut className="w-4 h-4 shrink-0" />
                 <span>{lang === 'bn' ? 'লগআউট' : 'Logout'}</span>
               </button>
-            </div>
+            </section>
           </div>
-        </div>
-      )}
+        )}
 
       {notice && (
         <div
@@ -1195,854 +983,36 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
         </div>
       )}
 
-      {/* 1. WORKER PROFILE SUBVIEW */}
+      {/* 1. WORKER PROFILE SUBVIEW (WOW v2) */}
       {activeSubView === 'profile' && (
-        <div className="space-y-4">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 space-y-6">
-          <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800 whitespace-nowrap overflow-hidden">
-            <div className="flex items-center gap-2.5 min-w-0 truncate">
-              {/* User Profile Photo Avatar */}
-              <div
-                data-testid="profile-user-avatar-box"
-                className="relative w-10 h-10 sm:w-11 sm:h-11 rounded-full overflow-hidden border-2 border-emerald-500/80 dark:border-emerald-400 bg-emerald-50 dark:bg-emerald-950/80 flex items-center justify-center shrink-0 shadow-2xs"
-              >
-                {profile.photoUrl || user?.photoURL ? (
-                  <img
-                    src={profile.photoUrl || user?.photoURL || ''}
-                    alt={profile.fullName || 'প্রোফাইল ছবি'}
-                    data-testid="profile-user-photo-img"
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <span
-                    data-testid="profile-user-photo-fallback"
-                    className="text-sm font-extrabold text-emerald-800 dark:text-emerald-200"
-                  >
-                    {(profile.fullName || user?.displayName || 'শ্র').trim().charAt(0)}
-                  </span>
-                )}
-              </div>
-
-              <div className="min-w-0 flex-1 truncate">
-                <h2
-                  data-testid="worker-profile-heading"
-                  className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5 truncate"
-                >
-                  <UserCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
-                  <span className="truncate">
-                    {profile.fullName ||
-                      user?.displayName ||
-                      (lang === 'bn' ? 'প্রোফাইল' : 'Profile')}
-                  </span>
-                </h2>
-                {user?.email && !user.email.endsWith('@shromiksathi.app') && (
-                  <p
-                    data-testid="worker-profile-email"
-                    className="text-[11px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 truncate mt-0.5"
-                  >
-                    {user.email}
-                  </p>
-                )}
-              </div>
-            </div>
-
-            {/* Profile Photo Controls & Profile Edit Icon Button */}
-            <div className="flex items-center gap-2 shrink-0 whitespace-nowrap">
-              <label
-                data-testid="profile-photo-upload-label"
-                title={
-                  lang === 'bn'
-                    ? profile.photoUrl
-                      ? 'ছবি পরিবর্তন করুন'
-                      : 'প্রোফাইল ছবি যুক্ত করুন'
-                    : 'Upload/Change Photo'
-                }
-                className="min-h-[36px] w-[36px] flex items-center justify-center rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 border border-emerald-200/80 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 cursor-pointer transition-colors shrink-0"
-              >
-                <Camera className="w-4 h-4 shrink-0" />
-                <input
-                  data-testid="profile-photo-upload-input"
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  onChange={handleProfilePhotoUpload}
-                  className="hidden"
-                />
-              </label>
-
-              {profile.photoUrl && (
-                <button
-                  type="button"
-                  data-testid="profile-photo-remove-btn"
-                  onClick={handleRemoveProfilePhoto}
-                  title={lang === 'bn' ? 'ছবি মুছুন' : 'Remove Photo'}
-                  className="min-h-[36px] w-[36px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-600 dark:text-rose-400 transition-colors shrink-0 cursor-pointer"
-                >
-                  <Trash2 className="w-4 h-4 shrink-0" />
-                </button>
-              )}
-
-              <button
-                type="button"
-                data-testid="edit-worker-profile-btn"
-                onClick={() => setEditingSection(editingSection === 'personal' ? null : 'personal')}
-                title={lang === 'bn' ? 'প্রোফাইল এডিট করুন' : 'Edit Profile'}
-                className="min-h-[36px] w-[36px] flex items-center justify-center rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white transition-colors cursor-pointer shadow-2xs shrink-0"
-              >
-                <Edit2 className="w-4 h-4 shrink-0" />
-              </button>
-            </div>
-          </div>
-
-          <div className="space-y-6">
-            {/* SECTION 1: PERSONAL INFORMATION */}
-            <div className="p-4 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  {lang === 'bn' ? 'ব্যক্তিগত তথ্য' : 'Personal Information'}
-                </h3>
-                {editingSection !== 'personal' ? (
-                  <button
-                    type="button"
-                    data-testid="edit-personal-section-btn"
-                    onClick={() => setEditingSection('personal')}
-                    className="text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <Edit2 className="w-3.5 h-3.5" />
-                    <span>{lang === 'bn' ? 'এডিট করুন' : 'Edit'}</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setEditingSection(null)}
-                    className="text-xs font-semibold text-slate-500 hover:text-slate-700 dark:text-slate-400 cursor-pointer"
-                  >
-                    {lang === 'bn' ? 'বাতিল' : 'Cancel'}
-                  </button>
-                )}
-              </div>
-
-              {editingSection === 'personal' ? (
-                <form onSubmit={handleSavePersonal} className="space-y-4">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        {lang === 'bn' ? 'পূর্ণ নাম' : 'Full Name'}
-                      </label>
-                      <input
-                        type="text"
-                        value={fullName}
-                        onChange={(e) => setFullName(e.target.value)}
-                        className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm font-medium"
-                        required
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        {lang === 'bn' ? 'মোবাইল নম্বর' : 'Phone Number'}
-                      </label>
-                      <input
-                        type="text"
-                        value={phone}
-                        onChange={(e) => setPhone(e.target.value)}
-                        className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm tabular-nums"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        {lang === 'bn' ? 'জরুরি যোগাযোগ' : 'Emergency Contact'}
-                      </label>
-                      <input
-                        type="text"
-                        value={emergencyContact}
-                        onChange={(e) => setEmergencyContact(e.target.value)}
-                        className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm tabular-nums"
-                      />
-                    </div>
-                    <div className="sm:col-span-2 lg:col-span-3">
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        {lang === 'bn' ? 'বর্তমান ঠিকানা' : 'Present Address'}
-                      </label>
-                      <input
-                        type="text"
-                        value={address}
-                        onChange={(e) => setAddress(e.target.value)}
-                        className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm font-medium"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-end gap-2.5 pt-2">
-                    <button
-                      type="button"
-                      onClick={() => setEditingSection(null)}
-                      className="min-h-[40px] px-4 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                    >
-                      {lang === 'bn' ? 'বাতিল' : 'Cancel'}
-                    </button>
-                    <button
-                      type="submit"
-                      data-testid="save-personal-section-btn"
-                      className="min-h-[40px] px-5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-semibold shadow-xs cursor-pointer"
-                    >
-                      {lang === 'bn' ? 'সংরক্ষণ করুন' : 'Save Personal Info'}
-                    </button>
-                  </div>
-                </form>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 bg-white dark:bg-slate-800/80 rounded-xl p-3.5 border border-slate-200/80 dark:border-slate-700/70">
-                  <div>
-                    <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                      {lang === 'bn' ? 'পূর্ণ নাম' : 'Full Name'}
-                    </span>
-                    <p className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">
-                      {profile.fullName || user?.displayName || fullName || '—'}
-                    </p>
-                    {user?.email && !user.email.endsWith('@shromiksathi.app') && (
-                      <p className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                        {user.email}
-                      </p>
-                    )}
-                  </div>
-                  <div>
-                    <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                      {lang === 'bn' ? 'মোবাইল নম্বর' : 'Phone Number'}
-                    </span>
-                    <p className="text-sm font-bold text-slate-900 dark:text-white mt-0.5 tabular-nums">
-                      {phone || '—'}
-                    </p>
-                  </div>
-                  <div>
-                    <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                      {lang === 'bn' ? 'জরুরি যোগাযোগ' : 'Emergency Contact'}
-                    </span>
-                    <p className="text-sm font-bold text-slate-900 dark:text-white mt-0.5 tabular-nums">
-                      {emergencyContact || '—'}
-                    </p>
-                  </div>
-                  <div className="sm:col-span-2 lg:col-span-3 pt-2 border-t border-slate-200/60 dark:border-slate-700/60">
-                    <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                      {lang === 'bn' ? 'বর্তমান ঠিকানা' : 'Present Address'}
-                    </span>
-                    <p className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">
-                      {address || '—'}
-                    </p>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-          </div>
-
-          <div className="-mx-3 px-4 sm:mx-0 sm:px-0">
-            <LoginSecurityCard />
-          </div>
-
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 space-y-6">
-          <div className="space-y-6">
-            {/* SECTION 2: JOB & DESIGNATION DETAILS */}
-            <div className="p-4 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  {lang === 'bn' ? 'চাকরির পদবী ও বিবরণ' : 'Designation & Employment Details'}
-                </h3>
-                {editingSection !== 'job' ? (
-                  <button
-                    type="button"
-                    data-testid="edit-job-section-btn"
-                    onClick={() => setEditingSection('job')}
-                    className="text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <Edit2 className="w-3.5 h-3.5" />
-                    <span>{lang === 'bn' ? 'এডিট করুন' : 'Edit'}</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setEditingSection(null)}
-                    className="text-xs font-semibold text-slate-500 hover:text-slate-700 dark:text-slate-400 cursor-pointer"
-                  >
-                    {lang === 'bn' ? 'বাতিল' : 'Cancel'}
-                  </button>
-                )}
-              </div>
-
-              {editingSection === 'job' ? (
-                <form onSubmit={handleSaveJob} className="space-y-4">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        {lang === 'bn' ? 'কারখানার নাম' : 'Factory Name'}
-                      </label>
-                      <input
-                        type="text"
-                        data-testid="profile-factory-name-input"
-                        value={factoryName}
-                        onChange={(e) => setFactoryName(e.target.value)}
-                        className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm font-medium"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        {lang === 'bn' ? 'এলাকা / শাখা' : 'Area / Branch'}
-                      </label>
-                      <input
-                        type="text"
-                        data-testid="profile-factory-branch-input"
-                        value={factoryBranch}
-                        onChange={(e) => setFactoryBranch(e.target.value)}
-                        className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm font-medium"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        {lang === 'bn' ? 'সেকশন / লাইন' : 'Department / Line'}
-                      </label>
-                      <input
-                        type="text"
-                        data-testid="profile-department-input"
-                        value={department}
-                        onChange={(e) => setDepartment(e.target.value)}
-                        className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm font-medium"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        {lang === 'bn' ? 'পদবী' : 'Designation'}
-                      </label>
-                      <input
-                        type="text"
-                        value={designation}
-                        onChange={(e) => setDesignation(e.target.value)}
-                        className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm font-medium"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        {lang === 'bn' ? 'কার্ড / আইডি নম্বর' : 'Employee ID'}
-                      </label>
-                      <input
-                        type="text"
-                        value={employeeId}
-                        onChange={(e) => setEmployeeId(e.target.value)}
-                        className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm font-medium"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        {lang === 'bn' ? 'চাকরির ধরন' : 'Employment Type'}
-                      </label>
-                      <select
-                        value={employmentType}
-                        onChange={(e) => setEmploymentType(e.target.value as EmploymentType)}
-                        className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm font-medium"
-                      >
-                        <option value="permanent">{lang === 'bn' ? 'স্থায়ী' : 'Permanent'}</option>
-                        <option value="probation">{lang === 'bn' ? 'শিক্ষানবিশ' : 'Probation'}</option>
-                        <option value="contractual">{lang === 'bn' ? 'চুক্তিভিত্তিক' : 'Contractual'}</option>
-                        <option value="piece_rate">{lang === 'bn' ? 'পিস রেট' : 'Piece Rate'}</option>
-                        <option value="helper">{lang === 'bn' ? 'হেল্পার' : 'Helper'}</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        {lang === 'bn' ? 'যোগদানের তারিখ' : 'Joining Date'}
-                      </label>
-                      <DateInputDMY
-                        dataTestId="profile-joining-date-input"
-                        value={joiningDate}
-                        lang={lang}
-                        onChange={setJoiningDate}
-                        className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        {lang === 'bn' ? 'বেতন গ্রেড' : 'Salary Grade'}
-                      </label>
-                      <input
-                        type="text"
-                        value={salaryGrade}
-                        onChange={(e) => setSalaryGrade(e.target.value)}
-                        className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm font-medium"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-end gap-2.5 pt-2">
-                    <button
-                      type="button"
-                      onClick={() => setEditingSection(null)}
-                      className="min-h-[40px] px-4 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                    >
-                      {lang === 'bn' ? 'বাতিল' : 'Cancel'}
-                    </button>
-                    <button
-                      type="submit"
-                      data-testid="save-job-section-btn"
-                      className="min-h-[40px] px-5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-semibold shadow-xs cursor-pointer"
-                    >
-                      {lang === 'bn' ? 'সংরক্ষণ করুন' : 'Save Job Details'}
-                    </button>
-                  </div>
-                </form>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 bg-white dark:bg-slate-800/80 rounded-xl p-3.5 border border-slate-200/80 dark:border-slate-700/70">
-                  <div>
-                    <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                      {lang === 'bn' ? 'কারখানার নাম' : 'Factory Name'}
-                    </span>
-                    <p className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">
-                      {factoryName || '—'}
-                    </p>
-                  </div>
-                  <div>
-                    <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                      {lang === 'bn' ? 'এলাকা / শাখা' : 'Area / Branch'}
-                    </span>
-                    <p className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">
-                      {factoryBranch || '—'}
-                    </p>
-                  </div>
-                  <div>
-                    <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                      {lang === 'bn' ? 'সেকশন / লাইন' : 'Department / Line'}
-                    </span>
-                    <p className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">
-                      {department || '—'}
-                    </p>
-                  </div>
-                  <div>
-                    <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                      {lang === 'bn' ? 'পদবী' : 'Designation'}
-                    </span>
-                    <p className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">
-                      {designation || '—'}
-                    </p>
-                  </div>
-                  <div>
-                    <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                      {lang === 'bn' ? 'কার্ড / আইডি নম্বর' : 'Employee ID'}
-                    </span>
-                    <p className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">
-                      {employeeId || '—'}
-                    </p>
-                  </div>
-                  <div>
-                    <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                      {lang === 'bn' ? 'চাকরির ধরন' : 'Employment Type'}
-                    </span>
-                    <p className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">
-                      {getEmploymentTypeLabel(employmentType)}
-                    </p>
-                  </div>
-                  <div>
-                    <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                      {lang === 'bn' ? 'যোগদানের তারিখ' : 'Joining Date'}
-                    </span>
-                    <p className="text-sm font-bold text-slate-900 dark:text-white mt-0.5 tabular-nums">
-                      {joiningDate ? formatDateSlashDMY(joiningDate, lang) : '—'}
-                    </p>
-                    {joiningDate && (
-                      <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 mt-0.5">
-                        {lang === 'bn'
-                          ? profileTenure.formattedTenureBn
-                          : profileTenure.formattedTenureEn}
-                      </p>
-                    )}
-                  </div>
-                  <div>
-                    <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                      {lang === 'bn' ? 'বেতন গ্রেড' : 'Salary Grade'}
-                    </span>
-                    <p className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">
-                      {salaryGrade || '—'}
-                    </p>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* SECTION 3: SALARY & ALLOWANCE SETUP */}
-            <div className="p-4 rounded-xl border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/30 dark:bg-emerald-950/20 space-y-4">
-              <div
-                data-testid="profile-salary-header-row"
-                className="flex items-center justify-between gap-2"
-              >
-                <h3
-                  data-testid="profile-salary-title"
-                  className="text-sm font-bold text-slate-900 dark:text-white"
-                >
-                  {lang === 'bn' ? 'বেতন ও ভাতার হিসাব' : 'Salary Structure'}
-                </h3>
-                {editingSection !== 'salary' ? (
-                  <button
-                    type="button"
-                    data-testid="edit-salary-section-btn"
-                    onClick={() => setEditingSection('salary')}
-                    className="text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <Edit2 className="w-3.5 h-3.5" />
-                    <span>{lang === 'bn' ? 'এডিট করুন' : 'Edit'}</span>
-                  </button>
-                ) : (
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      data-testid="profile-auto-split-gross-btn"
-                      onClick={handleAutoSplitGross}
-                      className="min-h-[30px] px-2.5 py-1 rounded-xl bg-emerald-100 hover:bg-emerald-200 dark:bg-emerald-900/60 border border-emerald-300 dark:border-emerald-700 text-emerald-900 dark:text-emerald-200 text-xs font-semibold whitespace-nowrap transition-colors"
-                    >
-                      {lang === 'bn'
-                        ? 'মোট বেতন থেকে অটো হিসাব'
-                        : 'Auto-Calculate Basic'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setEditingSection(null)}
-                      className="text-xs font-semibold text-slate-500 hover:text-slate-700 dark:text-slate-400 cursor-pointer"
-                    >
-                      {lang === 'bn' ? 'বাতিল' : 'Cancel'}
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {editingSection === 'salary' ? (
-                <form onSubmit={handleSaveSalary} className="space-y-4">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        {lang === 'bn' ? 'মোট বেতন' : 'Gross Salary'}
-                      </label>
-                      <input
-                        type="number"
-                        value={grossSalary}
-                        onChange={(e) => setGrossSalary(Number(e.target.value) || 0)}
-                        className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm font-bold tabular-nums"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        {lang === 'bn' ? 'মূল বেতন' : 'Basic Salary'}
-                      </label>
-                      <input
-                        type="number"
-                        value={basicSalary}
-                        onChange={(e) => setBasicSalary(Number(e.target.value) || 0)}
-                        className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm font-bold text-emerald-700 dark:text-emerald-400 tabular-nums"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        {lang === 'bn' ? 'বাড়ি ভাড়া ভাতা' : 'House Rent'}
-                      </label>
-                      <input
-                        type="number"
-                        value={houseRentAllowance}
-                        onChange={(e) => setHouseRentAllowance(Number(e.target.value) || 0)}
-                        className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm tabular-nums font-medium"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        {lang === 'bn' ? 'চিকিৎসা ভাতা' : 'Medical Allowance'}
-                      </label>
-                      <input
-                        type="number"
-                        value={medicalAllowance}
-                        onChange={(e) => setMedicalAllowance(Number(e.target.value) || 0)}
-                        className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm tabular-nums font-medium"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        {lang === 'bn' ? 'যাতায়াত ও খাদ্য ভাতা' : 'Transport & Food'}
-                      </label>
-                      <input
-                        type="number"
-                        value={transportAllowance + foodAllowance}
-                        onChange={(e) => {
-                          const total = Number(e.target.value) || 0;
-                          setTransportAllowance(Math.min(450, total));
-                          setFoodAllowance(Math.max(0, total - Math.min(450, total)));
-                        }}
-                        className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm tabular-nums font-medium"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        {lang === 'bn' ? 'হাজিরা বোনাস' : 'Attendance Bonus'}
-                      </label>
-                      <input
-                        type="number"
-                        value={attendanceBonus}
-                        onChange={(e) => setAttendanceBonus(Number(e.target.value) || 0)}
-                        className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm tabular-nums font-medium"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        {lang === 'bn' ? 'ওভারটাইম ঘণ্টা প্রতি হার (৳)' : 'Hourly OT Rate (৳)'}
-                      </label>
-                      <input
-                        type="number"
-                        step="0.01"
-                        data-testid="profile-ot-rate-input"
-                        value={otCustomHourlyRate}
-                        onChange={(e) => setOtCustomHourlyRate(Number(e.target.value) || 0)}
-                        className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm tabular-nums font-bold text-emerald-700 dark:text-emerald-400"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-end gap-2.5 pt-2">
-                    <button
-                      type="button"
-                      onClick={() => setEditingSection(null)}
-                      className="min-h-[40px] px-4 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                    >
-                      {lang === 'bn' ? 'বাতিল' : 'Cancel'}
-                    </button>
-                    <button
-                      type="submit"
-                      data-testid="save-salary-section-btn"
-                      className="min-h-[40px] px-5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-semibold shadow-xs cursor-pointer"
-                    >
-                      {lang === 'bn' ? 'সংরক্ষণ করুন' : 'Save Salary Setup'}
-                    </button>
-                  </div>
-                </form>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 bg-white dark:bg-slate-800/80 rounded-xl p-3.5 border border-emerald-200/60 dark:border-emerald-900/40">
-                  <div>
-                    <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                      {lang === 'bn' ? 'মোট বেতন' : 'Gross Salary'}
-                    </span>
-                    <p className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white mt-0.5 tabular-nums">
-                      {formatBDT(grossSalary, lang)}
-                    </p>
-                  </div>
-                  <div>
-                    <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                      {lang === 'bn' ? 'মূল বেতন' : 'Basic Salary'}
-                    </span>
-                    <p className="text-sm sm:text-base font-extrabold text-emerald-700 dark:text-emerald-400 mt-0.5 tabular-nums">
-                      {formatBDT(basicSalary, lang)}
-                    </p>
-                  </div>
-                  <div>
-                    <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                      {lang === 'bn' ? 'বাড়ি ভাড়া ভাতা' : 'House Rent'}
-                    </span>
-                    <p className="text-sm font-bold text-slate-900 dark:text-white mt-0.5 tabular-nums">
-                      {formatBDT(houseRentAllowance, lang)}
-                    </p>
-                  </div>
-                  <div>
-                    <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                      {lang === 'bn' ? 'চিকিৎসা ভাতা' : 'Medical Allowance'}
-                    </span>
-                    <p className="text-sm font-bold text-slate-900 dark:text-white mt-0.5 tabular-nums">
-                      {formatBDT(medicalAllowance, lang)}
-                    </p>
-                  </div>
-                  <div>
-                    <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                      {lang === 'bn' ? 'যাতায়াত ও খাদ্য ভাতা' : 'Transport & Food'}
-                    </span>
-                    <p className="text-sm font-bold text-slate-900 dark:text-white mt-0.5 tabular-nums">
-                      {formatBDT(transportAllowance + foodAllowance, lang)}
-                    </p>
-                  </div>
-                  <div>
-                    <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                      {lang === 'bn' ? 'হাজিরা বোনাস' : 'Attendance Bonus'}
-                    </span>
-                    <p className="text-sm font-bold text-slate-900 dark:text-white mt-0.5 tabular-nums">
-                      {formatBDT(attendanceBonus, lang)}
-                    </p>
-                  </div>
-                  <div>
-                    <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                      {lang === 'bn' ? 'ওভারটাইম ঘণ্টা প্রতি হার' : 'Hourly OT Rate'}
-                    </span>
-                    <p className="text-sm font-bold text-emerald-700 dark:text-emerald-400 mt-0.5 tabular-nums">
-                      {formatBDT(
-                        otCustomHourlyRate > 0
-                          ? otCustomHourlyRate
-                          : Math.round(((basicSalary / 208) * 2) * 100) / 100,
-                        lang,
-                        true
-                      )}
-                    </p>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* ANDROID APP & LIVE CLOUD SYNC CARD (অ্যান্ড্রয়েড ও ক্লাউড সংযোগ তথ্য) */}
-            <div
-              data-testid="android-cloud-sync-info-card"
-              className="p-4 rounded-xl border border-emerald-200/90 dark:border-emerald-800/80 bg-gradient-to-br from-emerald-50/70 via-white to-slate-50 dark:from-emerald-950/30 dark:via-slate-900/60 dark:to-slate-900 space-y-3.5 shadow-2xs"
-            >
-              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 pb-2 border-b border-emerald-100 dark:border-emerald-900/40">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-xs">
-                    <Smartphone className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5 flex-wrap">
-                      <span>{lang === 'bn' ? 'মোবাইল অ্যাপ (PWA) ও ক্লাউড সংযোগ' : 'Mobile App (PWA) & Cloud Sync'}</span>
-                      <span
-                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold flex items-center gap-1 ${
-                          headerSyncMeta.mode === 'synced'
-                            ? 'bg-emerald-100 dark:bg-emerald-900/80 text-emerald-800 dark:text-emerald-300'
-                            : headerSyncMeta.mode === 'offline'
-                            ? 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-                            : 'bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-300'
-                        }`}
-                      >
-                        <CheckCircle2 className="w-3 h-3 shrink-0" />
-                        <span>{headerSyncMeta.label}</span>
-                      </span>
-                    </h3>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {lang === 'bn'
-                        ? 'অনলাইনে থাকলে যেকোনো এন্ট্রি স্বয়ংক্রিয়ভাবে ক্লাউডে সিঙ্ক হয়; অফলাইনে থাকলে ডিভাইসে সংরক্ষিত থাকে'
-                        : 'Automatically syncs to cloud when online and safely queues offline entries on your device'}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2 self-start sm:self-auto">
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      setIsManualSyncing(true);
-                      try {
-                        await syncOfflineDataToCloud(true);
-                        setNotice(
-                          lang === 'bn'
-                            ? 'ক্লাউডের সাথে সকল ডাটা সফলভাবে সিঙ্ক হয়েছে!'
-                            : 'All records synced successfully with Firebase cloud!'
-                        );
-                      } catch {
-                        // handled
-                      } finally {
-                        setIsManualSyncing(false);
-                      }
-                    }}
-                    disabled={isManualSyncing}
-                    className="px-2.5 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-white dark:bg-slate-800 text-xs font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-slate-700 inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${isManualSyncing ? 'animate-spin' : ''}`} />
-                    <span>{isManualSyncing ? (lang === 'bn' ? 'সিঙ্ক হচ্ছে...' : 'Syncing...') : (lang === 'bn' ? 'ডাটা সিঙ্ক করুন' : 'Sync Now')}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const liveUrl = window.location.origin;
-                      navigator.clipboard?.writeText(liveUrl);
-                      setCopiedLink(true);
-                      setTimeout(() => setCopiedLink(false), 2500);
-                      setNotice(
-                        lang === 'bn'
-                          ? 'অ্যাপের লাইভ লিংক কপি করা হয়েছে!'
-                          : 'Live app link copied to clipboard!'
-                      );
-                    }}
-                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
-                  >
-                    {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                    <span>{copiedLink ? (lang === 'bn' ? 'কপি হয়েছে' : 'Copied') : (lang === 'bn' ? 'লিংক কপি' : 'Copy Link')}</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Status Points */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
-                <div className="p-2.5 rounded-lg bg-white/80 dark:bg-slate-800/60 border border-slate-200/60 dark:border-slate-700/60">
-                  <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
-                    {lang === 'bn' ? 'ক্লাউড ডাটাবেজ' : 'Cloud Database'}
-                  </span>
-                  <p className="font-bold text-emerald-700 dark:text-emerald-400 mt-0.5 flex items-center gap-1 truncate">
-                    <Cloud className="w-3.5 h-3.5 shrink-0" />
-                    <span>{headerSyncMeta.mode === 'offline' ? (lang === 'bn' ? 'অফলাইন লোকাল মোড' : 'Offline Local Mode') : 'Google Firebase লাইভ'}</span>
-                  </p>
-                </div>
-
-                <div className="p-2.5 rounded-lg bg-white/80 dark:bg-slate-800/60 border border-slate-200/60 dark:border-slate-700/60">
-                  <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
-                    {lang === 'bn' ? 'লগইন অ্যাকাউন্ট' : 'Active Account'}
-                  </span>
-                  <p className="font-bold text-slate-800 dark:text-slate-200 mt-0.5 truncate">
-                    {user?.email || profile.userId || (lang === 'bn' ? 'লগইন করা নেই' : 'Not Logged In')}
-                  </p>
-                </div>
-
-                <div className="p-2.5 rounded-lg bg-white/80 dark:bg-slate-800/60 border border-slate-200/60 dark:border-slate-700/60">
-                  <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
-                    {lang === 'bn' ? 'সিঙ্ক অবস্থা' : 'Sync Status'}
-                  </span>
-                  <p className="font-bold text-slate-800 dark:text-slate-200 mt-0.5 flex items-center gap-1">
-                    {offlinePendingCount > 0 ? (
-                      <span className="text-amber-600 dark:text-amber-400">
-                        {lang === 'bn'
-                          ? `${offlinePendingCount} টি ডাটা অপেক্ষারত`
-                          : `${offlinePendingCount} pending writes`}
-                      </span>
-                    ) : (
-                      <span
-                        className={`flex items-center gap-1 ${
-                          headerSyncMeta.mode === 'synced'
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : 'text-amber-600 dark:text-amber-400'
-                        }`}
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>{headerSyncMeta.label}</span>
-                      </span>
-                    )}
-                  </p>
-                </div>
-              </div>
-
-              {/* Step-by-step Guide on how Android gets the app/updates */}
-              <div className="p-3 rounded-xl bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-100 dark:border-emerald-900/40 text-[11px] sm:text-xs text-slate-600 dark:text-slate-300 space-y-1.5 leading-relaxed">
-                <p className="font-bold text-emerald-800 dark:text-emerald-300">
-                  {lang === 'bn' ? '📌 অ্যান্ড্রয়েড ফোনে অ্যাপ ইনস্টল ও আপডেট করার নিয়ম:' : '📌 How to install & update on Android:'}
-                </p>
-                <ul className="list-disc pl-4 space-y-1 text-slate-600 dark:text-slate-300">
-                  <li>
-                    {lang === 'bn'
-                      ? 'Chrome ব্রাউজারে উপরে ডানপাশের মেনু (⋮) থেকে "Add to Home screen" বা "অ্যাপ ইনস্টল করুন" চাপলে ফোনের হোম স্ক্রিনে অ্যাপ আইকন যুক্ত হবে।'
-                      : 'Open Chrome menu (⋮) and tap "Add to Home screen" or "Install App" to install the mobile PWA.'}
-                  </li>
-                  <li>
-                    {lang === 'bn'
-                      ? 'আপনার ফোন ও অন্য ডিভাইসে একই ইমেইল/জিমেইল দিয়ে লগইন করলে সকল হাজিরা, ওভারটাইম ও বেতনের হিসাব স্বয়ংক্রিয়ভাবে সিঙ্ক হবে।'
-                      : 'Sign in with the exact same Gmail/email on both devices for real-time cloud data sync.'}
-                  </li>
-                </ul>
-              </div>
-            </div>
-          </div>
-        </div>
-        </div>
+        <ProfileViewV2
+          onOpenSubView={onChangeSubView}
+          onRequestLogout={() => setIsLogoutConfirmOpen(true)}
+          onPhotoUpload={handleProfilePhotoUpload}
+          onPhotoRemove={handleRemoveProfilePhoto}
+          onShowNotice={setNotice}
+        />
       )}
 
-      {/* 2. GARMENT & CONTACT BOOK SUBVIEW */}
+      {/* 2. MERGED CONTACTS & FACTORY/SHIFT SUBVIEW */}
       {activeSubView === 'contacts' && (
         <Suspense fallback={<div className="py-12 text-center text-xs font-semibold text-slate-500">লোড হচ্ছে...</div>}>
-          <GarmentContactBookView />
+          <ContactsFactoryView
+            initialSubTab={contactsFactorySubTab}
+            onSubTabChange={(sub) => onChangeContactsFactorySubTab?.(sub)}
+            onShowNotice={setNotice}
+          />
         </Suspense>
       )}
 
-      {/* 3. FACTORY & SHIFT SETTINGS + PREVIOUS GARMENTS CAREER HISTORY SUBVIEW */}
+      {/* 3. FACTORY ENTRY REDIRECTS TO MERGED SCREEN ON FACTORY SUB-TAB */}
       {activeSubView === 'factory' && (
         <Suspense fallback={<div className="py-12 text-center text-xs font-semibold text-slate-500">লোড হচ্ছে...</div>}>
-          <FactoryShiftCareerView onShowNotice={setNotice} />
+          <ContactsFactoryView
+            initialSubTab="factory"
+            onSubTabChange={(sub) => onChangeContactsFactorySubTab?.(sub)}
+            onShowNotice={setNotice}
+          />
         </Suspense>
       )}
 
@@ -2064,168 +1034,58 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
         </div>
       )}
       {/* 2. PRIVATE DOCUMENT VAULT */}
-      {activeSubView === 'documents' && (
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-          <div className="xl:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4 self-start">
-            <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
-              <FolderLock className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-              <span>
-                {lang === 'bn' ? 'ব্যক্তিগত ডকুমেন্ট ভল্টে যোগ করুন' : 'Add to Private Document Vault'}
-              </span>
-            </h2>
+      {activeSubView === 'documents' && <DocumentVaultView />}
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                {lang === 'bn' ? 'নথির শিরোনাম' : 'Document Title'}
-              </label>
-              <input
-                type="text"
-                value={docTitle}
-                onChange={(e) => setDocTitle(e.target.value)}
-                placeholder={
-                  lang === 'bn' ? 'যেমন: নিয়োগপত্র বা আইডি কার্ড' : 'e.g. Appointment Letter'
-                }
-                className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 text-sm"
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  {lang === 'bn' ? 'ধরন (Category)' : 'Category'}
-                </label>
-                <select
-                  value={docCategory}
-                  onChange={(e) => setDocCategory(e.target.value as DocumentCategory)}
-                  className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm"
-                >
-                  <option value="id_card">{lang === 'bn' ? 'পরিচয়পত্র (ID Card)' : 'ID Card'}</option>
-                  <option value="appointment_letter">
-                    {lang === 'bn' ? 'নিয়োগপত্র (Appointment Letter)' : 'Appointment Letter'}
-                  </option>
-                  <option value="payslip">{lang === 'bn' ? 'পে-স্লিপ (Payslip)' : 'Payslip'}</option>
-                  <option value="increment_letter">
-                    {lang === 'bn' ? 'ইনক্রিমেন্ট লেটার' : 'Increment Letter'}
-                  </option>
-                  <option value="leave_approval">
-                    {lang === 'bn' ? 'ছুটির অনুমোদনপত্র' : 'Leave Approval'}
-                  </option>
-                  <option value="other">{lang === 'bn' ? 'অন্যান্য' : 'Other'}</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  {lang === 'bn' ? 'ইস্যু তারিখ' : 'Issue Date'}
-                </label>
-                <DateInputDMY
-                  value={docIssueDate}
-                  lang={lang}
-                  onChange={setDocIssueDate}
-                  className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                {lang === 'bn' ? 'নোট (ঐচ্ছিক)' : 'Notes'}
-              </label>
-              <input
-                type="text"
-                value={docNotes}
-                onChange={(e) => setDocNotes(e.target.value)}
-                className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 text-sm"
-              />
-            </div>
-
-            <label className="w-full min-h-[48px] rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors">
-              <Upload className="w-4 h-4" />
-              <span>
-                {lang === 'bn' ? 'ফাইল নির্বাচন ও সংরক্ষণ করুন' : 'Select & Upload File'}
-              </span>
-              <input
-                type="file"
-                accept="image/png,image/jpeg,image/webp,application/pdf"
-                onChange={handleFileUpload}
-                className="hidden"
-              />
-            </label>
-          </div>
-
-          <div className="xl:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5">
-            <h3 className="text-base font-bold text-slate-900 dark:text-white pb-3 border-b border-slate-100 dark:border-slate-800">
-              {lang === 'bn' ? 'সংরক্ষিত ব্যক্তিগত কাগজপত্র' : 'Saved Private Documents'}
-            </h3>
-
-            {documents.filter((d) => !isInternalTrackerVaultDoc(d)).length === 0 ? (
-              <p className="py-10 text-center text-xs text-slate-500">
-                {lang === 'bn' ? 'কোনো ডকুমেন্ট সংরক্ষিত নেই।' : 'No documents stored yet.'}
-              </p>
-            ) : (
-              <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                {documents
-                  .filter((d) => !isInternalTrackerVaultDoc(d))
-                  .map((d) => (
-                  <div
-                    key={d.id}
-                    className="py-3.5 flex items-center justify-between gap-3"
-                  >
-                    <div>
-                      <p className="text-sm font-bold text-slate-900 dark:text-white">
-                        {d.title}
-                      </p>
-                      <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                        {d.fileName} · {Math.round(d.fileSize / 1024)} KB ·{' '}
-                        {formatDateReadable(d.issueDate, lang)}
-                      </p>
-                      {d.notes && <p className="text-xs text-slate-600 mt-1">{d.notes}</p>}
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      {d.fileData && (
-                        <a
-                          href={d.fileData}
-                          download={d.fileName}
-                          className="min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>{lang === 'bn' ? 'ডাউনলোড' : 'Download'}</span>
-                        </a>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => deleteVaultDocument(d.id)}
-                        aria-label={`Delete document ${d.title}`}
-                        className="min-h-[38px] min-w-[38px] rounded-xl flex items-center justify-center text-slate-400 hover:text-red-600"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
+      {/* 3. REPORTS (read-only analytics — Backup & Edit History moved once to Settings) */}
+      {activeSubView === 'reports' && (
+        <Suspense fallback={<div className="py-12 text-center text-xs font-semibold text-slate-500">লোড হচ্ছে...</div>}>
+          <ReportsView
+            onExportCSV={handleExportCSV}
+            onOpenAttendance={(targetDateISO) => onNavigateTab?.('attendance', undefined, targetDateISO)}
+          />
+        </Suspense>
       )}
 
-      {/* 3. REPORTS, EXPORTS, NON-DESTRUCTIVE BACKUP & DATA EDITING HISTORY RECOVERY */}
-      {activeSubView === 'reports' && (
-        <div className="space-y-6">
-          <Suspense fallback={<div className="py-12 text-center text-xs font-semibold text-slate-500">লোড হচ্ছে...</div>}>
-            <ReportsView onExportCSV={handleExportCSV} />
-          </Suspense>
+      {/* 3B. SETTINGS & BACKUP (single home for JSON backup, restore & edit history recovery) */}
+      {activeSubView === 'settings' && (
+        <div data-testid="settings-backup-view" className="ss-split-main">
+          <section className="lg:hidden rounded-[24px] p-5 bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 space-y-4">
+            <h2 className="text-base font-bold text-slate-900 dark:text-white pb-2 border-b border-slate-100 dark:border-slate-800">
+              {lang === 'bn' ? 'অ্যাপ পছন্দসমূহ' : 'App Preferences'}
+            </h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => setLang(lang === 'bn' ? 'en' : 'bn')}
+                className="min-h-[52px] px-4 rounded-2xl bg-[#FFFBF2] dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 flex items-center justify-between gap-2 text-sm font-bold text-slate-900 dark:text-white cursor-pointer"
+              >
+                <span>{lang === 'bn' ? 'ভাষা' : 'Language'}</span>
+                <span className="text-[#059669] dark:text-emerald-300">
+                  {lang === 'bn' ? 'বাংলা' : 'English'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={toggleDarkMode}
+                className="min-h-[52px] px-4 rounded-2xl bg-[#FFFBF2] dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 flex items-center justify-between gap-2 text-sm font-bold text-slate-900 dark:text-white cursor-pointer"
+              >
+                <span>{lang === 'bn' ? 'ডার্ক মোড' : 'Dark Mode'}</span>
+                <span className="text-[#059669] dark:text-emerald-300">
+                  {darkMode ? (lang === 'bn' ? 'চালু' : 'On') : lang === 'bn' ? 'বন্ধ' : 'Off'}
+                </span>
+              </button>
+            </div>
+          </section>
 
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4 no-print">
+          <section className="bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 rounded-[24px] p-5 space-y-4 no-print">
             <h2 className="text-base font-bold text-slate-900 dark:text-white pb-2 border-b border-slate-100 dark:border-slate-800">
               {lang === 'bn'
                 ? 'নিরাপদ ডেটা ব্যাকআপ ও পুনরুদ্ধার (Non-Destructive)'
                 : 'Safe Backup & Non-Destructive Restore'}
             </h2>
-            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+            <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
               {lang === 'bn'
-                ? 'ব্যাকআপ ইমপোর্ট করার সময় আপনার বিদ্যমান কোনো রেকর্ড মুছে যাবে না বা ওভাররাইট হবে না — শুধুমাত্র নতুন অনুপস্থিত রেকর্ডগুলো যুক্ত হবে।'
+                ? 'ব্যাকআপ ইমপোর্ট করার সময় আপনার বিদ্যমান কোনো রেকর্ড মুছে যাবে না বা ওভাররাইট হবে না — শুধুমাত্র নতুন অনুপস্থিত রেকর্ডগুলো যুক্ত হবে।'
                 : 'Restoring a backup never overwrites or deletes your existing records — only missing records are merged.'}
             </p>
 
@@ -2233,14 +1093,14 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
               <button
                 type="button"
                 onClick={handleExportBackupJSON}
-                className="min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
+                className="min-h-[48px] px-4 py-2 rounded-2xl bg-[#064E3B] hover:bg-[#059669] text-white text-sm font-bold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
               >
-                <Download className="w-4 h-4" />
+                <Download className="w-4 h-4 shrink-0" />
                 <span>{lang === 'bn' ? 'ব্যাকআপ ডাউনলোড (.json)' : 'Download JSON Backup'}</span>
               </button>
 
-              <label className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-2 cursor-pointer">
-                <Upload className="w-4 h-4" />
+              <label className="min-h-[48px] px-4 py-2 rounded-2xl border border-[#D1FAE5] dark:border-slate-700 hover:bg-[#ECFDF5]/60 dark:hover:bg-slate-800 text-sm font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-2 cursor-pointer whitespace-nowrap">
+                <Upload className="w-4 h-4 shrink-0" />
                 <span>{lang === 'bn' ? 'ব্যাকআপ ইমপোর্ট করুন' : 'Restore from JSON'}</span>
                 <input
                   type="file"
@@ -2250,28 +1110,26 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
                 />
               </label>
             </div>
-          </div>
+          </section>
 
-          {/* Priority Feature 8: Data Editing History & 1-Tap Safe Record Recovery */}
-          <div
+          {/* Data Editing History & 1-Tap Safe Record Recovery */}
+          <section
             data-testid="edit-history-recovery-card"
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4"
+            className="bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 rounded-[24px] p-5 space-y-4"
           >
             <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
-              <div>
-                <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <History className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-                  <span>
-                    {lang === 'bn'
-                      ? 'তথ্য সম্পাদনা ইতিহাস ও মুছে ফেলা রেকর্ড পুনরুদ্ধার'
-                      : 'Data Editing History & Safe Record Recovery'}
-                  </span>
-                </h2>
-              </div>
+              <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <History className="w-4 h-4 text-[#059669] dark:text-emerald-400" />
+                <span>
+                  {lang === 'bn'
+                    ? 'তথ্য সম্পাদনা ইতিহাস ও মুছে ফেলা রেকর্ড পুনরুদ্ধার'
+                    : 'Data Editing History & Safe Record Recovery'}
+                </span>
+              </h2>
             </div>
 
             {editHistory.length === 0 ? (
-              <p className="py-6 text-center text-xs text-slate-500">
+              <p className="py-6 text-center text-sm text-slate-500">
                 {lang === 'bn'
                   ? 'এখনো কোনো সম্পাদনা বা মুছে ফেলার ইতিহাস নেই।'
                   : 'No editing or deletion history recorded yet.'}
@@ -2286,7 +1144,7 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
                     <div className="space-y-0.5">
                       <div className="flex items-center gap-2">
                         <span
-                          className={`text-[10px] font-bold px-2 py-0.5 rounded ${
+                          className={`text-xs font-bold px-2 py-0.5 rounded-lg ${
                             item.action === 'delete'
                               ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
                               : item.action === 'restore'
@@ -2296,7 +1154,7 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
                         >
                           {item.action === 'delete'
                             ? lang === 'bn'
-                              ? 'মুছে ফেলা হয়েছে'
+                              ? 'মুছে ফেলা হয়েছে'
                               : 'Deleted'
                             : item.action === 'restore'
                             ? lang === 'bn'
@@ -2306,11 +1164,11 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
                             ? 'আপডেট'
                             : 'Updated'}
                         </span>
-                        <span className="text-[11px] text-slate-500 tabular-nums">
+                        <span className="text-xs text-slate-500 tabular-nums">
                           {formatDateReadable(item.timestamp.slice(0, 10), lang)}
                         </span>
                       </div>
-                      <p className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white">
+                      <p className="text-sm font-semibold text-slate-900 dark:text-white">
                         {lang === 'bn' ? item.summaryBn : item.summaryEn}
                       </p>
                     </div>
@@ -2324,12 +1182,12 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
                           if (ok) {
                             setNotice(
                               lang === 'bn'
-                                ? 'মুছে ফেলা রেকর্ডটি সফলভাবে পুনরুদ্ধার করা হয়েছে!'
+                                ? 'মুছে ফেলা রেকর্ডটি সফলভাবে পুনরুদ্ধার করা হয়েছে!'
                                 : 'Deleted record restored!'
                             );
                           }
                         }}
-                        className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 self-start sm:self-center"
+                        className="min-h-[42px] px-3.5 py-1.5 rounded-xl bg-[#064E3B] hover:bg-[#059669] text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 self-start sm:self-center cursor-pointer"
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
                         <span>{lang === 'bn' ? 'পুনরুদ্ধার করুন' : 'Restore Record'}</span>
@@ -2339,359 +1197,38 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
                 ))}
               </div>
             )}
-          </div>
+          </section>
         </div>
       )}
 
-      {/* 4. REMINDERS & LABOR LAW ADVISOR */}
+      {/* 4. REMINDERS (redirects cleanly into merged Alarms & Reminders screen on reminders sub-tab) */}
       {activeSubView === 'reminders' && (
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-          <div className="xl:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
-            <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
-              <Bell className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-              <span>{lang === 'bn' ? 'রিমাইন্ডার ব্যবস্থাপনা' : 'Reminders'}</span>
-            </h2>
-
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (!remTitle.trim()) return;
-                await saveReminder({
-                  title: remTitle.trim(),
-                  category: remCategory,
-                  dueDate: remDate,
-                  isCompleted: false,
-                  notes: remNotes.trim(),
-                });
-                setRemTitle('');
-                setRemNotes('');
-              }}
-              className="space-y-3"
-            >
-              <input
-                type="text"
-                value={remTitle}
-                onChange={(e) => setRemTitle(e.target.value)}
-                placeholder={
-                  lang === 'bn'
-                    ? 'যেমন: ৭ তারিখে পে-স্লিপ ও ওভারটাইম মিলিয়ে দেখা'
-                    : 'e.g. Check payslip on the 7th'
-                }
-                className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 text-sm"
-                required
-              />
-              <div className="grid grid-cols-2 gap-3">
-                <select
-                  value={remCategory}
-                  onChange={(e) => setRemCategory(e.target.value as ReminderCategory)}
-                  className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm"
-                >
-                  <option value="salary_date">
-                    {lang === 'bn' ? 'বেতন তারিখ (Salary Date)' : 'Salary Date'}
-                  </option>
-                  <option value="bill_payment">
-                    {lang === 'bn' ? 'বিল ও ভাড়া পরিশোধ' : 'Bill Payment'}
-                  </option>
-                  <option value="monthly_review">
-                    {lang === 'bn' ? 'মাসিক হিসাব যাচাই' : 'Monthly Review'}
-                  </option>
-                  <option value="other">{lang === 'bn' ? 'অন্যান্য' : 'Other'}</option>
-                </select>
-                <DateInputDMY
-                  value={remDate}
-                  lang={lang}
-                  onChange={setRemDate}
-                  className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm"
-                  required
-                />
-              </div>
-              <button
-                type="submit"
-                className="w-full min-h-[44px] rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-semibold"
-              >
-                {lang === 'bn' ? 'রিমাইন্ডার যোগ করুন' : 'Add Reminder'}
-              </button>
-            </form>
-
-            <div className="divide-y divide-slate-100 dark:divide-slate-800 pt-2">
-              {reminders.map((r) => {
-                const parsed = parseCalendarReminderMeta(r);
-                return (
-                  <div key={r.id} className="py-3 flex items-center justify-between gap-3">
-                    <label className="flex items-start gap-2.5 cursor-pointer flex-1 min-w-0">
-                      <input
-                        type="checkbox"
-                        checked={r.isCompleted}
-                        onChange={(e) => toggleReminder(r.id, e.target.checked)}
-                        className="mt-1 w-4 h-4 rounded text-emerald-700"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <p
-                            className={`text-sm font-medium ${
-                              r.isCompleted
-                                ? 'line-through text-slate-400'
-                                : 'text-slate-900 dark:text-white'
-                            }`}
-                          >
-                            {r.title}
-                          </p>
-                          <span
-                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${parsed.eventBadgeColor}`}
-                          >
-                            {lang === 'bn' ? parsed.eventKindLabelBn : parsed.eventKindLabelEn}
-                          </span>
-                        </div>
-                        {parsed.cleanNotes && (
-                          <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
-                            {parsed.cleanNotes}
-                          </p>
-                        )}
-                        <p className="text-xs text-slate-500 mt-0.5">
-                          {formatDateSlashDMY(r.dueDate, lang)} ({formatDateReadable(r.dueDate, lang)})
-                          {parsed.alarmEnabled && (
-                            <span className="text-indigo-600 dark:text-indigo-400 font-semibold ml-1.5">
-                              · 🔔 {lang === 'bn' ? parsed.offsetLabelBn : parsed.offsetLabelEn} ({formatDateSlashDMY(parsed.triggerDate, lang)} · {parsed.triggerTime})
-                            </span>
-                          )}
-                        </p>
-                      </div>
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => deleteReminder(r.id)}
-                      aria-label={`Delete reminder ${r.title}`}
-                      className="min-h-[36px] min-w-[36px] flex items-center justify-center text-slate-400 hover:text-red-600"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* High-Thinking Labor Law & Salary Calculation Advisor */}
-          <div className="xl:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4 self-start">
-            <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
-              <Sparkles className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-              <span>
-                {lang === 'bn'
-                  ? 'শ্রম আইন ও বেতন হিসাব সহায়িকা (High-Thinking Mode)'
-                  : 'Labor Law & Calculation Advisor'}
-              </span>
-            </h2>
-
-            <form onSubmit={handleAskAdvisor} className="space-y-3">
-              <textarea
-                rows={3}
-                value={advisorQuery}
-                onChange={(e) => setAdvisorQuery(e.target.value)}
-                placeholder={
-                  lang === 'bn'
-                    ? 'আপনার প্রশ্ন লিখুন: যেমন— আমার মূল বেতন ৬,৭০০ টাকা হলে ৪০ ঘণ্টা ওভারটাইমে কত টাকা পাব?'
-                    : 'Ask a complex salary, overtime, or maternity/earned leave question...'
-                }
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 p-3 text-sm"
-              />
-              <button
-                type="submit"
-                disabled={advisorLoading}
-                className="min-h-[44px] px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2"
-              >
-                <Sparkles className="w-4 h-4" />
-                <span>
-                  {advisorLoading
-                    ? lang === 'bn'
-                      ? 'হিসাব বিশ্লেষণ করা হচ্ছে...'
-                      : 'Thinking...'
-                    : lang === 'bn'
-                    ? 'সমাধান ও ব্যাখ্যা দেখুন'
-                    : 'Analyze Calculation'}
-                </span>
-              </button>
-            </form>
-
-            {advisorAnswer && (
-              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-800 dark:text-slate-200 whitespace-pre-line leading-relaxed">
-                {advisorAnswer}
-              </div>
-            )}
-
-            {/* Priority Feature 9: Verified Worker Rights & Emergency Helplines */}
-            <div
-              data-testid="verified-worker-helplines"
-              className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3"
-            >
-              <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <Scale className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-                <span>
-                  {lang === 'bn'
-                    ? 'যাচাইকৃত শ্রমিক অধিকার ও সরকারি জরুরি হেল্পলাইন'
-                    : 'Verified Worker Rights & Official Emergency Helplines'}
-                </span>
-              </h3>
-
-              <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800 text-xs text-slate-700 dark:text-slate-300 space-y-1.5 leading-relaxed">
-                <p>
-                  •{' '}
-                  <strong>
-                    {lang === 'bn' ? 'ওভারটাইম অধিকার (ধারা ১০৮):' : 'Overtime Right (Sec 108):'}
-                  </strong>{' '}
-                  {lang === 'bn'
-                    ? 'মূল বেতনের দ্বিগুণ হারে [(মূল বেতন ÷ ২০৮) × ২] ওভারটাইম ভাতা প্রাপ্য।'
-                    : 'Entitled to 2x hourly basic wage [(Basic ÷ 208) × 2].'}
-                </p>
-                <p>
-                  •{' '}
-                  <strong>
-                    {lang === 'bn' ? 'বেতন পরিশোধের সময়সীমা (ধারা ১২৩):' : 'Wage Payment (Sec 123):'}
-                  </strong>{' '}
-                  {lang === 'bn'
-                    ? 'মাস শেষ হওয়ার পরবর্তী ৭ কর্মদিবসের মধ্যে বেতন পরিশোধ বাধ্যতামূলক।'
-                    : 'Wages must be paid within 7 working days after the wage period ends.'}
-                </p>
-                <p>
-                  •{' '}
-                  <strong>
-                    {lang === 'bn'
-                      ? 'বার্ষিক ছুটি ও মাতৃত্বকালীন সুবিধা (ধারা ৪৬, ১১৫-১১৭):'
-                      : 'Leave & Maternity (Sec 46, 115-117):'}
-                  </strong>{' '}
-                  {lang === 'bn'
-                    ? 'নৈমিত্তিক ১০ দিন, অসুস্থতা ১৪ দিন, উৎসব ১১ দিন এবং সবেতন মাতৃত্বকালীন ছুটি ১৬ সপ্তাহ (১১২ দিন)।'
-                    : '10d Casual, 14d Sick, 11d Festival, and 16 weeks (112d) paid Maternity Leave.'}
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {VERIFIED_WORKER_HELPLINES.map((hl) => (
-                  <div
-                    key={hl.id}
-                    className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                        {lang === 'bn' ? hl.nameBn : hl.nameEn}
-                      </p>
-                      <p className="text-[11px] text-slate-500 line-clamp-1">
-                        {lang === 'bn' ? hl.descBn : hl.descEn}
-                      </p>
-                    </div>
-                    <a
-                      href={`tel:${hl.numberEn}`}
-                      className="min-h-[36px] px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 tabular-nums"
-                    >
-                      <PhoneCall className="w-3.5 h-3.5" />
-                      <span>{lang === 'bn' ? hl.numberBn : hl.numberEn}</span>
-                    </a>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* 4B. DEDICATED ADMIN ANNOUNCEMENTS SUBVIEW */}
-      {activeSubView === 'announcements' && (
-        <div
-          data-testid="dedicated-announcements-view"
-          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 space-y-4"
-        >
-          <div className="flex items-center gap-2.5 pb-3 border-b border-slate-100 dark:border-slate-800">
-            <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
-              <Megaphone className="w-5 h-5" />
-            </div>
-            <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
-              {lang === 'bn' ? 'অ্যাডমিন নোটিশ' : 'Admin Notices'}
-            </h2>
-          </div>
-
-          {visibleAnnouncements.length === 0 ? (
-            <div className="py-10 text-center space-y-2">
-              <Megaphone className="w-8 h-8 mx-auto text-slate-300 dark:text-slate-700" />
-              <p className="text-sm font-bold text-slate-600 dark:text-slate-300">
-                {lang === 'bn' ? 'কোনো নোটিশ নেই' : 'No announcements'}
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-2.5">
-              {visibleAnnouncements.map((ann) => (
-                <button
-                  key={ann.id}
-                  type="button"
-                  onClick={() => setSelectedAnnouncementId(ann.id)}
-                  className="w-full text-left p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 hover:border-emerald-300 dark:hover:border-emerald-700 transition-colors space-y-1 cursor-pointer"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
-                      {lang === 'bn'
-                        ? ann.titleBn || ann.titleEn
-                        : ann.titleEn || ann.titleBn}
-                    </h3>
-                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
-                      {formatDateReadable((ann.createdAt || todayISO).slice(0, 10), lang)}
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2 leading-relaxed">
-                    {lang === 'bn'
-                      ? ann.messageBn || ann.messageEn
-                      : ann.messageEn || ann.messageBn}
-                  </p>
-                </button>
-              ))}
-            </div>
-          )}
-
-          {selectedAnnouncement && (
-            <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-              <div className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-3">
-                <div className="flex items-start justify-between gap-3">
-                  <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
-                    {lang === 'bn'
-                      ? selectedAnnouncement.titleBn || selectedAnnouncement.titleEn
-                      : selectedAnnouncement.titleEn || selectedAnnouncement.titleBn}
-                  </h3>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedAnnouncementId(null)}
-                    className="w-9 h-9 rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center shrink-0 cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-                <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
-                  {formatDateReadable((selectedAnnouncement.createdAt || todayISO).slice(0, 10), lang)}
-                </p>
-                <p className="text-sm text-slate-700 dark:text-slate-300 whitespace-pre-line leading-relaxed">
-                  {lang === 'bn'
-                    ? selectedAnnouncement.messageBn || selectedAnnouncement.messageEn
-                    : selectedAnnouncement.messageEn || selectedAnnouncement.messageBn}
-                </p>
-                <div className="pt-2 flex justify-end">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedAnnouncementId(null)}
-                    className="h-10 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer"
-                  >
-                    {lang === 'bn' ? 'বন্ধ করুন' : 'Close'}
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* 5. SUPPORT, PRIVACY POLICY & ACCOUNT DELETION */}
-      {activeSubView === 'support' && (
         <Suspense fallback={<div className="py-12 text-center text-xs font-semibold text-slate-500">লোড হচ্ছে...</div>}>
+          <AlarmView
+            initialSubTab="reminders"
+            onSubTabChange={(sub) => onChangeAlarmSubTab?.(sub)}
+            onOpenFactoryShift={() => onChangeSubView('factory')}
+            onOpenCalculatorLaw={() => {
+              onChangeCalculatorSubTab?.('law');
+              onChangeSubView('calculator');
+            }}
+          />
+        </Suspense>
+      )}
+
+      {/* 4B & 5. MERGED SUPPORT & NOTICE INBOX */}
+      {(activeSubView === 'announcements' || activeSubView === 'support') && (
+        <Suspense fallback={<div className="py-12 text-center text-sm font-semibold text-slate-500">লোড হচ্ছে...</div>}>
           <SupportFeedbackView
             lang={lang}
             todayISO={todayISO}
+            userId={user?.uid || null}
+            initialSubTab={activeSubView === 'announcements' ? 'notices' : 'support'}
+            onSubTabChange={(tab) =>
+              onChangeSubView(tab === 'notices' ? 'announcements' : 'support')
+            }
             feedbackList={feedbackList}
-            publishedAnnouncements={publishedAnnouncements}
+            publishedAnnouncements={visibleAnnouncements}
             isAdminUser={isAdminUser}
             onSubmitFeedback={submitFeedback}
             onReplyFeedback={replyToFeedback}
@@ -2702,17 +1239,31 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
         </Suspense>
       )}
 
-      {/* 10. ALARM SUBVIEW */}
+      {/* 10. MERGED ALARMS & REMINDERS SUBVIEW */}
       {activeSubView === 'alarm' && (
         <Suspense fallback={<div className="py-12 text-center text-xs font-semibold text-slate-500">লোড হচ্ছে...</div>}>
-          <AlarmView />
+          <AlarmView
+            initialSubTab={alarmSubTab}
+            onSubTabChange={(sub) => onChangeAlarmSubTab?.(sub)}
+            onOpenFactoryShift={() => onChangeSubView('factory')}
+            onOpenCalculatorLaw={() => {
+              onChangeCalculatorSubTab?.('law');
+              onChangeSubView('calculator');
+            }}
+          />
         </Suspense>
       )}
 
-      {/* 11. CALCULATOR SUBVIEW */}
+      {/* 11. CALCULATOR & LABOUR LAW SUBVIEW */}
       {activeSubView === 'calculator' && (
         <Suspense fallback={<div className="py-12 text-center text-xs font-semibold text-slate-500">লোড হচ্ছে...</div>}>
-          <CalculatorView />
+          <CalculatorView
+            initialSubTab={calculatorSubTab}
+            onSubTabChange={(sub) => onChangeCalculatorSubTab?.(sub)}
+            onOpenProfile={() => onChangeSubView('profile')}
+            onOpenAttendance={() => onNavigateTab?.('attendance')}
+            onOpenSupport={() => onChangeSubView('support')}
+          />
         </Suspense>
       )}
 
@@ -2739,7 +1290,6 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
           <AdminDashboardView onExitAdmin={() => onChangeSubView('profile')} />
         </Suspense>
       )}
-        </div>
       </div>
 
       <ShareAppModal
@@ -2747,6 +1297,49 @@ export const MoreHubView: React.FC<MoreHubViewProps> = ({
         onClose={() => setIsShareModalOpen(false)}
         lang={lang}
       />
+
+      {isLogoutConfirmOpen && (
+        <div
+          data-testid="logout-confirm-modal"
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] flex items-center justify-center p-4 no-print"
+        >
+          <div className="w-full max-w-sm rounded-[24px] bg-[#FFFBF2] dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-700 p-5 space-y-4 shadow-2xl">
+            <div className="space-y-1.5">
+              <h3 className="text-[18px] font-bold text-[#064E3B] dark:text-white">
+                {lang === 'bn' ? 'আপনি কি লগআউট করতে চান?' : 'Do you want to log out?'}
+              </h3>
+              <p className="text-[14px] text-[#374151] dark:text-slate-300 leading-relaxed">
+                {lang === 'bn'
+                  ? 'আপনার সংরক্ষিত সব তথ্য নিরাপদ থাকবে। পরে আবার লগইন করে দেখতে পারবেন।'
+                  : 'All your saved data remains safe. You can sign back in anytime.'}
+              </p>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                data-testid="logout-cancel-btn"
+                onClick={() => setIsLogoutConfirmOpen(false)}
+                className="min-h-[48px] px-4 rounded-[14px] border border-[#D1FAE5] dark:border-slate-700 bg-white dark:bg-slate-800 text-[#374151] dark:text-slate-200 font-bold text-[14px] cursor-pointer"
+              >
+                {lang === 'bn' ? 'না, থাকুন' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                data-testid="logout-confirm-btn"
+                onClick={() => {
+                  setIsLogoutConfirmOpen(false);
+                  logout();
+                }}
+                className="min-h-[48px] px-4 rounded-[14px] bg-red-600 hover:bg-red-700 text-white font-bold text-[14px] cursor-pointer"
+              >
+                {lang === 'bn' ? 'হ্যাঁ, লগআউট' : 'Log out'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

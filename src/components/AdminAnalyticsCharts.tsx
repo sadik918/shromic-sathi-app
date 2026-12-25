@@ -76,7 +76,7 @@ export const AdminPieChartCard: React.FC<AdminPieChartCardProps> = ({
   return (
     <div
       data-testid={dataTestId}
-      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-5 flex flex-col justify-between space-y-3.5"
+      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-5 h-full flex flex-col justify-between space-y-3"
     >
       <div className="flex flex-wrap items-start justify-between gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-800">
         <div className="flex items-start gap-2 min-w-0 flex-1">
@@ -107,8 +107,8 @@ export const AdminPieChartCard: React.FC<AdminPieChartCardProps> = ({
           <div
             className={
               stackedLegend
-                ? 'relative h-[152px] sm:h-[164px] w-full max-w-[220px] mx-auto min-w-0'
-                : 'md:col-span-5 relative h-[156px] sm:h-[172px] w-full max-w-[220px] mx-auto md:max-w-none min-w-0'
+                ? 'relative h-[144px] sm:h-[154px] w-full max-w-[208px] mx-auto min-w-0'
+                : 'md:col-span-5 relative h-[148px] sm:h-[162px] w-full max-w-[210px] mx-auto md:max-w-none min-w-0'
             }
           >
             <ResponsiveContainer width="100%" height="100%">
@@ -248,11 +248,14 @@ export const AdminBarChartCard: React.FC<AdminBarChartCardProps> = ({
     ...b,
     displayLabel: lang === 'bn' ? b.labelBn : b.labelEn,
   }));
+  const hasAnyBarData = chartRows.some(
+    (b) => b.primaryValue > 0 || (b.secondaryValue ?? 0) > 0
+  );
 
   return (
     <div
       data-testid={dataTestId}
-      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-5 flex flex-col justify-between space-y-3.5"
+      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-5 h-full flex flex-col justify-between space-y-3"
     >
       <div className="flex flex-wrap items-start justify-between gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-800">
         <div className="flex items-start gap-2 min-w-0 flex-1">
@@ -272,9 +275,9 @@ export const AdminBarChartCard: React.FC<AdminBarChartCardProps> = ({
         )}
       </div>
 
-      {chartRows.length > 0 ? (
+      {hasAnyBarData ? (
         <div className="space-y-3">
-          <div className="h-[158px] sm:h-[172px] w-full min-w-0">
+          <div className="h-[148px] sm:h-[162px] w-full min-w-0">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart
                 data={chartRows}
@@ -290,7 +293,7 @@ export const AdminBarChartCard: React.FC<AdminBarChartCardProps> = ({
                   interval={0}
                   tickFormatter={(val) => {
                     const str = String(val || '');
-                    return str.length > 9 ? str.split(' ')[0] : str;
+                    return str.length > 14 ? `${str.slice(0, 12)}…` : str;
                   }}
                   tick={{ fontSize: 10, fill: '#64748b', fontWeight: 600 }}
                   axisLine={false}
@@ -382,22 +385,25 @@ export const AdminGrowthTrendCard: React.FC<AdminGrowthTrendCardProps> = ({
   }));
 
   const latest = trend[trend.length - 1];
+  const hasRealTrendData = trend.some(
+    (pt) => pt.activeWorkers > 0 || pt.newRegistrations > 0 || pt.revenueThousandBdt > 0
+  );
 
   return (
     <div
       data-testid={dataTestId}
-      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-5 space-y-3.5"
+      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-5 h-full flex flex-col justify-between space-y-3"
     >
       <div className="flex flex-wrap items-start justify-between gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-800">
         <div className="flex items-start gap-2 min-w-0 flex-1">
           <TrendingUp className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
           <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white leading-snug break-words">
             {lang === 'bn'
-              ? 'মাসভিত্তিক সক্রিয় শ্রমিক ও সাবস্ক্রিপশন প্রবৃদ্ধি (গ্রাফ চার্ট)'
-              : 'Monthly Active Workers & Revenue Growth (Trend Chart)'}
+              ? 'মাসভিত্তিক সক্রিয় শ্রমিক প্রবৃদ্ধি (গ্রাফ চার্ট)'
+              : 'Monthly Active Workers Growth (Trend Chart)'}
           </h3>
         </div>
-        {latest && (
+        {latest && latest.revenueThousandBdt > 0 && (
           <span className="px-2.5 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 tabular-nums shrink-0 whitespace-nowrap">
             {lang === 'bn'
               ? `বর্তমান: ৳${toBengaliDigits(latest.revenueThousandBdt)} হাজার MRR`
@@ -406,6 +412,15 @@ export const AdminGrowthTrendCard: React.FC<AdminGrowthTrendCardProps> = ({
         )}
       </div>
 
+      {!hasRealTrendData ? (
+        <div className="h-[164px] sm:h-[188px] flex items-center justify-center rounded-xl border border-dashed border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 px-4 text-center">
+          <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+            {lang === 'bn'
+              ? 'তথ্য নেই — প্রকৃত রেজিস্ট্রেশন ডেটা এলে গ্রাফ এখানে দেখা যাবে।'
+              : 'No live growth data yet — the chart will appear once real registrations exist.'}
+          </p>
+        </div>
+      ) : (
       <div className="h-[164px] sm:h-[188px] w-full min-w-0">
         <ResponsiveContainer width="100%" height="100%">
           <AreaChart
@@ -469,38 +484,49 @@ export const AdminGrowthTrendCard: React.FC<AdminGrowthTrendCardProps> = ({
               fill="url(#adminActiveWorkersFill)"
               isAnimationActive={false}
             />
-            <Area
-              type="monotone"
-              dataKey="revenueThousandBdt"
-              stroke="#0EA5E9"
-              strokeWidth={2}
-              fillOpacity={1}
-              fill="url(#adminRevenueFill)"
-              isAnimationActive={false}
-            />
+            {latest && latest.revenueThousandBdt > 0 && (
+              <Area
+                type="monotone"
+                dataKey="revenueThousandBdt"
+                stroke="#0EA5E9"
+                strokeWidth={2}
+                fillOpacity={1}
+                fill="url(#adminRevenueFill)"
+                isAnimationActive={false}
+              />
+            )}
           </AreaChart>
         </ResponsiveContainer>
       </div>
+      )}
 
       <div className="grid grid-cols-1 min-[380px]:grid-cols-3 gap-2 pt-1 text-xs">
         <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 flex min-[380px]:block items-center justify-between">
           <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 block">
-            {lang === 'bn' ? 'সক্রিয় শ্রমিক (নভেঃ)' : 'Active Workers'}
+            {lang === 'bn' ? 'সক্রিয় শ্রমিক' : 'Active Workers'}
           </span>
           <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
-            {lang === 'bn'
-              ? `${toBengaliDigits(latest?.activeWorkers || 1245)} জন`
-              : `${latest?.activeWorkers || 1245}`}
+            {hasRealTrendData
+              ? lang === 'bn'
+                ? `${toBengaliDigits(latest?.activeWorkers ?? 0)} জন`
+                : `${latest?.activeWorkers ?? 0}`
+              : lang === 'bn'
+              ? 'তথ্য নেই'
+              : 'No data'}
           </span>
         </div>
         <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 flex min-[380px]:block items-center justify-between">
           <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 block">
-            {lang === 'bn' ? 'নতুন নিবন্ধন (নভেঃ)' : 'New Signups'}
+            {lang === 'bn' ? 'নতুন নিবন্ধন' : 'New Signups'}
           </span>
           <span className="font-mono font-bold text-sky-700 dark:text-sky-400 tabular-nums">
-            {lang === 'bn'
-              ? `+${toBengaliDigits(latest?.newRegistrations || 215)} জন`
-              : `+${latest?.newRegistrations || 215}`}
+            {hasRealTrendData
+              ? lang === 'bn'
+                ? `+${toBengaliDigits(latest?.newRegistrations ?? 0)} জন`
+                : `+${latest?.newRegistrations ?? 0}`
+              : lang === 'bn'
+              ? 'তথ্য নেই'
+              : 'No data'}
           </span>
         </div>
         <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 flex min-[380px]:block items-center justify-between">
@@ -508,9 +534,13 @@ export const AdminGrowthTrendCard: React.FC<AdminGrowthTrendCardProps> = ({
             {lang === 'bn' ? 'মাসিক আয় (MRR)' : 'Monthly Revenue'}
           </span>
           <span className="font-mono font-bold text-amber-700 dark:text-amber-400 tabular-nums">
-            {lang === 'bn'
-              ? `৳${toBengaliDigits(latest?.revenueThousandBdt || 475)} হাজার`
-              : `৳${latest?.revenueThousandBdt || 475}k`}
+            {latest && latest.revenueThousandBdt > 0
+              ? lang === 'bn'
+                ? `৳${toBengaliDigits(latest.revenueThousandBdt)} হাজার`
+                : `৳${latest.revenueThousandBdt}k`
+              : lang === 'bn'
+              ? '৳০ (পেইড নেই)'
+              : '৳0 (No paid)'}
           </span>
         </div>
       </div>

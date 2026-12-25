@@ -1,0 +1,2073 @@
+import type {
+  AlarmItem,
+  AttendanceRecord,
+  AttendanceStatus,
+  ExpenseCategory,
+  ExpenseRecord,
+  Language,
+  MoreSubView,
+  NavTab,
+  OvertimeRecord,
+  PaymentMethod,
+  PersonalLoan,
+  PersonalLoanDirection,
+  ReminderItem,
+  SalaryPayment,
+  SalaryRecord,
+  WorkerProfile,
+} from '../types';
+import {
+  calculateOvertimeEstimate,
+  computeMonthlySalarySummary,
+  formatBDT,
+  getEffectiveHourlyOtRate,
+  getLoanDirection,
+  getLoanOriginalAmount,
+  getLoanPersonName,
+  isFutureDate,
+  isOtherIncomePayment,
+  roundCurrency,
+  shiftDateISO,
+  summarizeAllPersonalLoans,
+  summarizeAttendanceForMonth,
+  summarizeMonthlyPayments,
+  summarizeOvertimeRecords,
+  toBengaliDigits,
+  toEnglishDigits,
+} from './calculations';
+import { formatDateWithWeekday, getWeekdayName } from './i18n';
+
+export type XonaActionKind =
+  | 'overtime'
+  | 'attendance'
+  | 'expense'
+  | 'income'
+  | 'loan'
+  | 'reminder'
+  | 'alarm'
+  | 'note';
+
+export type XonaActionOperation = 'create' | 'update' | 'delete';
+
+export type XonaNavHint = 'calculators' | 'law' | 'alarm' | 'reminders' | 'contacts' | 'factory';
+
+export interface XonaNavigateTarget {
+  tab: NavTab;
+  sub?: MoreSubView;
+  dateISO?: string;
+  subTabHint?: XonaNavHint;
+  labelBn: string;
+  labelEn: string;
+}
+
+export interface XonaDataSnapshot {
+  todayISO: string;
+  currentMonthISO: string;
+  selectedMonth: string;
+  profile: WorkerProfile;
+  overtime: OvertimeRecord[];
+  salaryRecords: SalaryRecord[];
+  payments: SalaryPayment[];
+  attendance: AttendanceRecord[];
+  expenses: ExpenseRecord[];
+  loans: PersonalLoan[];
+  reminders: ReminderItem[];
+  alarms: AlarmItem[];
+}
+
+export interface XonaActionProposal {
+  id: string;
+  operation: XonaActionOperation;
+  kind: XonaActionKind;
+  date: string; // YYYY-MM-DD
+  existingId?: string;
+  // Kind-specific payload fields
+  hours?: number; // overtime
+  hourlyRate?: number;
+  estimatedEarnings?: number;
+  attendanceStatus?: AttendanceStatus; // attendance
+  fridayChoiceNeeded?: boolean;
+  amount?: number; // expense / income / loan (exact paisa)
+  expenseCategory?: ExpenseCategory;
+  paymentMethod?: PaymentMethod;
+  isOtherIncome?: boolean;
+  incomeSource?: string;
+  loanDirection?: PersonalLoanDirection;
+  personName?: string;
+  alarmTime?: string; // HH:mm
+  title?: string; // reminder / alarm / note / description
+  notes?: string;
+  // Confirmation metadata
+  duplicateWarningBn?: string;
+  duplicateWarningEn?: string;
+  oldValueSummaryBn?: string;
+  oldValueSummaryEn?: string;
+  rawTranscript: string;
+  // Exact snapshot for undo / update restoration
+  previousRecord?: unknown;
+}
+
+export interface XonaClarificationPrompt {
+  questionBn: string;
+  questionEn: string;
+  pendingKind?: XonaActionKind;
+  pendingDate?: string;
+  pendingCategory?: ExpenseCategory;
+  pendingPerson?: string;
+  pendingDirection?: PersonalLoanDirection;
+  pendingAmount?: number;
+  pendingAlarmHour?: number;
+  quickRepliesBn?: string[];
+  quickRepliesEn?: string[];
+}
+
+export type XonaIntentResult =
+  | { type: 'action'; proposal: XonaActionProposal }
+  | { type: 'query'; replyBn: string; replyEn: string; hasData: boolean; navigate?: XonaNavigateTarget }
+  | { type: 'navigate'; target: XonaNavigateTarget; replyBn: string; replyEn: string }
+  | {
+      type: 'protected_guide';
+      replyBn: string;
+      replyEn: string;
+      navigate: XonaNavigateTarget;
+    }
+  | { type: 'clarify'; clarification: XonaClarificationPrompt }
+  | { type: 'none' };
+
+export const XONA_NOTE_MARKER = '[নোট]';
+
+const BN_MONTH_SHORT: Record<string, string> = {
+  '01': 'জানুয়ারি',
+  '02': 'ফেব্রুয়ারি',
+  '03': 'মার্চ',
+  '04': 'এপ্রিল',
+  '05': 'মে',
+  '06': 'জুন',
+  '07': 'জুলাই',
+  '08': 'আগস্ট',
+  '09': 'সেপ্টেম্বর',
+  '10': 'অক্টোবর',
+  '11': 'নভেম্বর',
+  '12': 'ডিসেম্বর',
+};
+
+const EN_MONTH_SHORT: Record<string, string> = {
+  '01': 'January',
+  '02': 'February',
+  '03': 'March',
+  '04': 'April',
+  '05': 'May',
+  '06': 'June',
+  '07': 'July',
+  '08': 'August',
+  '09': 'September',
+  '10': 'October',
+  '11': 'November',
+  '12': 'December',
+};
+
+const MONTH_NAME_TO_NUM: Array<[RegExp, string]> = [
+  [/জানুয়ারি|জানুয়ারি|january|\bjan\b/, '01'],
+  [/ফেব্রুয়ারি|ফেব্রুয়ারি|february|\bfeb\b/, '02'],
+  [/মার্চ|march|\bmar\b/, '03'],
+  [/এপ্রিল|april|\bapr\b/, '04'],
+  [/মে\b|may/, '05'],
+  [/জুন|june|\bjun\b/, '06'],
+  [/জুলাই|july|\bjul\b/, '07'],
+  [/আগস্ট|august|\baug\b/, '08'],
+  [/সেপ্টেম্বর|september|\bsep\b|\bsept\b/, '09'],
+  [/অক্টোবর|october|\boct\b/, '10'],
+  [/নভেম্বর|november|\bnov\b/, '11'],
+  [/ডিসেম্বর|december|\bdec\b/, '12'],
+];
+
+const EXPENSE_CATEGORY_LABELS_BN: Record<ExpenseCategory, string> = {
+  food: 'বাজার/খাবার',
+  rent: 'বাসা ভাড়া ও বিল',
+  transport: 'যাতায়াত',
+  family: 'পরিবার',
+  medical: 'চিকিৎসা/ওষুধ',
+  education: 'শিক্ষা',
+  other: 'অন্যান্য খরচ',
+};
+
+const EXPENSE_CATEGORY_LABELS_EN: Record<ExpenseCategory, string> = {
+  food: 'Food/Grocery',
+  rent: 'Rent & Bills',
+  transport: 'Transport',
+  family: 'Family',
+  medical: 'Medical',
+  education: 'Education',
+  other: 'Other Expense',
+};
+
+const ATTENDANCE_STATUS_LABELS_BN: Record<AttendanceStatus, string> = {
+  present: 'উপস্থিত',
+  absent: 'অনুপস্থিত',
+  late: 'দেরি',
+  approved_leave: 'ছুটি',
+  weekly_holiday: 'সাপ্তাহিক ছুটি',
+  public_holiday: 'সরকারি ছুটি',
+};
+
+const ATTENDANCE_STATUS_LABELS_EN: Record<AttendanceStatus, string> = {
+  present: 'Present',
+  absent: 'Absent',
+  late: 'Late',
+  approved_leave: 'Approved Leave',
+  weekly_holiday: 'Weekly Holiday',
+  public_holiday: 'Public Holiday',
+};
+
+const PAYMENT_METHOD_LABELS_BN: Record<PaymentMethod, string> = {
+  cash: 'নগদ (Cash)',
+  bkash: 'বিকাশ',
+  nagad: 'নগদ অ্যাপ',
+  rocket: 'রকেট',
+  bank: 'ব্যাংক',
+};
+
+const PAYMENT_METHOD_LABELS_EN: Record<PaymentMethod, string> = {
+  cash: 'Cash',
+  bkash: 'bKash',
+  nagad: 'Nagad',
+  rocket: 'Rocket',
+  bank: 'Bank',
+};
+
+/**
+ * Formats an ISO date cleanly for confirmation cards:
+ * e.g. "আজ ২৪ ডিসেম্বর, বৃহস্পতিবার" (BN) or "Today 24 December, Thursday" (EN).
+ */
+export function formatXonaShortDate(
+  dateISO: string,
+  todayISO: string,
+  lang: Language = 'bn'
+): string {
+  if (!dateISO || !/^\d{4}-\d{2}-\d{2}$/.test(dateISO)) {
+    return formatDateWithWeekday(todayISO, lang);
+  }
+  const [, m, d] = dateISO.split('-');
+  const dayNum = Number(d);
+  const weekday = getWeekdayName(dateISO, lang);
+  const prefixBn =
+    dateISO === todayISO
+      ? 'আজ '
+      : dateISO === shiftDateISO(todayISO, -1)
+      ? 'গতকাল '
+      : dateISO === shiftDateISO(todayISO, 1)
+      ? 'আগামীকাল '
+      : '';
+  const prefixEn =
+    dateISO === todayISO
+      ? 'Today '
+      : dateISO === shiftDateISO(todayISO, -1)
+      ? 'Yesterday '
+      : dateISO === shiftDateISO(todayISO, 1)
+      ? 'Tomorrow '
+      : '';
+  if (lang === 'bn') {
+    return `${prefixBn}${toBengaliDigits(dayNum)} ${BN_MONTH_SHORT[m] || m}${
+      weekday ? `, ${weekday}` : ''
+    }`;
+  }
+  return `${prefixEn}${dayNum} ${EN_MONTH_SHORT[m] || m}${weekday ? `, ${weekday}` : ''}`;
+}
+
+export function isFridayISO(dateISO: string): boolean {
+  if (!dateISO || !/^\d{4}-\d{2}-\d{2}$/.test(dateISO)) return false;
+  const dt = new Date(`${dateISO}T00:00:00`);
+  return !Number.isNaN(dt.getTime()) && dt.getDay() === 5;
+}
+
+export function formatExactHours(hours: number, lang: Language = 'bn'): string {
+  const clean = roundCurrency(Math.max(0, Number(hours) || 0));
+  const str = Number.isInteger(clean) ? String(clean) : String(clean).replace(/\.?0+$/, '');
+  return lang === 'bn' ? `${toBengaliDigits(str)} ঘণ্টা` : `${str} hrs`;
+}
+
+export function formatTime12hSimple(time24: string, lang: Language = 'bn'): string {
+  const match = (time24 || '').match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return time24;
+  const h24 = Number(match[1]);
+  const m = Number(match[2]);
+  if (lang === 'bn') {
+    const period =
+      h24 < 5
+        ? 'রাত'
+        : h24 < 12
+        ? 'সকাল'
+        : h24 < 15
+        ? 'দুপুর'
+        : h24 < 18
+        ? 'বিকাল'
+        : h24 < 20
+        ? 'সন্ধ্যা'
+        : 'রাত';
+    const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+    return `${period} ${toBengaliDigits(h12)}:${toBengaliDigits(String(m).padStart(2, '0'))}`;
+  }
+  const suffix = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return `${h12}:${String(m).padStart(2, '0')} ${suffix}`;
+}
+
+export function getExpenseCategoryLabel(category: ExpenseCategory, lang: Language = 'bn'): string {
+  return lang === 'bn' ? EXPENSE_CATEGORY_LABELS_BN[category] : EXPENSE_CATEGORY_LABELS_EN[category];
+}
+
+export function getAttendanceStatusLabel(status: AttendanceStatus, lang: Language = 'bn'): string {
+  return lang === 'bn'
+    ? ATTENDANCE_STATUS_LABELS_BN[status]
+    : ATTENDANCE_STATUS_LABELS_EN[status];
+}
+
+export function getPaymentMethodLabel(method: PaymentMethod, lang: Language = 'bn'): string {
+  return lang === 'bn' ? PAYMENT_METHOD_LABELS_BN[method] : PAYMENT_METHOD_LABELS_EN[method];
+}
+
+function makeProposalId(): string {
+  return `xp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+/**
+ * Exact paisa-safe parser for numeric & Bengali spoken values.
+ * Returns null if no explicit number is present — NEVER guesses.
+ */
+export function parseExactMoneyOrNumber(text: string): number | null {
+  const normalized = toEnglishDigits(text).toLowerCase().replace(/,/g, '');
+
+  // Pattern: "120 টাকা 50 পয়সা"
+  const takaPaisa = normalized.match(/(\d+)\s*(?:টাকা|taka|tk)\s*(\d{1,2})\s*(?:পয়সা|পয়সা|paisa)/);
+  if (takaPaisa) {
+    return roundCurrency(Number(takaPaisa[1]) + Number(takaPaisa[2]) / 100);
+  }
+
+  // Pattern: decimal/integer digits
+  const digitMatch = normalized.match(/(\d+(?:\.\d{1,2})?)/);
+  if (digitMatch) {
+    const val = Number(digitMatch[1]);
+    if (Number.isFinite(val) && val > 0) return roundCurrency(val);
+  }
+
+  // Spoken Bengali decimals / fractions
+  if (/আড়াই|আড়াই/.test(normalized)) return 2.5;
+  if (/দেড়|দেড়/.test(normalized)) return 1.5;
+  if (/আধা|অর্ধেক|half/.test(normalized)) return 0.5;
+
+  const hasThousand = /(?:হাজার|thousand)/.test(normalized);
+  const hasHundred = /(?:শত|শো|শ\b|hundred)/.test(normalized);
+
+  const wordMap: Array<[RegExp, number]> = [
+    [/বারো|বার(?=\s|$)/, 12],
+    [/এগারো|এগার(?=\s|$)/, 11],
+    [/পনেরো|পনের(?=\s|$)/, 15],
+    [/বিশ|কুড়ি|কুড়ি/, 20],
+    [/ত্রিশ/, 30],
+    [/পঞ্চাশ/, 50],
+    [/দশ|\bten\b/, 10],
+    [/নয়|নয়|\bnine\b/, 9],
+    [/আট|\beight\b/, 8],
+    [/সাত|\bseven\b/, 7],
+    [/ছয়|ছয়|\bsix\b/, 6],
+    [/পাঁচ|পাচ|\bfive\b/, 5],
+    [/চার|\bfour\b/, 4],
+    [/তিন|\bthree\b/, 3],
+    [/দুই|\btwo\b|\bদু(?=\s|$)/, 2],
+    [/এক|\bone\b/, 1],
+  ];
+
+  // Handle "পাঁচশো" / "দুই হাজার" etc.
+  if (/পাঁচশ|পাচশ|পাঁচ\s*শত|পাঁচ\s*শো/.test(normalized)) return 500;
+  if (/দুইশ|দুশ|দুই\s*শত|দুই\s*শো/.test(normalized)) return 200;
+  if (/তিনশ|তিন\s*শত|তিন\s*শো/.test(normalized)) return 300;
+  if (/চারশ|চার\s*শত|চার\s*শো/.test(normalized)) return 400;
+  if (/একশ|এক\s*শত|এক\s*শো/.test(normalized)) return 100;
+
+  const hasHalfPrefix = /সাড়ে|সাড়ে/.test(normalized);
+  for (const [pattern, val] of wordMap) {
+    if (pattern.test(normalized)) {
+      if (hasThousand) return val * 1000;
+      if (hasHundred) return val * 100;
+      if (hasHalfPrefix && val >= 1 && val <= 12) return roundCurrency(val + 0.5);
+      return val;
+    }
+  }
+  if (hasThousand) return 1000;
+  if (hasHundred) return 100;
+  return null;
+}
+
+function parseExplicitDateFromText(
+  normalized: string,
+  todayISO: string,
+  allowFuture: boolean
+): { dateISO: string; cleaned: string; isExplicit: boolean; isFutureRejected?: boolean } {
+  let cleaned = normalized;
+
+  // ISO YYYY-MM-DD
+  const isoMatch = cleaned.match(/(\d{4}-\d{2}-\d{2})/);
+  if (isoMatch) {
+    const candidate = isoMatch[1];
+    cleaned = cleaned.replace(isoMatch[0], ' ');
+    if (!allowFuture && isFutureDate(candidate, todayISO)) {
+      return { dateISO: candidate, cleaned, isExplicit: true, isFutureRejected: true };
+    }
+    return { dateISO: candidate, cleaned, isExplicit: true };
+  }
+
+  // Day + month name: e.g. "24 ডিসেম্বর" or "24 dec"
+  for (const [mRegex, mNum] of MONTH_NAME_TO_NUM) {
+    const dayBefore = new RegExp(`(\\d{1,2})\\s*(?:ই|শে|ঠা|লা|রা|তারিখ|তারিখে)?\\s*${mRegex.source}`);
+    const matchBefore = cleaned.match(dayBefore);
+    if (matchBefore) {
+      const dayVal = Number(matchBefore[1]);
+      if (dayVal >= 1 && dayVal <= 31) {
+        const candidate = `${todayISO.slice(0, 4)}-${mNum}-${String(dayVal).padStart(2, '0')}`;
+        cleaned = cleaned.replace(matchBefore[0], ' ');
+        if (!allowFuture && isFutureDate(candidate, todayISO)) {
+          return { dateISO: candidate, cleaned, isExplicit: true, isFutureRejected: true };
+        }
+        return { dateISO: candidate, cleaned, isExplicit: true };
+      }
+    }
+  }
+
+  // Day + "তারিখ": e.g. "24 তারিখ"
+  const dayOnly = cleaned.match(/(\d{1,2})\s*(?:তারিখ|তারিখে)/);
+  if (dayOnly) {
+    const dayVal = Number(dayOnly[1]);
+    if (dayVal >= 1 && dayVal <= 31) {
+      const candidate = `${todayISO.slice(0, 7)}-${String(dayVal).padStart(2, '0')}`;
+      cleaned = cleaned.replace(dayOnly[0], ' ');
+      if (!allowFuture && isFutureDate(candidate, todayISO)) {
+        return { dateISO: candidate, cleaned, isExplicit: true, isFutureRejected: true };
+      }
+      return { dateISO: candidate, cleaned, isExplicit: true };
+    }
+  }
+
+  if (/আগামীকাল|tomorrow/.test(cleaned)) {
+    const next = shiftDateISO(todayISO, 1);
+    cleaned = cleaned.replace(/আগামীকাল|tomorrow/g, ' ');
+    if (!allowFuture) {
+      return { dateISO: next, cleaned, isExplicit: true, isFutureRejected: true };
+    }
+    return { dateISO: next, cleaned, isExplicit: true };
+  }
+
+  if (/গতকাল|yesterday/.test(cleaned)) {
+    cleaned = cleaned.replace(/গতকাল|yesterday/g, ' ');
+    return { dateISO: shiftDateISO(todayISO, -1), cleaned, isExplicit: true };
+  }
+
+  if (/পরশু/.test(cleaned)) {
+    const offset = allowFuture ? 2 : -2;
+    cleaned = cleaned.replace(/পরশু/g, ' ');
+    return { dateISO: shiftDateISO(todayISO, offset), cleaned, isExplicit: true };
+  }
+
+  if (/কালকে|কাল\b/.test(cleaned)) {
+    const offset = allowFuture ? 1 : -1;
+    cleaned = cleaned.replace(/কালকে|কাল\b/g, ' ');
+    return { dateISO: shiftDateISO(todayISO, offset), cleaned, isExplicit: true };
+  }
+
+  if (/আজকে|আজকের|আজ\b|today/.test(cleaned)) {
+    cleaned = cleaned.replace(/আজকে|আজকের|আজ\b|today/g, ' ');
+    return { dateISO: todayISO, cleaned, isExplicit: true };
+  }
+
+  return { dateISO: todayISO, cleaned, isExplicit: false };
+}
+
+function parseExpenseCategory(normalized: string): ExpenseCategory {
+  if (/বাজার|খাবার|চাল|ডাল|সবজি|মাছ|মাংস|নাস্তা|টিফিন|চা\b|food|grocery|lunch|dinner/.test(normalized)) {
+    return 'food';
+  }
+  if (/বাসা\s*ভাড়া|বাসা\s*ভাড়া|ঘর\s*ভাড়া|ঘর\s*ভাড়া|বিদ্যুৎ|কারেন্ট|গ্যাস|পানি|ইন্টারনেট|wifi|বিল\b|rent|bill/.test(normalized)) {
+    return 'rent';
+  }
+  if (/রিকশা|ভ্যান|বাস\b|গাড়ি|গাড়ি|অটো|যাতায়াত|যাতায়াত|ভাড়া|ভাড়া|transport|bus|rickshaw/.test(normalized)) {
+    return 'transport';
+  }
+  if (/ওষুধ|ডাক্তার|হাসপাতাল|চিকিৎসা|medicine|doctor|medical/.test(normalized)) {
+    return 'medical';
+  }
+  if (/বাড়ি|বাড়ি|পরিবার|বাবা|মা\b|বউ|স্ত্রী|family|home/.test(normalized)) {
+    return 'family';
+  }
+  if (/স্কুল|পড়াশোনা|পড়াশোনা|বই|খাতা|টিউশন|education|school/.test(normalized)) {
+    return 'education';
+  }
+  return 'other';
+}
+
+function parsePaymentMethod(normalized: string): PaymentMethod {
+  if (/বিকাশ|bkash/.test(normalized)) return 'bkash';
+  if (/নগদ\s*অ্যাপ|nagad/.test(normalized)) return 'nagad';
+  if (/রকেট|rocket/.test(normalized)) return 'rocket';
+  if (/ব্যাংক|bank/.test(normalized)) return 'bank';
+  return 'cash';
+}
+
+function parseAlarmTime(normalized: string): {
+  time24?: string;
+  ambiguousHour?: number;
+  missingTime?: boolean;
+} {
+  const hasMorning = /সকাল|ভোর|morning|\bam\b/.test(normalized);
+  const hasNoon = /দুপুর|noon/.test(normalized);
+  const hasAfternoon = /বিকাল|বিকেল|afternoon/.test(normalized);
+  const hasEvening = /সন্ধ্যা|evening/.test(normalized);
+  const hasNight = /রাত|night|\bpm\b/.test(normalized);
+  const hasPeriod = hasMorning || hasNoon || hasAfternoon || hasEvening || hasNight;
+
+  const hhmm = normalized.match(/(\d{1,2})\s*[:.]\s*(\d{2})/);
+  const hourOnly = normalized.match(/(\d{1,2})\s*(?:টা|টায়|টায়|বাজে|o'clock|am|pm)/);
+
+  let hour: number | null = null;
+  let minute = 0;
+
+  if (hhmm) {
+    hour = Number(hhmm[1]);
+    minute = Number(hhmm[2]);
+  } else if (hourOnly) {
+    hour = Number(hourOnly[1]);
+    if (/সাড়ে|সাড়ে/.test(normalized)) minute = 30;
+    else if (/সোয়া|সোয়া/.test(normalized)) minute = 15;
+    else if (/পৌনে/.test(normalized)) {
+      hour = hour > 1 ? hour - 1 : 12;
+      minute = 45;
+    }
+  } else {
+    // Spoken hour like "সকাল সাতটা"
+    const spoken = normalized.match(
+      /(এক|দুই|তিন|চার|পাঁচ|পাচ|ছয়|ছয়|সাত|আট|নয়|নয়|দশ|এগারো|বারো)\s*(?:টা|টায়|টায়|বাজে)/
+    );
+    if (spoken) {
+      const map: Record<string, number> = {
+        এক: 1,
+        দুই: 2,
+        তিন: 3,
+        চার: 4,
+        পাঁচ: 5,
+        পাচ: 5,
+        ছয়: 6,
+        ছয়: 6,
+        সাত: 7,
+        আট: 8,
+        নয়: 9,
+        নয়: 9,
+        দশ: 10,
+        এগারো: 11,
+        বারো: 12,
+      };
+      hour = map[spoken[1]] ?? null;
+      if (/সাড়ে|সাড়ে/.test(normalized)) minute = 30;
+    }
+  }
+
+  if (hour === null || !Number.isFinite(hour) || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+    return { missingTime: true };
+  }
+
+  // Ambiguous 12h time with no period marker
+  if (!hasPeriod && hour >= 1 && hour <= 12) {
+    return { ambiguousHour: hour };
+  }
+
+  let h24 = hour;
+  if (hasMorning) {
+    if (hour === 12) h24 = 0;
+  } else if (hasNoon) {
+    if (hour >= 1 && hour < 12) h24 = hour + 12;
+  } else if (hasAfternoon || hasEvening) {
+    if (hour >= 1 && hour < 12) h24 = hour + 12;
+  } else if (hasNight) {
+    if (hour >= 1 && hour <= 11) h24 = hour >= 6 ? hour + 12 : hour;
+    else if (hour === 12) h24 = 0;
+  }
+
+  return { time24: `${String(h24).padStart(2, '0')}:${String(minute).padStart(2, '0')}` };
+}
+
+function extractLoanPerson(text: string): string {
+  const cleaned = text.trim();
+  const patterns = [
+    /([^\s]+(?:\s+[^\s]+)?)\s*(?:এর|র)?\s*(?:কাছ\s*থেকে|থেকে)/,
+    /([^\s]+)\s*কে\s+/,
+    /(?:from|to)\s+([a-zA-Z\u0980-\u09FF]+)/i,
+  ];
+  for (const pat of patterns) {
+    const m = cleaned.match(pat);
+    if (m && m[1]) {
+      const candidate = m[1]
+        .replace(/(আজ|আজকে|গতকাল|কালকে|আমি|টাকা|ধার|লোন|দিলাম|নিলাম|পেলাম|দিয়েছি|দিয়েছি|নিয়েছি|নিয়েছি)/g, '')
+        .trim();
+      if (candidate.length >= 2) return candidate;
+    }
+  }
+  return '';
+}
+
+function detectNavigationTarget(normalized: string): XonaNavigateTarget | null {
+  const hasNavVerb = /(খোলো|খুলো|খুলে\s*দাও|যাও|দেখাও|ওপেন|open|go\s*to|show\s*tab|\btab\b|ট্যাব|পেজ|page|মেনু)/.test(
+    normalized
+  );
+  if (!hasNavVerb) return null;
+
+  // Never mistake a query ("কত", "কয়দিন") for navigation
+  if (/(কত|কয়দিন|কয়দিন|কতগুলো|কতটা|how\s*much|how\s*many)/.test(normalized)) return null;
+
+  const targets: Array<{ test: RegExp; target: XonaNavigateTarget }> = [
+    {
+      test: /(বেতন|স্যালারি|salary)/,
+      target: { tab: 'salary', labelBn: 'বেতন', labelEn: 'Salary' },
+    },
+    {
+      test: /(ওভারটাইম|ওটি|overtime|\bot\b)/,
+      target: { tab: 'overtime', labelBn: 'ওভারটাইম', labelEn: 'Overtime' },
+    },
+    {
+      test: /(হাজিরা|উপস্থিতি|attendance)/,
+      target: { tab: 'attendance', labelBn: 'হাজিরা', labelEn: 'Attendance' },
+    },
+    {
+      test: /(ধার|দেনা|লোন|loan)/,
+      target: { tab: 'expenses', sub: 'personal_loans', labelBn: 'ধার-দেনা', labelEn: 'Loans' },
+    },
+    {
+      test: /(হিসাব|খরচ|expense|accounts)/,
+      target: { tab: 'expenses', labelBn: 'হিসাব ও খরচ', labelEn: 'Accounts & Expenses' },
+    },
+    {
+      test: /(ক্যালকুলেটর|calculator)/,
+      target: {
+        tab: 'more',
+        sub: 'calculator',
+        subTabHint: 'calculators',
+        labelBn: 'ক্যালকুলেটর',
+        labelEn: 'Calculators',
+      },
+    },
+    {
+      test: /(শ্রম\s*আইন|আইন|law)/,
+      target: {
+        tab: 'more',
+        sub: 'calculator',
+        subTabHint: 'law',
+        labelBn: 'শ্রম আইন',
+        labelEn: 'Labor Law',
+      },
+    },
+    {
+      test: /(ভল্ট|ডকুমেন্ট|কাগজপত্র|vault|document)/,
+      target: { tab: 'more', sub: 'documents', labelBn: 'ডকুমেন্ট ভল্ট', labelEn: 'Document Vault' },
+    },
+    {
+      test: /(রিপোর্ট|বিশ্লেষণ|report)/,
+      target: { tab: 'more', sub: 'reports', labelBn: 'রিপোর্ট ও বিশ্লেষণ', labelEn: 'Reports' },
+    },
+    {
+      test: /(সাবস্ক্রিপশন|প্ল্যান|subscription|plan)/,
+      target: { tab: 'more', sub: 'subscriptions', labelBn: 'সাবস্ক্রিপশন', labelEn: 'Subscription' },
+    },
+    {
+      test: /(কন্টাক্ট|ফোনবুক|contact)/,
+      target: {
+        tab: 'more',
+        sub: 'contacts',
+        subTabHint: 'contacts',
+        labelBn: 'কন্টাক্ট বুক',
+        labelEn: 'Contacts',
+      },
+    },
+    {
+      test: /(কারখানা|factory|workplace)/,
+      target: {
+        tab: 'more',
+        sub: 'factory',
+        subTabHint: 'factory',
+        labelBn: 'কারখানার তথ্য',
+        labelEn: 'Factory Info',
+      },
+    },
+    {
+      test: /(রিমাইন্ডার|নোট|reminder|note)/,
+      target: {
+        tab: 'more',
+        sub: 'alarm',
+        subTabHint: 'reminders',
+        labelBn: 'রিমাইন্ডার ও নোট',
+        labelEn: 'Reminders & Notes',
+      },
+    },
+    {
+      test: /(অ্যালার্ম|alarm)/,
+      target: {
+        tab: 'more',
+        sub: 'alarm',
+        subTabHint: 'alarm',
+        labelBn: 'অ্যালার্ম',
+        labelEn: 'Alarms',
+      },
+    },
+    {
+      test: /(সাপোর্ট|সাহায্য|support|help)/,
+      target: { tab: 'more', sub: 'support', labelBn: 'সাপোর্ট', labelEn: 'Support' },
+    },
+    {
+      test: /(প্রোফাইল|সেটিংস|profile|settings)/,
+      target: { tab: 'more', sub: 'profile', labelBn: 'প্রোফাইল ও সেটিংস', labelEn: 'Profile & Settings' },
+    },
+    {
+      test: /(হোম|ড্যাশবোর্ড|home|dashboard)/,
+      target: { tab: 'dashboard', labelBn: 'হোম', labelEn: 'Home' },
+    },
+    {
+      test: /(আরও|more)/,
+      target: { tab: 'more', sub: 'menu', labelBn: 'আরও', labelEn: 'More' },
+    },
+  ];
+
+  for (const item of targets) {
+    if (item.test.test(normalized)) return item.target;
+  }
+  return null;
+}
+
+function detectProtectedSettingsIntent(normalized: string): XonaIntentResult | null {
+  const hasChangeVerb = /(বদলা|পরিবর্তন|চেঞ্জ|এডিট|সেট\s*কর|কেনো|কিনবো|পেমেন্ট\s*কর|চালু\s*কর|বন্ধ\s*কর|আপগ্রেড|change|update|edit|buy|upgrade|pay\s*subscription|trxid)/.test(
+    normalized
+  );
+  if (!hasChangeVerb) return null;
+
+  if (/(সাবস্ক্রিপশন|প্ল্যান|trxid|subscription|plan\s*upgrade)/.test(normalized)) {
+    return {
+      type: 'protected_guide',
+      replyBn:
+        'নিরাপত্তার জন্য সাবস্ক্রিপশন বা পেমেন্ট ভয়েস কমান্ডে পরিবর্তন করা হয় না। আমি শুধু গাইড করতে পারি—নিচের বাটনে চাপ দিয়ে সাবস্ক্রিপশন পেজে গিয়ে নিজে সম্পন্ন করুন।',
+      replyEn:
+        'For security, subscriptions and payments cannot be changed by voice. Tap below to open the Subscription page and complete it manually.',
+      navigate: { tab: 'more', sub: 'subscriptions', labelBn: 'সাবস্ক্রিপশন পেজ', labelEn: 'Subscription' },
+    };
+  }
+
+  if (/(বেসিক\s*বেতন|গ্রস\s*বেতন|বেতন\s*সেটিংস|ওটি\s*রেট|ওভারটাইম\s*রেট|salary\s*setting|basic\s*salary|gross\s*salary|ot\s*rate)/.test(normalized)) {
+    return {
+      type: 'protected_guide',
+      replyBn:
+        'বেতনের মূল সেটিংস (বেসিক/গ্রস বেতন বা ওটি রেট) ভয়েস কমান্ডে বদলানো হয় না যাতে হিসাব ভুল না হয়। প্রোফাইল ও সেটিংস থেকে নিজে আপডেট করুন।',
+      replyEn:
+        'Core salary settings (basic/gross salary or OT rate) cannot be modified by voice to protect your calculations. Please update them in Profile & Settings.',
+      navigate: { tab: 'more', sub: 'profile', labelBn: 'প্রোফাইল ও সেটিংস', labelEn: 'Profile & Settings' },
+    };
+  }
+
+  if (/(প্রোফাইল|পাসওয়ার্ড|পাসওয়ার্ড|ইমেইল|ফোন\s*নম্বর|নাম\s*বদলা|profile|password|email)/.test(normalized)) {
+    return {
+      type: 'protected_guide',
+      replyBn:
+        'নিরাপত্তার কারণে প্রোফাইল, ফোন নম্বর, ইমেইল বা পাসওয়ার্ড ভয়েস কমান্ডে পরিবর্তন করা যায় না। নিচের বাটনে চাপ দিয়ে প্রোফাইল ও সেটিংস পেজ খুলুন।',
+      replyEn:
+        'For safety, your profile, phone, email, or password cannot be changed by voice. Tap below to open Profile & Settings.',
+      navigate: { tab: 'more', sub: 'profile', labelBn: 'প্রোফাইল ও সেটিংস', labelEn: 'Profile & Settings' },
+    };
+  }
+
+  return null;
+}
+
+function buildQueryResponse(
+  normalized: string,
+  snapshot: XonaDataSnapshot
+): XonaIntentResult | null {
+  const isQuery = /(কত|কয়দিন|কয়দিন|কতগুলো|কতটা|হিসাব\s*বল|কত\s*টাকা|কত\s*ঘণ্টা|কত\s*ঘন্টা|how\s*much|how\s*many|total\s*|balance)/.test(
+    normalized
+  );
+  if (!isQuery) return null;
+
+  const isTodayScope = /(আজকে|আজকের|আজ\b|today)/.test(normalized);
+  const targetMonth = snapshot.selectedMonth || snapshot.currentMonthISO || snapshot.todayISO.slice(0, 7);
+  const monthLabelBn = `${BN_MONTH_SHORT[targetMonth.slice(5, 7)] || targetMonth.slice(5, 7)} ${toBengaliDigits(
+    targetMonth.slice(0, 4)
+  )}`;
+  const monthLabelEn = `${EN_MONTH_SHORT[targetMonth.slice(5, 7)] || targetMonth.slice(5, 7)} ${targetMonth.slice(
+    0,
+    4
+  )}`;
+
+  // 1. Overtime query
+  if (/(ওভারটাইম|ওটি|overtime|\bot\b)/.test(normalized)) {
+    const otRecords = snapshot.overtime.filter((r) => r.month === targetMonth);
+    const todayOt = snapshot.overtime.filter((r) => r.date === snapshot.todayISO);
+    if (isTodayScope) {
+      if (todayOt.length === 0) {
+        return {
+          type: 'query',
+          hasData: false,
+          replyBn: `${formatXonaShortDate(snapshot.todayISO, snapshot.todayISO, 'bn')} ওভারটাইমের কোনো তথ্য নেই।`,
+          replyEn: `No overtime data found for ${formatXonaShortDate(snapshot.todayISO, snapshot.todayISO, 'en')}.`,
+          navigate: { tab: 'overtime', labelBn: 'ওভারটাইম দেখুন', labelEn: 'Open Overtime' },
+        };
+      }
+      const sum = summarizeOvertimeRecords(snapshot.overtime, targetMonth, snapshot.todayISO);
+      return {
+        type: 'query',
+        hasData: true,
+        replyBn: `${formatXonaShortDate(snapshot.todayISO, snapshot.todayISO, 'bn')}: ওভারটাইম ${formatExactHours(
+          sum.dailyHours,
+          'bn'
+        )}, আনুমানিক আয় ${formatBDT(sum.dailyEarnings, 'bn')}।`,
+        replyEn: `${formatXonaShortDate(snapshot.todayISO, snapshot.todayISO, 'en')}: Overtime ${formatExactHours(
+          sum.dailyHours,
+          'en'
+        )}, estimated ${formatBDT(sum.dailyEarnings, 'en')}.`,
+        navigate: { tab: 'overtime', labelBn: 'ওভারটাইম দেখুন', labelEn: 'Open Overtime' },
+      };
+    }
+
+    if (otRecords.length === 0) {
+      return {
+        type: 'query',
+        hasData: false,
+        replyBn: `${monthLabelBn} মাসে ওভারটাইমের কোনো তথ্য নেই।`,
+        replyEn: `No overtime data found for ${monthLabelEn}.`,
+        navigate: { tab: 'overtime', labelBn: 'ওভারটাইম দেখুন', labelEn: 'Open Overtime' },
+      };
+    }
+    const sum = summarizeOvertimeRecords(snapshot.overtime, targetMonth, snapshot.todayISO);
+    return {
+      type: 'query',
+      hasData: true,
+      replyBn: `${monthLabelBn} মাসে মোট ওভারটাইম: ${formatExactHours(
+        sum.monthlyHours,
+        'bn'
+      )} (${toBengaliDigits(otRecords.length)} দিন), আনুমানিক আয় ${formatBDT(
+        sum.monthlyEarnings,
+        'bn'
+      )}।`,
+      replyEn: `${monthLabelEn} total overtime: ${formatExactHours(sum.monthlyHours, 'en')} (${
+        otRecords.length
+      } days), estimated ${formatBDT(sum.monthlyEarnings, 'en')}.`,
+      navigate: { tab: 'overtime', labelBn: 'ওভারটাইম দেখুন', labelEn: 'Open Overtime' },
+    };
+  }
+
+  // 2. Attendance query
+  if (/(হাজিরা|উপস্থিত|অনুপস্থিত|ছুটি|দেরি|attendance|present|absent|leave)/.test(normalized)) {
+    const monthAtt = snapshot.attendance.filter((a) => a.month === targetMonth);
+    if (monthAtt.length === 0) {
+      return {
+        type: 'query',
+        hasData: false,
+        replyBn: `${monthLabelBn} মাসে হাজিরার কোনো তথ্য নেই।`,
+        replyEn: `No attendance data found for ${monthLabelEn}.`,
+        navigate: { tab: 'attendance', labelBn: 'হাজিরা দেখুন', labelEn: 'Open Attendance' },
+      };
+    }
+    const att = summarizeAttendanceForMonth(monthAtt);
+    return {
+      type: 'query',
+      hasData: true,
+      replyBn: `${monthLabelBn} মাসের হাজিরা: উপস্থিত ${toBengaliDigits(
+        att.presentDays
+      )} দিন, দেরি ${toBengaliDigits(att.lateDays)} দিন, অনুপস্থিত ${toBengaliDigits(
+        att.absentDays
+      )} দিন, ছুটি ${toBengaliDigits(att.approvedLeaveDays)} দিন, সাপ্তাহিক ছুটি ${toBengaliDigits(
+        att.weeklyHolidays
+      )} দিন।`,
+      replyEn: `${monthLabelEn} attendance: Present ${att.presentDays}d, Late ${att.lateDays}d, Absent ${att.absentDays}d, Leave ${att.approvedLeaveDays}d, Weekly holiday ${att.weeklyHolidays}d.`,
+      navigate: { tab: 'attendance', labelBn: 'হাজিরা দেখুন', labelEn: 'Open Attendance' },
+    };
+  }
+
+  // 3. Salary query
+  if (/(বেতন|স্যালারি|salary|pay|আয়|আয়)/.test(normalized)) {
+    const monthSalaryRec = snapshot.salaryRecords.find((s) => s.month === targetMonth) || null;
+    const monthAtt = snapshot.attendance.filter((a) => a.month === targetMonth);
+    const monthPayments = snapshot.payments.filter((p) => p.month === targetMonth);
+    const hasAnyBase =
+      Number(snapshot.profile.basicSalary) > 0 ||
+      Number(snapshot.profile.grossSalary) > 0 ||
+      Boolean(monthSalaryRec) ||
+      monthPayments.length > 0;
+
+    if (!hasAnyBase) {
+      return {
+        type: 'query',
+        hasData: false,
+        replyBn: `${monthLabelBn} মাসে বেতনের কোনো তথ্য নেই। আগে বেতন সেটিংস বা পেমেন্ট যোগ করুন।`,
+        replyEn: `No salary data found for ${monthLabelEn}. Please configure salary or record a payment first.`,
+        navigate: { tab: 'salary', labelBn: 'বেতন ট্যাব খুলুন', labelEn: 'Open Salary' },
+      };
+    }
+
+    const otSum = summarizeOvertimeRecords(snapshot.overtime, targetMonth, snapshot.todayISO);
+    const salSummary = computeMonthlySalarySummary({
+      profile: snapshot.profile,
+      salaryRecord: monthSalaryRec,
+      monthAttendance: monthAtt,
+      otSummary: { monthlyHours: otSum.monthlyHours, monthlyEarnings: otSum.monthlyEarnings },
+    });
+    const netPayable = salSummary.totals.estimatedNetPayable;
+    const paySummary = summarizeMonthlyPayments(netPayable, monthPayments);
+    return {
+      type: 'query',
+      hasData: true,
+      replyBn: `${monthLabelBn} মাসের বেতন: আনুমানিক প্রাপ্য ${formatBDT(
+        netPayable,
+        'bn'
+      )}, পেয়েছেন ${formatBDT(paySummary.totalReceived, 'bn')}, বাকি ${formatBDT(
+        paySummary.outstandingBalance,
+        'bn'
+      )} (ওভারটাইমসহ)।`,
+      replyEn: `${monthLabelEn} salary: Net payable ${formatBDT(
+        netPayable,
+        'en'
+      )}, Received ${formatBDT(paySummary.totalReceived, 'en')}, Due ${formatBDT(
+        paySummary.outstandingBalance,
+        'en'
+      )} (incl. OT).`,
+      navigate: { tab: 'salary', labelBn: 'বেতন ট্যাব খুলুন', labelEn: 'Open Salary' },
+    };
+  }
+
+  // 4. Expense query
+  if (/(খরচ|বাজার|ব্যয়|ব্যয়|expense|spent)/.test(normalized)) {
+    const filtered = isTodayScope
+      ? snapshot.expenses.filter((e) => e.date === snapshot.todayISO)
+      : snapshot.expenses.filter((e) => e.month === targetMonth);
+
+    if (filtered.length === 0) {
+      return {
+        type: 'query',
+        hasData: false,
+        replyBn: isTodayScope
+          ? `${formatXonaShortDate(snapshot.todayISO, snapshot.todayISO, 'bn')} খরচের কোনো তথ্য নেই।`
+          : `${monthLabelBn} মাসে খরচের কোনো তথ্য নেই।`,
+        replyEn: isTodayScope
+          ? `No expense data found for ${formatXonaShortDate(snapshot.todayISO, snapshot.todayISO, 'en')}.`
+          : `No expense data found for ${monthLabelEn}.`,
+        navigate: { tab: 'expenses', labelBn: 'হিসাব দেখুন', labelEn: 'Open Accounts' },
+      };
+    }
+
+    const total = roundCurrency(filtered.reduce((acc, e) => acc + (Number(e.amount) || 0), 0));
+    return {
+      type: 'query',
+      hasData: true,
+      replyBn: isTodayScope
+        ? `${formatXonaShortDate(snapshot.todayISO, snapshot.todayISO, 'bn')} মোট খরচ: ${formatBDT(
+            total,
+            'bn'
+          )} (${toBengaliDigits(filtered.length)}টি এন্ট্রি)।`
+        : `${monthLabelBn} মাসে মোট খরচ: ${formatBDT(total, 'bn')} (${toBengaliDigits(
+            filtered.length
+          )}টি এন্ট্রি)।`,
+      replyEn: isTodayScope
+        ? `${formatXonaShortDate(snapshot.todayISO, snapshot.todayISO, 'en')} total expense: ${formatBDT(
+            total,
+            'en'
+          )} (${filtered.length} entries).`
+        : `${monthLabelEn} total expense: ${formatBDT(total, 'en')} (${filtered.length} entries).`,
+      navigate: { tab: 'expenses', labelBn: 'হিসাব দেখুন', labelEn: 'Open Accounts' },
+    };
+  }
+
+  // 5. Loan query
+  if (/(ধার|দেনা|পাওনা|লোন|loan)/.test(normalized)) {
+    const activeLoans = snapshot.loans.filter((l) => !l.isArchived);
+    if (activeLoans.length === 0) {
+      return {
+        type: 'query',
+        hasData: false,
+        replyBn: 'ধার-দেনার কোনো তথ্য নেই।',
+        replyEn: 'No loan records found.',
+        navigate: { tab: 'expenses', sub: 'personal_loans', labelBn: 'ধার-দেনা দেখুন', labelEn: 'Open Loans' },
+      };
+    }
+    const sum = summarizeAllPersonalLoans(activeLoans, snapshot.todayISO);
+    return {
+      type: 'query',
+      hasData: true,
+      replyBn: `ধার-দেনার হিসাব: আপনি পাবেন ${formatBDT(
+        sum.totalToReceive,
+        'bn'
+      )}, আপনি দেবেন ${formatBDT(sum.totalToRepay, 'bn')}।`,
+      replyEn: `Loan summary: Receivable ${formatBDT(sum.totalToReceive, 'en')}, Payable ${formatBDT(
+        sum.totalToRepay,
+        'en'
+      )}.`,
+      navigate: { tab: 'expenses', sub: 'personal_loans', labelBn: 'ধার-দেনা দেখুন', labelEn: 'Open Loans' },
+    };
+  }
+
+  return null;
+}
+
+function buildOvertimeProposal(params: {
+  operation: XonaActionOperation;
+  dateISO: string;
+  hours: number;
+  notes: string;
+  rawTranscript: string;
+  snapshot: XonaDataSnapshot;
+  existingRecord?: OvertimeRecord;
+}): XonaActionProposal {
+  const { operation, dateISO, hours, notes, rawTranscript, snapshot, existingRecord } = params;
+  const profile = snapshot.profile;
+  const wageBase = profile.otWageBase === 'gross' ? profile.grossSalary : profile.basicSalary;
+  const customRate =
+    profile.otCalculationMode === 'manual' && Number(profile.otCustomHourlyRate) > 0
+      ? Number(profile.otCustomHourlyRate)
+      : undefined;
+  const est = calculateOvertimeEstimate(
+    wageBase,
+    profile.otDivisor || 208,
+    profile.otMultiplier || 2,
+    hours,
+    customRate
+  );
+  const hourlyRate = est.hourlyRate > 0 ? est.hourlyRate : getEffectiveHourlyOtRate(profile);
+  const estimatedEarnings = est.estimatedEarnings > 0 ? est.estimatedEarnings : roundCurrency(hourlyRate * hours);
+  const isFri = isFridayISO(dateISO);
+
+  let duplicateWarningBn: string | undefined;
+  let duplicateWarningEn: string | undefined;
+  let oldValueSummaryBn: string | undefined;
+  let oldValueSummaryEn: string | undefined;
+
+  if (existingRecord) {
+    oldValueSummaryBn = `ওভারটাইম ${formatExactHours(existingRecord.approvedHours, 'bn')} (${formatBDT(
+      existingRecord.estimatedEarnings,
+      'bn'
+    )})`;
+    oldValueSummaryEn = `Overtime ${formatExactHours(existingRecord.approvedHours, 'en')} (${formatBDT(
+      existingRecord.estimatedEarnings,
+      'en'
+    )})`;
+    if (operation === 'create') {
+      duplicateWarningBn = `এই তারিখে আগে থেকেই ${oldValueSummaryBn} আছে — সেভ করলে এটি আপডেট হবে।`;
+      duplicateWarningEn = `This date already has ${oldValueSummaryEn} — saving will update it.`;
+    }
+  }
+
+  return {
+    id: makeProposalId(),
+    operation: existingRecord && operation === 'create' ? 'update' : operation,
+    kind: 'overtime',
+    date: dateISO,
+    existingId: existingRecord?.id,
+    hours: roundCurrency(hours),
+    hourlyRate,
+    estimatedEarnings,
+    fridayChoiceNeeded: isFri && operation !== 'delete',
+    notes,
+    rawTranscript,
+    duplicateWarningBn,
+    duplicateWarningEn,
+    oldValueSummaryBn,
+    oldValueSummaryEn,
+    previousRecord: existingRecord ? { ...existingRecord } : undefined,
+  };
+}
+
+/**
+ * Main deterministic parser for Bangla/English voice & text actions.
+ * Strict rules:
+ * - Never guesses missing amount, hours, or ambiguous alarm period.
+ * - Never blocks Friday (marks fridayChoiceNeeded so UI asks holiday vs present+OT).
+ * - Always checks duplicates & attaches old value snapshot for update/delete/overwrite.
+ * - Never mutates protected settings (salary settings/profile/subscription/payment).
+ */
+export function parseXonaIntent(
+  rawText: string,
+  snapshot: XonaDataSnapshot,
+  pendingClarification?: XonaClarificationPrompt | null
+): XonaIntentResult {
+  const text = (rawText || '').trim();
+  if (!text) return { type: 'none' };
+
+  const normalized = toEnglishDigits(text).toLowerCase().trim();
+
+  // 0. If there was a pending clarification question and the user answered concisely
+  if (pendingClarification?.pendingKind) {
+    if (/^(না|বাতিল|বাদ|cancel|no)$/i.test(normalized)) {
+      return { type: 'none' };
+    }
+    const kind = pendingClarification.pendingKind;
+    if (kind === 'alarm' && pendingClarification.pendingAlarmHour !== undefined) {
+      if (/সকাল|ভোর|morning|\bam\b/.test(normalized)) {
+        const h = pendingClarification.pendingAlarmHour;
+        const h24 = h === 12 ? 0 : h;
+        return {
+          type: 'action',
+          proposal: {
+            id: makeProposalId(),
+            operation: 'create',
+            kind: 'alarm',
+            date: pendingClarification.pendingDate || snapshot.todayISO,
+            alarmTime: `${String(h24).padStart(2, '0')}:00`,
+            title: 'ডিউটি অ্যালার্ম',
+            rawTranscript: text,
+          },
+        };
+      }
+      if (/রাত|বিকাল|সন্ধ্যা|দুপুর|night|evening|afternoon|\bpm\b/.test(normalized)) {
+        const h = pendingClarification.pendingAlarmHour;
+        const h24 = h === 12 ? 12 : h + 12;
+        return {
+          type: 'action',
+          proposal: {
+            id: makeProposalId(),
+            operation: 'create',
+            kind: 'alarm',
+            date: pendingClarification.pendingDate || snapshot.todayISO,
+            alarmTime: `${String(h24).padStart(2, '0')}:00`,
+            title: 'ডিউটি অ্যালার্ম',
+            rawTranscript: text,
+          },
+        };
+      }
+    }
+
+    const num = parseExactMoneyOrNumber(normalized);
+    if (num !== null && num > 0) {
+      const targetDate = pendingClarification.pendingDate || snapshot.todayISO;
+      if (kind === 'overtime' && num <= 16) {
+        const existing = snapshot.overtime.find((o) => o.date === targetDate);
+        return {
+          type: 'action',
+          proposal: buildOvertimeProposal({
+            operation: 'create',
+            dateISO: targetDate,
+            hours: num,
+            notes: `${toBengaliDigits(num)} ঘণ্টা ওভারটাইম`,
+            rawTranscript: text,
+            snapshot,
+            existingRecord: existing,
+          }),
+        };
+      }
+      if (kind === 'expense') {
+        const cat = pendingClarification.pendingCategory || 'other';
+        const dup = snapshot.expenses.find(
+          (e) => e.date === targetDate && e.category === cat && Math.abs(e.amount - num) < 0.005
+        );
+        return {
+          type: 'action',
+          proposal: {
+            id: makeProposalId(),
+            operation: 'create',
+            kind: 'expense',
+            date: targetDate,
+            amount: roundCurrency(num),
+            expenseCategory: cat,
+            title: getExpenseCategoryLabel(cat, 'bn'),
+            notes: text,
+            rawTranscript: text,
+            duplicateWarningBn: dup
+              ? `একই তারিখে ${getExpenseCategoryLabel(cat, 'bn')} ${formatBDT(dup.amount, 'bn')} আগে থেকেই আছে।`
+              : undefined,
+            duplicateWarningEn: dup
+              ? `Duplicate ${getExpenseCategoryLabel(cat, 'en')} ${formatBDT(dup.amount, 'en')} already exists on this date.`
+              : undefined,
+          },
+        };
+      }
+      if (kind === 'income') {
+        const dup = snapshot.payments.find(
+          (p) => p.paymentDate === targetDate && Math.abs(p.amountReceived - num) < 0.005
+        );
+        return {
+          type: 'action',
+          proposal: {
+            id: makeProposalId(),
+            operation: 'create',
+            kind: 'income',
+            date: targetDate,
+            amount: roundCurrency(num),
+            paymentMethod: 'cash',
+            isOtherIncome: false,
+            notes: text,
+            rawTranscript: text,
+            duplicateWarningBn: dup
+              ? `একই তারিখে ${formatBDT(dup.amountReceived, 'bn')} পেমেন্ট আগে থেকেই আছে।`
+              : undefined,
+            duplicateWarningEn: dup
+              ? `Payment of ${formatBDT(dup.amountReceived, 'en')} already exists on this date.`
+              : undefined,
+          },
+        };
+      }
+      if (kind === 'loan' && pendingClarification.pendingDirection) {
+        return {
+          type: 'action',
+          proposal: {
+            id: makeProposalId(),
+            operation: 'create',
+            kind: 'loan',
+            date: targetDate,
+            amount: roundCurrency(num),
+            loanDirection: pendingClarification.pendingDirection,
+            personName: pendingClarification.pendingPerson || 'অজানা ব্যক্তি',
+            notes: text,
+            rawTranscript: text,
+          },
+        };
+      }
+    }
+
+    // Bare amount clarification answered with type ("খরচ", "আয়", "ধার")
+    if (pendingClarification.pendingAmount && pendingClarification.pendingAmount > 0) {
+      const amt = pendingClarification.pendingAmount;
+      const targetDate = pendingClarification.pendingDate || snapshot.todayISO;
+      if (/খরচ|বাজার|expense/.test(normalized)) {
+        const cat = parseExpenseCategory(normalized);
+        return {
+          type: 'action',
+          proposal: {
+            id: makeProposalId(),
+            operation: 'create',
+            kind: 'expense',
+            date: targetDate,
+            amount: amt,
+            expenseCategory: cat,
+            title: text,
+            notes: text,
+            rawTranscript: text,
+          },
+        };
+      }
+      if (/বেতন|আয়|আয়|income|salary/.test(normalized)) {
+        return {
+          type: 'action',
+          proposal: {
+            id: makeProposalId(),
+            operation: 'create',
+            kind: 'income',
+            date: targetDate,
+            amount: amt,
+            paymentMethod: parsePaymentMethod(normalized),
+            isOtherIncome: !/বেতন|salary/.test(normalized),
+            notes: text,
+            rawTranscript: text,
+          },
+        };
+      }
+      if (/ধার\s*নিলাম|borrowed/.test(normalized)) {
+        return {
+          type: 'action',
+          proposal: {
+            id: makeProposalId(),
+            operation: 'create',
+            kind: 'loan',
+            date: targetDate,
+            amount: amt,
+            loanDirection: 'borrowed',
+            personName: extractLoanPerson(text) || 'অজানা ব্যক্তি',
+            notes: text,
+            rawTranscript: text,
+          },
+        };
+      }
+      if (/ধার\s*দিলাম|lent/.test(normalized)) {
+        return {
+          type: 'action',
+          proposal: {
+            id: makeProposalId(),
+            operation: 'create',
+            kind: 'loan',
+            date: targetDate,
+            amount: amt,
+            loanDirection: 'lent',
+            personName: extractLoanPerson(text) || 'অজানা ব্যক্তি',
+            notes: text,
+            rawTranscript: text,
+          },
+        };
+      }
+    }
+  }
+
+  // 1. Protected settings (NEVER mutate salary settings/profile/subscription/payment)
+  const protectedRes = detectProtectedSettingsIntent(normalized);
+  if (protectedRes) return protectedRes;
+
+  // 2. Navigation intents
+  const navTarget = detectNavigationTarget(normalized);
+  if (navTarget) {
+    return {
+      type: 'navigate',
+      target: navTarget,
+      replyBn: `${navTarget.labelBn} ট্যাব খুলে দিলাম।`,
+      replyEn: `Opened ${navTarget.labelEn}.`,
+    };
+  }
+
+  // 3. Query intents (real user data, "তথ্য নেই" if empty)
+  const queryRes = buildQueryResponse(normalized, snapshot);
+  if (queryRes) return queryRes;
+
+  // Detect delete/edit intent verbs
+  const isDelete = /(মুছে\s*দাও|মুছে\s*ফেলো|ডিলিট|বাদ\s*দাও|delete|remove)/.test(normalized);
+  const isEdit = /(বদলে|পরিবর্তন\s*কর|এডিট\s*কর|আপডেট\s*কর|সংশোধন\s*কর|change|edit|update)/.test(
+    normalized
+  );
+
+  // 4. NOTE intent
+  if (/^(নোট|note)\b|নোট\s*(লেখো|রাখো|করো|যোগ|দাও)/.test(normalized)) {
+    const dateInfo = parseExplicitDateFromText(normalized, snapshot.todayISO, true);
+    const cleanedNote = text
+      .replace(/^(নোট\s*(লেখো|রাখো|করো|যোগ\s*করো|দাও)?\s*[:\-—]?|note\s*[:\-—]?)/i, '')
+      .trim();
+    if (!cleanedNote) {
+      return {
+        type: 'clarify',
+        clarification: {
+          questionBn: 'নোটে কী লিখে রাখবো?',
+          questionEn: 'What should I write in the note?',
+          pendingKind: 'note',
+          pendingDate: dateInfo.dateISO,
+        },
+      };
+    }
+    return {
+      type: 'action',
+      proposal: {
+        id: makeProposalId(),
+        operation: 'create',
+        kind: 'note',
+        date: dateInfo.dateISO,
+        title: cleanedNote.slice(0, 120),
+        notes: `${XONA_NOTE_MARKER} ${cleanedNote}`.slice(0, 250),
+        rawTranscript: text,
+      },
+    };
+  }
+
+  // 5. ALARM intent
+  if (/(অ্যালার্ম|এলার্ম|alarm)/.test(normalized)) {
+    const dateInfo = parseExplicitDateFromText(normalized, snapshot.todayISO, true);
+    if (isDelete) {
+      const target = snapshot.alarms[0];
+      if (!target) {
+        return {
+          type: 'query',
+          hasData: false,
+          replyBn: 'মুছে ফেলার মতো কোনো অ্যালার্ম নেই।',
+          replyEn: 'No alarm found to delete.',
+        };
+      }
+      return {
+        type: 'action',
+        proposal: {
+          id: makeProposalId(),
+          operation: 'delete',
+          kind: 'alarm',
+          date: dateInfo.dateISO,
+          existingId: target.id,
+          alarmTime: target.time,
+          title: target.label,
+          oldValueSummaryBn: `অ্যালার্ম: ${formatTime12hSimple(target.time, 'bn')} (${target.label})`,
+          oldValueSummaryEn: `Alarm: ${formatTime12hSimple(target.time, 'en')} (${target.label})`,
+          previousRecord: { ...target },
+          rawTranscript: text,
+        },
+      };
+    }
+
+    const parsedTime = parseAlarmTime(dateInfo.cleaned);
+    if (parsedTime.missingTime) {
+      return {
+        type: 'clarify',
+        clarification: {
+          questionBn: 'কয়টার সময় অ্যালার্ম সেট করবো? (যেমন: সকাল ৭টা)',
+          questionEn: 'What time should I set the alarm? (e.g. 7 AM)',
+          pendingKind: 'alarm',
+          pendingDate: dateInfo.dateISO,
+          quickRepliesBn: ['সকাল ৭টা', 'সকাল ৮টা', 'রাত ৮টা'],
+          quickRepliesEn: ['7 AM', '8 AM', '8 PM'],
+        },
+      };
+    }
+    if (parsedTime.ambiguousHour !== undefined) {
+      const hBn = toBengaliDigits(parsedTime.ambiguousHour);
+      return {
+        type: 'clarify',
+        clarification: {
+          questionBn: `সকাল ${hBn}টা নাকি রাত ${hBn}টায় অ্যালার্ম দেবো?`,
+          questionEn: `Should I set the alarm for ${parsedTime.ambiguousHour} AM or PM?`,
+          pendingKind: 'alarm',
+          pendingDate: dateInfo.dateISO,
+          pendingAlarmHour: parsedTime.ambiguousHour,
+          quickRepliesBn: [`সকাল ${hBn}টা`, `রাত ${hBn}টা`],
+          quickRepliesEn: [`${parsedTime.ambiguousHour} AM`, `${parsedTime.ambiguousHour} PM`],
+        },
+      };
+    }
+
+    return {
+      type: 'action',
+      proposal: {
+        id: makeProposalId(),
+        operation: 'create',
+        kind: 'alarm',
+        date: dateInfo.dateISO,
+        alarmTime: parsedTime.time24,
+        title: /ওটি|ওভারটাইম/.test(normalized)
+          ? 'ওভারটাইম অ্যালার্ম'
+          : /ওষুধ|মেডিসিন/.test(normalized)
+          ? 'ওষুধ খাওয়ার সময়'
+          : 'ডিউটি অ্যালার্ম',
+        rawTranscript: text,
+      },
+    };
+  }
+
+  // 6. REMINDER intent
+  if (/(রিমাইন্ডার|মনে\s*করিয়ে|মনে\s*করিয়ে|মনে\s*রেখো|reminder|remind)/.test(normalized)) {
+    const dateInfo = parseExplicitDateFromText(normalized, snapshot.todayISO, true);
+    if (isDelete) {
+      const target = snapshot.reminders.find((r) => !r.isCompleted) || snapshot.reminders[0];
+      if (!target) {
+        return {
+          type: 'query',
+          hasData: false,
+          replyBn: 'মুছে ফেলার মতো কোনো রিমাইন্ডার নেই।',
+          replyEn: 'No reminder found to delete.',
+        };
+      }
+      return {
+        type: 'action',
+        proposal: {
+          id: makeProposalId(),
+          operation: 'delete',
+          kind: 'reminder',
+          date: target.dueDate || dateInfo.dateISO,
+          existingId: target.id,
+          title: target.title,
+          oldValueSummaryBn: `রিমাইন্ডার: ${target.title} (${formatXonaShortDate(
+            target.dueDate,
+            snapshot.todayISO,
+            'bn'
+          )})`,
+          oldValueSummaryEn: `Reminder: ${target.title} (${formatXonaShortDate(
+            target.dueDate,
+            snapshot.todayISO,
+            'en'
+          )})`,
+          previousRecord: { ...target },
+          rawTranscript: text,
+        },
+      };
+    }
+    const cleanTitle = text
+      .replace(/(রিমাইন্ডার\s*(দাও|সেট\s*করো|রাখো|যোগ\s*করো)?|মনে\s*করি[য়য]ে\s*দাও|remind\s*me\s*(to)?|reminder)/gi, '')
+      .trim();
+    if (!cleanTitle) {
+      return {
+        type: 'clarify',
+        clarification: {
+          questionBn: 'কী বিষয়ে রিমাইন্ডার মনে করিয়ে দেবো?',
+          questionEn: 'What should I remind you about?',
+          pendingKind: 'reminder',
+          pendingDate: dateInfo.dateISO,
+        },
+      };
+    }
+    return {
+      type: 'action',
+      proposal: {
+        id: makeProposalId(),
+        operation: 'create',
+        kind: 'reminder',
+        date: dateInfo.dateISO,
+        title: cleanTitle.slice(0, 120),
+        notes: text,
+        rawTranscript: text,
+      },
+    };
+  }
+
+  // 7. OVERTIME intent
+  if (/(ওভারটাইম|ওটি|overtime|\bot\b|ঘণ্টা\s*ডিউটি|ঘন্টা\s*ডিউটি)/.test(normalized)) {
+    const dateInfo = parseExplicitDateFromText(normalized, snapshot.todayISO, false);
+    if (dateInfo.isFutureRejected) {
+      return {
+        type: 'clarify',
+        clarification: {
+          questionBn: 'ভবিষ্যতের তারিখে ওভারটাইম যোগ করা যায় না। আজ নাকি গতকালের ওভারটাইম লিখবো?',
+          questionEn: 'Overtime cannot be added for a future date. Should I log it for today or yesterday?',
+          pendingKind: 'overtime',
+          quickRepliesBn: ['আজকে ২ ঘণ্টা ওভারটাইম', 'গতকাল ২ ঘণ্টা ওভারটাইম'],
+          quickRepliesEn: ['Today 2 hours overtime', 'Yesterday 2 hours overtime'],
+        },
+      };
+    }
+
+    const existing = snapshot.overtime.find((o) => o.date === dateInfo.dateISO);
+    if (isDelete) {
+      if (!existing) {
+        return {
+          type: 'query',
+          hasData: false,
+          replyBn: `${formatXonaShortDate(dateInfo.dateISO, snapshot.todayISO, 'bn')} তারিখে মুছে ফেলার মতো কোনো ওভারটাইম নেই।`,
+          replyEn: `No overtime record found on ${formatXonaShortDate(
+            dateInfo.dateISO,
+            snapshot.todayISO,
+            'en'
+          )} to delete.`,
+        };
+      }
+      return {
+        type: 'action',
+        proposal: buildOvertimeProposal({
+          operation: 'delete',
+          dateISO: dateInfo.dateISO,
+          hours: existing.approvedHours,
+          notes: existing.notes,
+          rawTranscript: text,
+          snapshot,
+          existingRecord: existing,
+        }),
+      };
+    }
+
+    const hours = parseExactMoneyOrNumber(dateInfo.cleaned);
+    if (hours === null || hours <= 0 || hours > 16) {
+      return {
+        type: 'clarify',
+        clarification: {
+          questionBn: `${formatXonaShortDate(dateInfo.dateISO, snapshot.todayISO, 'bn')} — কত ঘণ্টা ওভারটাইম যোগ করবো?`,
+          questionEn: `${formatXonaShortDate(dateInfo.dateISO, snapshot.todayISO, 'en')} — how many hours of overtime?`,
+          pendingKind: 'overtime',
+          pendingDate: dateInfo.dateISO,
+          quickRepliesBn: ['১ ঘণ্টা', '২ ঘণ্টা', '২.৫ ঘণ্টা', '৩ ঘণ্টা'],
+          quickRepliesEn: ['1', '2', '2.5', '3'],
+        },
+      };
+    }
+
+    return {
+      type: 'action',
+      proposal: buildOvertimeProposal({
+        operation: isEdit && existing ? 'update' : 'create',
+        dateISO: dateInfo.dateISO,
+        hours,
+        notes: `${toBengaliDigits(hours)} ঘণ্টা ওভারটাইম`,
+        rawTranscript: text,
+        snapshot,
+        existingRecord: existing,
+      }),
+    };
+  }
+
+  // 8. ATTENDANCE intent
+  if (/(হাজিরা|উপস্থিত|অনুপস্থিত|দেরি|ছুটি|সাপ্তাহিক\s*ছুটি|সরকারি\s*ছুটি|present|absent|late|leave)/.test(normalized)) {
+    const dateInfo = parseExplicitDateFromText(normalized, snapshot.todayISO, false);
+    if (dateInfo.isFutureRejected) {
+      return {
+        type: 'clarify',
+        clarification: {
+          questionBn: 'ভবিষ্যতের তারিখে হাজিরা দেওয়া যায় না। আজকের হাজিরা লিখবো কি?',
+          questionEn: 'Attendance cannot be marked for a future date. Should I log today?',
+          pendingKind: 'attendance',
+          quickRepliesBn: ['আজকে উপস্থিত', 'গতকাল উপস্থিত'],
+          quickRepliesEn: ['Present today', 'Present yesterday'],
+        },
+      };
+    }
+
+    const existing = snapshot.attendance.find((a) => a.date === dateInfo.dateISO);
+    if (isDelete) {
+      if (!existing) {
+        return {
+          type: 'query',
+          hasData: false,
+          replyBn: `${formatXonaShortDate(dateInfo.dateISO, snapshot.todayISO, 'bn')} তারিখে মুছে ফেলার মতো কোনো হাজিরা নেই।`,
+          replyEn: `No attendance record found on ${formatXonaShortDate(
+            dateInfo.dateISO,
+            snapshot.todayISO,
+            'en'
+          )} to delete.`,
+        };
+      }
+      return {
+        type: 'action',
+        proposal: {
+          id: makeProposalId(),
+          operation: 'delete',
+          kind: 'attendance',
+          date: dateInfo.dateISO,
+          existingId: existing.id,
+          attendanceStatus: existing.status,
+          oldValueSummaryBn: `হাজিরা: ${getAttendanceStatusLabel(existing.status, 'bn')}`,
+          oldValueSummaryEn: `Attendance: ${getAttendanceStatusLabel(existing.status, 'en')}`,
+          previousRecord: { ...existing },
+          rawTranscript: text,
+        },
+      };
+    }
+
+    let status: AttendanceStatus | null = null;
+    if (/অনুপস্থিত|absent|অ্যাবসেন্ট/.test(normalized)) status = 'absent';
+    else if (/দেরি|লেট|late/.test(normalized)) status = 'late';
+    else if (/সরকারি\s*ছুটি|public\s*holiday/.test(normalized)) status = 'public_holiday';
+    else if (/সাপ্তাহিক\s*ছুটি|weekly\s*holiday/.test(normalized)) status = 'weekly_holiday';
+    else if (/ছুটি|leave/.test(normalized)) status = 'approved_leave';
+    else if (/উপস্থিত|present|প্রেজেন্ট|ডিউটি\s*কর/.test(normalized)) status = 'present';
+
+    const isFri = isFridayISO(dateInfo.dateISO);
+    if (status === null) {
+      return {
+        type: 'clarify',
+        clarification: {
+          questionBn: `${formatXonaShortDate(dateInfo.dateISO, snapshot.todayISO, 'bn')} — উপস্থিত, অনুপস্থিত নাকি ছুটি হিসেবে লিখবো?`,
+          questionEn: `${formatXonaShortDate(dateInfo.dateISO, snapshot.todayISO, 'en')} — Present, Absent, or Leave?`,
+          pendingKind: 'attendance',
+          pendingDate: dateInfo.dateISO,
+          quickRepliesBn: isFri
+            ? ['আজকে সাপ্তাহিক ছুটি', 'আজকে উপস্থিত']
+            : ['আজকে উপস্থিত', 'আজকে অনুপস্থিত', 'আজকে ছুটি'],
+          quickRepliesEn: isFri
+            ? ['Weekly holiday', 'Present']
+            : ['Present', 'Absent', 'Leave'],
+        },
+      };
+    }
+
+    const oldAttBn = existing ? `হাজিরা: ${getAttendanceStatusLabel(existing.status, 'bn')}` : undefined;
+    const oldAttEn = existing ? `Attendance: ${getAttendanceStatusLabel(existing.status, 'en')}` : undefined;
+
+    return {
+      type: 'action',
+      proposal: {
+        id: makeProposalId(),
+        operation: existing ? 'update' : 'create',
+        kind: 'attendance',
+        date: dateInfo.dateISO,
+        existingId: existing?.id,
+        attendanceStatus: status,
+        fridayChoiceNeeded: isFri && status === 'present',
+        notes: text,
+        rawTranscript: text,
+        duplicateWarningBn: existing ? `এই তারিখে আগে থেকেই ${oldAttBn} আছে — বদলে নতুন মান সেভ হবে।` : undefined,
+        duplicateWarningEn: existing ? `Already recorded as ${oldAttEn} — saving will update it.` : undefined,
+        oldValueSummaryBn: oldAttBn,
+        oldValueSummaryEn: oldAttEn,
+        previousRecord: existing ? { ...existing } : undefined,
+      },
+    };
+  }
+
+  // 9. LOAN intent (ধার নিলাম / দিলাম)
+  if (/(ধার|লোন|ঋণ|loan|borrow|lent)/.test(normalized)) {
+    const dateInfo = parseExplicitDateFromText(normalized, snapshot.todayISO, false);
+    const amount = parseExactMoneyOrNumber(dateInfo.cleaned);
+    const isBorrowed = /(নিলাম|নিয়েছি|নিয়েছি|পাইলাম|borrow)/.test(normalized);
+    const isLent = /(দিলাম|দিয়েছি|দিয়েছি|পাঠাইলাম|lent|gave)/.test(normalized);
+    const person = extractLoanPerson(text);
+
+    if (!isBorrowed && !isLent) {
+      return {
+        type: 'clarify',
+        clarification: {
+          questionBn: 'ধার কি নিলাম (আমি দেব), নাকি দিলাম (আমি পাব)?',
+          questionEn: 'Did you borrow this loan (you owe) or lend it (owed to you)?',
+          pendingKind: 'loan',
+          pendingDate: dateInfo.dateISO,
+          pendingAmount: amount || undefined,
+          pendingPerson: person || undefined,
+          quickRepliesBn: amount ? ['ধার নিলাম', 'ধার দিলাম'] : undefined,
+          quickRepliesEn: amount ? ['Borrowed', 'Lent'] : undefined,
+        },
+      };
+    }
+
+    const direction: PersonalLoanDirection = isBorrowed ? 'borrowed' : 'lent';
+    if (amount === null || amount <= 0) {
+      return {
+        type: 'clarify',
+        clarification: {
+          questionBn: `কত টাকা ${direction === 'borrowed' ? 'ধার নিয়েছেন' : 'ধার দিয়েছেন'}?`,
+          questionEn: `How much did you ${direction === 'borrowed' ? 'borrow' : 'lend'}?`,
+          pendingKind: 'loan',
+          pendingDate: dateInfo.dateISO,
+          pendingDirection: direction,
+          pendingPerson: person || 'অজানা ব্যক্তি',
+        },
+      };
+    }
+
+    const dup = snapshot.loans.find(
+      (l) =>
+        !l.isArchived &&
+        getLoanDirection(l) === direction &&
+        Math.abs(getLoanOriginalAmount(l) - amount) < 0.005 &&
+        l.transactionDate === dateInfo.dateISO
+    );
+
+    return {
+      type: 'action',
+      proposal: {
+        id: makeProposalId(),
+        operation: 'create',
+        kind: 'loan',
+        date: dateInfo.dateISO,
+        amount: roundCurrency(amount),
+        loanDirection: direction,
+        personName: person || 'অজানা ব্যক্তি',
+        notes: text,
+        rawTranscript: text,
+        duplicateWarningBn: dup
+          ? `একই তারিখে ${getLoanPersonName(dup)}-এর সাথে ${formatBDT(
+              getLoanOriginalAmount(dup),
+              'bn'
+            )} ধার আগে থেকেই আছে।`
+          : undefined,
+        duplicateWarningEn: dup
+          ? `A loan of ${formatBDT(getLoanOriginalAmount(dup), 'en')} with ${getLoanPersonName(
+              dup
+            )} already exists on this date.`
+          : undefined,
+      },
+    };
+  }
+
+  // 10. INCOME / SALARY RECEIVED intent
+  if (/(বেতন\s*পে|স্যালারি\s*পে|আয়\s*পে|আয়\s*পে|বোনাস\s*পে|টাকা\s*পে|জমা\s*হয়েছে|জমা\s*হয়েছে|salary\s*received|income\s*received|got\s*paid)/.test(normalized)) {
+    const dateInfo = parseExplicitDateFromText(normalized, snapshot.todayISO, false);
+    const amount = parseExactMoneyOrNumber(dateInfo.cleaned);
+    if (amount === null || amount <= 0) {
+      return {
+        type: 'clarify',
+        clarification: {
+          questionBn: 'কত টাকা পেয়েছেন?',
+          questionEn: 'How much money did you receive?',
+          pendingKind: 'income',
+          pendingDate: dateInfo.dateISO,
+        },
+      };
+    }
+    const isOther = !/(বেতন|স্যালারি|salary)/.test(normalized);
+    const method = parsePaymentMethod(normalized);
+    const dup = snapshot.payments.find(
+      (p) =>
+        p.paymentDate === dateInfo.dateISO &&
+        Math.abs(p.amountReceived - amount) < 0.005 &&
+        isOtherIncomePayment(p) === isOther
+    );
+    return {
+      type: 'action',
+      proposal: {
+        id: makeProposalId(),
+        operation: 'create',
+        kind: 'income',
+        date: dateInfo.dateISO,
+        amount: roundCurrency(amount),
+        paymentMethod: method,
+        isOtherIncome: isOther,
+        incomeSource: isOther ? (/বোনাস/.test(normalized) ? 'বোনাস' : 'অন্যান্য আয়') : 'বেতন',
+        notes: text,
+        rawTranscript: text,
+        duplicateWarningBn: dup
+          ? `একই তারিখে ${formatBDT(dup.amountReceived, 'bn')} আয় আগে থেকেই লেখা আছে।`
+          : undefined,
+        duplicateWarningEn: dup
+          ? `Income of ${formatBDT(dup.amountReceived, 'en')} already exists on this date.`
+          : undefined,
+      },
+    };
+  }
+
+  // 11. EXPENSE intent (delete last expense OR create expense)
+  const isExpenseKeyword = /(খরচ|বাজার|চাল|ডাল|সবজি|মাছ|মাংস|খাবার|টিফিন|নাস্তা|বাসা\s*ভাড়া|বাসা\s*ভাড়া|ঘর\s*ভাড়া|ঘর\s*ভাড়া|রিকশা|বাস\s*ভাড়া|বাস\s*ভাড়া|গাড়ি|গাড়ি|ওষুধ|ডাক্তার|বিদ্যুৎ|গ্যাস|পানি|ইন্টারনেট|বিল|expense|spent|bazar)/.test(
+    normalized
+  );
+  if (isExpenseKeyword) {
+    const dateInfo = parseExplicitDateFromText(normalized, snapshot.todayISO, false);
+    if (isDelete) {
+      const candidate =
+        snapshot.expenses.find((e) => e.date === dateInfo.dateISO) ||
+        (/শেষের|সর্বশেষ|last/.test(normalized) ? snapshot.expenses[0] : undefined);
+      if (!candidate) {
+        return {
+          type: 'query',
+          hasData: false,
+          replyBn: 'মুছে ফেলার মতো কোনো খরচের এন্ট্রি খুঁজে পাওয়া যায়নি।',
+          replyEn: 'No matching expense entry found to delete.',
+        };
+      }
+      return {
+        type: 'action',
+        proposal: {
+          id: makeProposalId(),
+          operation: 'delete',
+          kind: 'expense',
+          date: candidate.date,
+          existingId: candidate.id,
+          amount: candidate.amount,
+          expenseCategory: candidate.category,
+          title: candidate.description || getExpenseCategoryLabel(candidate.category, 'bn'),
+          oldValueSummaryBn: `${getExpenseCategoryLabel(candidate.category, 'bn')} ${formatBDT(
+            candidate.amount,
+            'bn'
+          )}`,
+          oldValueSummaryEn: `${getExpenseCategoryLabel(candidate.category, 'en')} ${formatBDT(
+            candidate.amount,
+            'en'
+          )}`,
+          previousRecord: { ...candidate },
+          rawTranscript: text,
+        },
+      };
+    }
+
+    const category = parseExpenseCategory(dateInfo.cleaned);
+    const amount = parseExactMoneyOrNumber(dateInfo.cleaned);
+    if (amount === null || amount <= 0) {
+      return {
+        type: 'clarify',
+        clarification: {
+          questionBn: `${getExpenseCategoryLabel(category, 'bn')} — কত টাকা খরচ হয়েছে?`,
+          questionEn: `${getExpenseCategoryLabel(category, 'en')} — how much did you spend?`,
+          pendingKind: 'expense',
+          pendingDate: dateInfo.dateISO,
+          pendingCategory: category,
+        },
+      };
+    }
+
+    const dup = snapshot.expenses.find(
+      (e) =>
+        e.date === dateInfo.dateISO &&
+        e.category === category &&
+        Math.abs(e.amount - amount) < 0.005
+    );
+
+    return {
+      type: 'action',
+      proposal: {
+        id: makeProposalId(),
+        operation: 'create',
+        kind: 'expense',
+        date: dateInfo.dateISO,
+        amount: roundCurrency(amount),
+        expenseCategory: category,
+        title: text.slice(0, 120),
+        notes: text,
+        rawTranscript: text,
+        duplicateWarningBn: dup
+          ? `একই তারিখে ${getExpenseCategoryLabel(category, 'bn')} ${formatBDT(
+              dup.amount,
+              'bn'
+            )} আগে থেকেই আছে।`
+          : undefined,
+        duplicateWarningEn: dup
+          ? `Duplicate ${getExpenseCategoryLabel(category, 'en')} ${formatBDT(
+              dup.amount,
+              'en'
+            )} already exists on this date.`
+          : undefined,
+      },
+    };
+  }
+
+  // 12. Bare amount with no clear type → ask ONE short clarifying question (NEVER guess!)
+  const bareAmount = parseExactMoneyOrNumber(normalized);
+  if (bareAmount !== null && bareAmount > 0 && /(টাকা|taka|tk|\d)/.test(normalized) && !/(tab|ট্যাব|কী|কিভাবে|কোথায়|কোথায়|what|how)/.test(normalized)) {
+    const dateInfo = parseExplicitDateFromText(normalized, snapshot.todayISO, false);
+    // Avoid catching pure date expressions like "২৪ ডিসেম্বর"
+    if (!dateInfo.isExplicit || parseExactMoneyOrNumber(dateInfo.cleaned) !== null) {
+      return {
+        type: 'clarify',
+        clarification: {
+          questionBn: `${formatBDT(bareAmount, 'bn')} — এটি কি খরচ, আয়, নাকি ধার হিসেবে লিখবো?`,
+          questionEn: `${formatBDT(bareAmount, 'en')} — should I save this as an expense, income, or loan?`,
+          pendingAmount: bareAmount,
+          pendingDate: dateInfo.dateISO,
+          pendingKind: 'expense',
+          quickRepliesBn: ['খরচ', 'বেতন/আয়', 'ধার নিলাম', 'ধার দিলাম'],
+          quickRepliesEn: ['Expense', 'Income', 'Borrowed', 'Lent'],
+        },
+      };
+    }
+  }
+
+  return { type: 'none' };
+}
+
+/**
+ * Generates the exact human-friendly confirmation question text for a proposal.
+ * Example: "আজ ২৪ ডিসেম্বর, বৃহস্পতিবার — ওভারটাইম ২ ঘণ্টা যোগ করবো?"
+ */
+export function formatProposalConfirmQuestion(
+  proposal: XonaActionProposal,
+  todayISO: string,
+  lang: Language = 'bn'
+): string {
+  const dateLabel = formatXonaShortDate(proposal.date, todayISO, lang);
+  const verbBn =
+    proposal.operation === 'delete'
+      ? 'মুছে ফেলবো?'
+      : proposal.operation === 'update'
+      ? 'বদলে সেভ করবো?'
+      : 'যোগ করবো?';
+  const verbEn =
+    proposal.operation === 'delete'
+      ? 'delete this?'
+      : proposal.operation === 'update'
+      ? 'update and save?'
+      : 'add this?';
+
+  if (lang === 'bn') {
+    switch (proposal.kind) {
+      case 'overtime': {
+        const hrs = formatExactHours(proposal.hours || 0, 'bn');
+        if (proposal.fridayChoiceNeeded) {
+          return `${dateLabel} (সাপ্তাহিক ছুটি) — ওভারটাইম ${hrs} কীভাবে যোগ করবো?`;
+        }
+        return `${dateLabel} — ওভারটাইম ${hrs} ${verbBn}`;
+      }
+      case 'attendance': {
+        const st = getAttendanceStatusLabel(proposal.attendanceStatus || 'present', 'bn');
+        if (proposal.fridayChoiceNeeded) {
+          return `${dateLabel} (সাপ্তাহিক ছুটি) — হাজিরা "${st}" নাকি "সাপ্তাহিক ছুটি" হিসেবে লিখবো?`;
+        }
+        return `${dateLabel} — হাজিরা "${st}" ${verbBn}`;
+      }
+      case 'expense': {
+        const cat = getExpenseCategoryLabel(proposal.expenseCategory || 'other', 'bn');
+        return `${dateLabel} — ${cat} ${formatBDT(proposal.amount || 0, 'bn')} ${verbBn}`;
+      }
+      case 'income': {
+        const lbl = proposal.isOtherIncome
+          ? proposal.incomeSource || 'অন্যান্য আয়'
+          : 'বেতন পেয়েছি';
+        return `${dateLabel} — ${lbl} ${formatBDT(proposal.amount || 0, 'bn')} ${verbBn}`;
+      }
+      case 'loan': {
+        const dir = proposal.loanDirection === 'borrowed' ? 'ধার নিলাম' : 'ধার দিলাম';
+        const person = proposal.personName || 'অজানা ব্যক্তি';
+        return `${dateLabel} — ${person}: ${dir} ${formatBDT(proposal.amount || 0, 'bn')} ${verbBn}`;
+      }
+      case 'reminder':
+        return `${dateLabel} — রিমাইন্ডার "${proposal.title || ''}" ${verbBn}`;
+      case 'alarm':
+        return `অ্যালার্ম ${formatTime12hSimple(proposal.alarmTime || '07:00', 'bn')} (${
+          proposal.title || 'ডিউটি অ্যালার্ম'
+        }) — ${proposal.operation === 'delete' ? 'মুছে ফেলবো?' : 'সেট করবো?'}`;
+      case 'note':
+        return `${dateLabel} — নোট "${proposal.title || ''}" ${verbBn}`;
+    }
+  }
+
+  switch (proposal.kind) {
+    case 'overtime': {
+      const hrs = formatExactHours(proposal.hours || 0, 'en');
+      if (proposal.fridayChoiceNeeded) {
+        return `${dateLabel} (Weekly Holiday) — how should I log ${hrs} overtime?`;
+      }
+      return `${dateLabel} — Overtime ${hrs}, ${verbEn}`;
+    }
+    case 'attendance': {
+      const st = getAttendanceStatusLabel(proposal.attendanceStatus || 'present', 'en');
+      return `${dateLabel} — Attendance "${st}", ${verbEn}`;
+    }
+    case 'expense': {
+      const cat = getExpenseCategoryLabel(proposal.expenseCategory || 'other', 'en');
+      return `${dateLabel} — ${cat} ${formatBDT(proposal.amount || 0, 'en')}, ${verbEn}`;
+    }
+    case 'income': {
+      const lbl = proposal.isOtherIncome ? proposal.incomeSource || 'Other Income' : 'Salary Received';
+      return `${dateLabel} — ${lbl} ${formatBDT(proposal.amount || 0, 'en')}, ${verbEn}`;
+    }
+    case 'loan': {
+      const dir = proposal.loanDirection === 'borrowed' ? 'Borrowed' : 'Lent';
+      return `${dateLabel} — ${proposal.personName || 'Unknown'}: ${dir} ${formatBDT(
+        proposal.amount || 0,
+        'en'
+      )}, ${verbEn}`;
+    }
+    case 'reminder':
+      return `${dateLabel} — Reminder "${proposal.title || ''}", ${verbEn}`;
+    case 'alarm':
+      return `Alarm ${formatTime12hSimple(proposal.alarmTime || '07:00', 'en')} (${
+        proposal.title || 'Duty Alarm'
+      }) — ${proposal.operation === 'delete' ? 'delete?' : 'set?'}`;
+    case 'note':
+      return `${dateLabel} — Note "${proposal.title || ''}", ${verbEn}`;
+  }
+}
+
+export function formatSavedSummary(
+  proposal: XonaActionProposal,
+  lang: Language = 'bn'
+): string {
+  const isDel = proposal.operation === 'delete';
+  if (lang === 'bn') {
+    const suffix = isDel ? 'মুছে ফেলা হয়েছে' : proposal.operation === 'update' ? 'আপডেট হয়েছে' : 'যোগ হয়েছে';
+    switch (proposal.kind) {
+      case 'overtime':
+        return `ওভারটাইম ${formatExactHours(proposal.hours || 0, 'bn')} ${suffix}`;
+      case 'attendance':
+        return `হাজিরা (${getAttendanceStatusLabel(proposal.attendanceStatus || 'present', 'bn')}) ${suffix}`;
+      case 'expense':
+        return `${getExpenseCategoryLabel(proposal.expenseCategory || 'other', 'bn')} ${formatBDT(
+          proposal.amount || 0,
+          'bn'
+        )} ${suffix}`;
+      case 'income':
+        return `${proposal.isOtherIncome ? 'আয়' : 'বেতন'} ${formatBDT(
+          proposal.amount || 0,
+          'bn'
+        )} ${suffix}`;
+      case 'loan':
+        return `ধার (${proposal.personName || 'অজানা'}) ${formatBDT(
+          proposal.amount || 0,
+          'bn'
+        )} ${suffix}`;
+      case 'reminder':
+        return `রিমাইন্ডার "${proposal.title || ''}" ${suffix}`;
+      case 'alarm':
+        return `অ্যালার্ম ${formatTime12hSimple(proposal.alarmTime || '07:00', 'bn')} ${
+          isDel ? 'মুছে ফেলা হয়েছে' : 'সেট হয়েছে'
+        }`;
+      case 'note':
+        return `নোট ${suffix}`;
+    }
+  }
+  const suffix = isDel ? 'deleted' : proposal.operation === 'update' ? 'updated' : 'added';
+  switch (proposal.kind) {
+    case 'overtime':
+      return `Overtime ${formatExactHours(proposal.hours || 0, 'en')} ${suffix}`;
+    case 'attendance':
+      return `Attendance (${getAttendanceStatusLabel(proposal.attendanceStatus || 'present', 'en')}) ${suffix}`;
+    case 'expense':
+      return `${getExpenseCategoryLabel(proposal.expenseCategory || 'other', 'en')} ${formatBDT(
+        proposal.amount || 0,
+        'en'
+      )} ${suffix}`;
+    case 'income':
+      return `${proposal.isOtherIncome ? 'Income' : 'Salary'} ${formatBDT(
+        proposal.amount || 0,
+        'en'
+      )} ${suffix}`;
+    case 'loan':
+      return `Loan (${proposal.personName || 'Unknown'}) ${formatBDT(
+        proposal.amount || 0,
+        'en'
+      )} ${suffix}`;
+    case 'reminder':
+      return `Reminder "${proposal.title || ''}" ${suffix}`;
+    case 'alarm':
+      return `Alarm ${formatTime12hSimple(proposal.alarmTime || '07:00', 'en')} ${
+        isDel ? 'deleted' : 'set'
+      }`;
+    case 'note':
+      return `Note ${suffix}`;
+  }
+}

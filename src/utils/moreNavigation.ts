@@ -49,20 +49,20 @@ export const MORE_NAV_ITEMS: ReadonlyArray<MoreNavMetaItem> = [
   {
     id: 'alarm',
     group: 'personal_tools',
-    labelBn: 'অ্যালার্ম',
-    labelEn: 'Alarm',
+    labelBn: 'অ্যালার্ম ও রিমাইন্ডার',
+    labelEn: 'Alarms & Reminders',
   },
   {
     id: 'calculator',
     group: 'personal_tools',
-    labelBn: 'বেতন ও সুবিধা ক্যালকুলেটর',
-    labelEn: 'Salary & Benefits Calculator',
+    labelBn: 'ক্যালকুলেটর ও শ্রম আইন',
+    labelEn: 'Calculators & Labour Law',
   },
   {
     id: 'contacts',
     group: 'personal_tools',
-    labelBn: 'গার্মেন্টস ও কন্ট্যাক্ট বুক',
-    labelEn: 'Garment & Contacts',
+    labelBn: 'যোগাযোগ ও কারখানা',
+    labelEn: 'Contacts & Factory',
   },
   {
     id: 'factory',
@@ -98,13 +98,13 @@ export const MORE_NAV_ITEMS: ReadonlyArray<MoreNavMetaItem> = [
     id: 'reports',
     group: 'finance_docs',
     labelBn: 'রিপোর্টসমূহ',
-    labelEn: 'Reports & Backup',
+    labelEn: 'Reports',
   },
   {
     id: 'reminders',
     group: 'rules_account',
-    labelBn: 'রিমাইন্ডার ও আইন',
-    labelEn: 'Reminders & Law',
+    labelBn: 'রিমাইন্ডার',
+    labelEn: 'Reminders',
   },
   {
     id: 'announcements',
@@ -123,6 +123,12 @@ export const MORE_NAV_ITEMS: ReadonlyArray<MoreNavMetaItem> = [
     group: 'rules_account',
     labelBn: 'সাবস্ক্রিপশন ও প্ল্যান',
     labelEn: 'Subscriptions & Plans',
+  },
+  {
+    id: 'settings',
+    group: 'rules_account',
+    labelBn: 'ব্যাকআপ ও সেটিংস',
+    labelEn: 'Backup & Settings',
   },
   {
     id: 'admin_panel',

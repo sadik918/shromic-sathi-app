@@ -180,5 +180,27 @@ test('/admins/{adminId} forbids all client writes/list and /userDirectory/{userI
   assert.ok(dirBlock.includes('allow list: if isAdmin();'));
   assert.ok(dirBlock.includes("('role' in existing() && 'role' in incoming() && incoming().role == existing().role)"));
   assert.ok(dirBlock.includes('allow delete: if false;'));
+  assert.ok(!dirBlock.includes('announcementId'));
+
+  const annBlock = activeRules.slice(
+    activeRules.indexOf('match /announcements/{announcementId}'),
+    activeRules.indexOf('match /auditLogs/{logId}')
+  );
+  assert.ok(annBlock.includes('allow delete: if isAdmin() && isValidId(announcementId);'));
+
+  const isVerifiedBlock = activeRules.slice(
+    activeRules.indexOf('function isVerified()'),
+    activeRules.indexOf('function isNotDemoAccount()')
+  );
+  assert.ok(isVerifiedBlock.includes("request.auth.token.firebase.sign_in_provider == 'google.com'"));
+  assert.ok(isVerifiedBlock.includes("request.auth.token.firebase.sign_in_provider == 'password'"));
 });
+
+test('/privateIntegrations/{integrationId} strictly denies all client read and write access', () => {
+  const startIdx = activeRules.indexOf('match /privateIntegrations/{integrationId}');
+  assert.ok(startIdx !== -1, 'Missing match /privateIntegrations/{integrationId} block');
+  const block = activeRules.slice(startIdx, activeRules.indexOf('match /userSubscriptions/{userId}'));
+  assert.ok(block.includes('allow read, write: if false;'));
+});
+
 

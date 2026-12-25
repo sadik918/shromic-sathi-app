@@ -274,6 +274,13 @@ test('runSmartSearch matches Bengali features, English keywords, and personal re
   const calcRes = runSmartSearch(all, 'ক্যালকুলেটর', { dataset });
   assert.ok(calcRes.features.some((f) => f.targetSubView === 'calculator'));
 
+  const lawRes = runSmartSearch(all, 'শ্রম আইন', { dataset });
+  assert.ok(
+    lawRes.features.some(
+      (f) => f.targetSubView === 'calculator' && f.targetSubTab === 'law'
+    )
+  );
+
   const rentRes = runSmartSearch(all, '৫৫০০', { dataset });
   assert.ok(rentRes.data.some((d) => d.id === 'data-exp-exp-1' && d.targetTab === 'expenses'));
 

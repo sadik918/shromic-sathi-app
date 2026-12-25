@@ -654,15 +654,10 @@ export function mapFirebaseAuthError(err: unknown, lang: Language): string {
   const code = String((err as { code?: unknown })?.code || '');
   const message = String((err as { message?: unknown })?.message || '');
 
-  if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
+  if (code === 'auth/wrong-password' || code === 'auth/invalid-credential' || code === 'auth/user-not-found') {
     return lang === 'bn'
-      ? 'ইমেইল বা পাসওয়ার্ড সঠিক নয়। অনুগ্রহ করে আবার চেষ্টা করুন।'
-      : 'Incorrect email or password. Please try again.';
-  }
-  if (code === 'auth/user-not-found') {
-    return lang === 'bn'
-      ? 'এই ইমেইলে কোনো অ্যাকাউন্ট পাওয়া যায়নি। নতুন অ্যাকাউন্ট তৈরি করুন।'
-      : 'No account found with this email. Please create a new account.';
+      ? 'ইমেইল বা পাসওয়ার্ড ভুল।'
+      : 'Incorrect email or password.';
   }
   if (code === 'auth/email-already-in-use') {
     return lang === 'bn'

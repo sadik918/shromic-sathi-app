@@ -1,10 +1,12 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { isTestHostname } from '../utils/firebaseEnvironment';
+import { buildAdminRoutePath, parseAdminRoute } from '../utils/authSecurityLogic';
 import {
   Activity,
   AlertTriangle,
   Archive,
   ArrowLeft,
+  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -25,6 +27,7 @@ import {
   Menu,
   MessageSquare,
   Moon,
+  Plug,
   Plus,
   RefreshCw,
   Search,
@@ -42,6 +45,7 @@ import {
 } from 'lucide-react';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocsFromServer,
@@ -50,7 +54,7 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
-import { auth, db } from '../firebase';
+import { auth, db, OperationType } from '../firebase';
 import { useData } from '../context/DataContext';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { toBengaliDigits } from '../utils/calculations';
@@ -67,7 +71,9 @@ import {
   type ClassifiedFirestoreReadError,
 } from '../utils/cloudSyncHelpers';
 import { AdminSubscriptionSection } from './AdminSubscriptionSection';
+import { AdminSupportSection } from './AdminSupportSection';
 import { AdminSettingsSection } from './AdminSettingsSection';
+import { AdminIntegrationsHubSection } from './AdminIntegrationsHubSection';
 import { AdminMonitoringSection } from './AdminMonitoringSection';
 import {
   ADMIN_MENU_SECTIONS,
@@ -76,6 +82,8 @@ import {
   filterAndPaginateUsers,
   loadAdminStore,
   mapLegacyFeedbackToTickets,
+  maskEmailForAdmin,
+  maskUidForAdmin,
   mergeFeedbackTicketsIntoStore,
   PRIMARY_SUPER_ADMIN_EMAIL,
   reverseMapTicketCategoryToFeedbackCategory,
@@ -99,17 +107,23 @@ import {
   type SupportTicketStatus,
 } from '../utils/adminLogic';
 import type { SupportFeedback } from '../types';
-import {
-  ADMIN_QUICK_REPLIES,
-  computeSupportTicketCounts,
-  filterActivePublishedAnnouncements,
-} from '../utils/supportHelpers';
+import { filterActivePublishedAnnouncements } from '../utils/supportHelpers';
 import { buildAdminDashboardChartsData } from '../utils/adminSystemHelpers';
+import { AdminAuditSection } from './AdminAuditSection';
+import { AdminOverviewSection } from './AdminOverviewSection';
+import { AdminUsersSection } from './AdminUsersSection';
+import { AdminRolesSection } from './AdminRolesSection';
+import { AdminReauthModal } from './AdminReauthModal';
+import { DeveloperCredit } from './DeveloperCredit';
 import {
-  AdminBarChartCard,
-  AdminGrowthTrendCard,
-  AdminPieChartCard,
-} from './AdminAnalyticsCharts';
+  clearAdminPasswordResetAlert,
+  drainPendingAdminSecurityAudits,
+  isAdminSessionIdleExpired,
+  isRecentReauthValid,
+  markAdminSessionExpiredNotice,
+  readAdminPasswordResetAlert,
+  type PasswordResetSecurityAlert,
+} from '../utils/adminSecurityGuard';
 
 interface AdminDashboardViewProps {
   onExitAdmin?: () => void;
@@ -300,6 +314,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
     setLang,
     darkMode,
     toggleDarkMode,
+    loginMethodsState,
     logout,
   } = useData();
 
@@ -307,19 +322,123 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
 
   // Persistent Admin Store
   const [store, setStore] = useState<AdminStoreState>(() => loadAdminStore(todayISO));
-  const [activeSection, setActiveSection] = useState<AdminSectionId>('overview');
+  const lastCommittedStoreRef = useRef<AdminStoreState>(store);
+  const lastCommittedAnnouncementsRef = useRef<PlatformAnnouncement[]>(store.announcements);
+
+  useEffect(() => {
+    if (lastCommittedStoreRef.current !== store) {
+      lastCommittedStoreRef.current = store;
+      saveAdminStore(store);
+    }
+  }, [store]);
+
+  useEffect(() => {
+    if (lastCommittedAnnouncementsRef.current !== store.announcements) {
+      lastCommittedAnnouncementsRef.current = store.announcements;
+      if (typeof window !== 'undefined') {
+        try {
+          const active = filterActivePublishedAnnouncements(store.announcements, todayISO);
+          localStorage.setItem('shromik_sathi_live_announcements_v1', JSON.stringify(active));
+          window.dispatchEvent(new CustomEvent('shromik-sathi-announcements-updated'));
+        } catch {
+          // ignore storage errors
+        }
+      }
+    }
+  }, [store.announcements, todayISO]);
+
+  const [activeSection, setActiveSection] = useState<AdminSectionId>(() => {
+    if (typeof window === 'undefined') return 'overview';
+    const parsed = parseAdminRoute(window.location.pathname);
+    return (parsed.section as AdminSectionId) || 'overview';
+  });
+  const [requestedSettingsSubTab, setRequestedSettingsSubTab] = useState<{
+    tab: 'notices' | 'features' | 'policy' | 'social' | 'security';
+    token: number;
+  } | null>(null);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState('');
   const [errorBanner, setErrorBanner] = useState('');
+  const profileMenuRef = useRef<HTMLDivElement | null>(null);
   const adminScrollContainerRef = useRef<HTMLDivElement | null>(null);
   const adminSidebarNavRef = useRef<HTMLElement | null>(null);
+  const hasLoggedAdminSessionRef = useRef(false);
+  const lastActivityMsRef = useRef<number>(Date.now());
+  const lastReauthMsRef = useRef<number | null>(null);
+  const pendingReauthActionRef = useRef<(() => void | Promise<void>) | null>(null);
+  const [reauthModalState, setReauthModalState] = useState<{
+    open: boolean;
+    actionLabel: string;
+  }>({ open: false, actionLabel: '' });
+  const [pwdResetAlert, setPwdResetAlert] = useState<PasswordResetSecurityAlert | null>(() =>
+    readAdminPasswordResetAlert()
+  );
+
+  const requestSensitiveReauth = (
+    actionLabel: string,
+    onAuthorized: () => void | Promise<void>
+  ) => {
+    if (isDemoMode) {
+      void onAuthorized();
+      return;
+    }
+    if (isRecentReauthValid(lastReauthMsRef.current)) {
+      void onAuthorized();
+      return;
+    }
+    pendingReauthActionRef.current = onAuthorized;
+    setReauthModalState({ open: true, actionLabel });
+  };
+
+  const openAdminSecuritySettings = () => {
+    setProfileMenuOpen(false);
+    setMobileMenuOpen(false);
+    setActiveSection('settings');
+    setRequestedSettingsSubTab({ tab: 'security', token: Date.now() });
+  };
+
+  useEffect(() => {
+    if (!profileMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (profileMenuRef.current && !profileMenuRef.current.contains(e.target as Node)) {
+        setProfileMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [profileMenuOpen]);
 
   useEffect(() => {
     if (adminScrollContainerRef.current) {
       adminScrollContainerRef.current.scrollTo({ top: 0 });
     }
+    if (typeof window !== 'undefined') {
+      const current = parseAdminRoute(window.location.pathname);
+      const nextPath =
+        activeSection === 'integrations' && current.section === 'integrations' && current.integrationId
+          ? buildAdminRoutePath('integrations', current.integrationId)
+          : buildAdminRoutePath(activeSection);
+      if (window.location.pathname !== nextPath) {
+        try {
+          window.history.replaceState(null, '', nextPath);
+        } catch {
+          // ignore sandbox history restriction
+        }
+      }
+    }
   }, [activeSection]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPop = () => {
+      const parsed = parseAdminRoute(window.location.pathname);
+      setActiveSection((parsed.section as AdminSectionId) || 'overview');
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
 
   // Role simulation for RBAC verification (defaults to super_admin when authorized)
   const [simulatedRole, setSimulatedRole] = useState<AdminRole | 'ordinary_worker'>(() =>
@@ -399,18 +518,21 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
       setDirectoryReadError(null);
       return;
     }
-    if (!isOnline || !auth.currentUser) {
+    if (!isOnline || !auth.currentUser || auth.currentUser.uid !== user.uid) {
       setDirectorySyncStatus('cached');
       setDirectoryReadError(null);
       return;
     }
     setDirectorySyncStatus('loading');
+    let cancelled = false;
+    let tokenRetried = false;
+    let unsubDirectory: (() => void) | null = null;
     let hasDirectorySnapshot = false;
     let latestDirectoryEntries: AdminUserDirectoryEntry[] = [];
     let latestProfileEntries: AdminUserDirectoryEntry[] = [];
 
     const applyCombinedUsers = () => {
-      if (!hasDirectorySnapshot) return;
+      if (!hasDirectorySnapshot || cancelled) return;
       const combinedRemote = mergeUserDirectories(
         latestDirectoryEntries,
         latestProfileEntries,
@@ -420,33 +542,82 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
         const nextUsers = mergeUserDirectories(combinedRemote, prev.users, {
           firestoreConnected: true,
         });
-        const nextState = { ...prev, users: nextUsers };
-        saveAdminStore(nextState);
-        return nextState;
+        return { ...prev, users: nextUsers };
       });
     };
 
-    const unsubDirectory = onSnapshot(
-      collection(db, 'userDirectory'),
-      (snapshot) => {
-        hasDirectorySnapshot = true;
-        latestDirectoryEntries = snapshot.docs.map((d) =>
-          mapFirestoreUserDirectoryDoc(d.id, d.data() as Record<string, unknown>, todayISO)
-        );
-        setDirectoryReadError(null);
-        setDirectorySyncStatus(snapshot.metadata.fromCache ? 'cached' : 'live');
-        applyCombinedUsers();
-      },
-      (err) => {
-        if (!isOfflineOrTransientFirestoreError(err)) {
-          console.error('Admin userDirectory listener error:', err);
-        }
-        const classified = classifyFirestoreReadError(err);
-        setDirectoryReadError(classified);
-        setDirectorySyncStatus('error');
-        setErrorBanner(lang === 'bn' ? classified.messageBn : classified.messageEn);
+    const attachDirectoryListener = () => {
+      if (cancelled) return;
+      if (unsubDirectory) {
+        unsubDirectory();
+        unsubDirectory = null;
       }
-    );
+      unsubDirectory = onSnapshot(
+        collection(db, 'userDirectory'),
+        (snapshot) => {
+          if (cancelled) return;
+          hasDirectorySnapshot = true;
+          latestDirectoryEntries = snapshot.docs.map((d) =>
+            mapFirestoreUserDirectoryDoc(d.id, d.data() as Record<string, unknown>, todayISO)
+          );
+          setDirectoryReadError(null);
+          setDirectorySyncStatus(snapshot.metadata.fromCache ? 'cached' : 'live');
+          applyCombinedUsers();
+        },
+        (err) => {
+          if (cancelled) return;
+          const classified = classifyFirestoreReadError(err);
+          // Retry once with a freshly issued ID token in case email_verified/claims updated recently
+          if (
+            classified.category === 'permission_denied' &&
+            !tokenRetried &&
+            auth.currentUser &&
+            auth.currentUser.uid === user.uid
+          ) {
+            tokenRetried = true;
+            void auth.currentUser
+              .getIdToken(true)
+              .then(() => {
+                if (!cancelled) attachDirectoryListener();
+              })
+              .catch(() => {
+                if (cancelled) return;
+                setDirectoryReadError(classified);
+                setDirectorySyncStatus('error');
+                setErrorBanner(lang === 'bn' ? classified.messageBn : classified.messageEn);
+              });
+            return;
+          }
+          if (!isOfflineOrTransientFirestoreError(err)) {
+            const liveUser = auth.currentUser;
+            console.error(
+              'Admin userDirectory listener error:',
+              JSON.stringify({
+                error: err instanceof Error ? err.message : String(err),
+                operationType: OperationType.LIST,
+                path: 'userDirectory',
+                authInfo: {
+                  userId: liveUser?.uid ?? null,
+                  email: liveUser?.email ?? null,
+                  emailVerified: liveUser?.emailVerified ?? null,
+                  isAnonymous: liveUser?.isAnonymous ?? null,
+                  providerInfo:
+                    liveUser?.providerData?.map((p) => ({
+                      providerId: p.providerId,
+                      email: p.email,
+                    })) || [],
+                },
+              })
+            );
+          }
+          setDirectoryReadError(classified);
+          setDirectorySyncStatus('error');
+          setErrorBanner(lang === 'bn' ? classified.messageBn : classified.messageEn);
+        }
+      );
+    };
+
+    attachDirectoryListener();
 
     const unsubProfiles = onSnapshot(
       collection(db, 'users'),
@@ -505,9 +676,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
         setStore((prev) => {
           const merged = mergeFeedbackTicketsIntoStore(prev.tickets, mappedTickets);
           if (!merged.updated) return prev;
-          const nextState = { ...prev, tickets: merged.tickets };
-          saveAdminStore(nextState);
-          return nextState;
+          return { ...prev, tickets: merged.tickets };
         });
       },
       () => {
@@ -548,19 +717,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
             updatedAt: updatedStr,
           };
         });
-        if (liveAnns.length > 0) {
-          setStore((prev) => {
-            const byId = new Map<string, PlatformAnnouncement>();
-            for (const a of prev.announcements) byId.set(a.id, a);
-            for (const a of liveAnns) byId.set(a.id, a);
-            const merged = Array.from(byId.values()).sort((a, b) =>
-              (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '')
-            );
-            const nextState = { ...prev, announcements: merged };
-            saveAdminStore(nextState);
-            return nextState;
-          });
-        }
+        setStore((prev) => {
+          const sorted = [...liveAnns].sort((a, b) =>
+            (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '')
+          );
+          return { ...prev, announcements: sorted };
+        });
       },
       () => {
         // Non-fatal if /announcements read fails transiently
@@ -568,7 +730,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
     );
 
     return () => {
-      unsubDirectory();
+      cancelled = true;
+      if (unsubDirectory) unsubDirectory();
       unsubProfiles();
       unsubFeedback();
       unsubAnnouncements();
@@ -577,14 +740,45 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
 
   const handleRefreshUsersFromCloud = async () => {
     if (!isAdminUser || !user || isDemoMode) return;
+    const liveUser = auth.currentUser;
+    if (!liveUser || liveUser.uid !== user.uid) {
+      setDirectorySyncStatus('cached');
+      const sessionErr: ClassifiedFirestoreReadError = {
+        category: 'permission_denied',
+        code: 'auth-session-expired',
+        retryable: false,
+        messageBn:
+          'আপনার লাইভ অ্যাডমিন লগইন সেশন পাওয়া যায়নি। অনুগ্রহ করে অ্যাডমিন অ্যাকাউন্ট দিয়ে পুনরায় লগইন করুন।',
+        messageEn:
+          'No live Firebase Auth session found. Please sign in again with your verified admin account.',
+      };
+      setDirectoryReadError(sessionErr);
+      showError(lang === 'bn' ? sessionErr.messageBn : sessionErr.messageEn);
+      return;
+    }
     setIsRefreshingUsers(true);
     setDirectorySyncStatus('loading');
     setDirectoryReadError(null);
     try {
-      const [dirSnapshot, usersSnapshot] = await Promise.all([
-        getDocsFromServer(collection(db, 'userDirectory')),
-        getDocsFromServer(collection(db, 'users')).catch(() => null),
-      ]);
+      let dirSnapshot;
+      let usersSnapshot;
+      try {
+        [dirSnapshot, usersSnapshot] = await Promise.all([
+          getDocsFromServer(collection(db, 'userDirectory')),
+          getDocsFromServer(collection(db, 'users')).catch(() => null),
+        ]);
+      } catch (firstErr) {
+        const firstClassified = classifyFirestoreReadError(firstErr);
+        if (firstClassified.category === 'permission_denied') {
+          await liveUser.getIdToken(true);
+          [dirSnapshot, usersSnapshot] = await Promise.all([
+            getDocsFromServer(collection(db, 'userDirectory')),
+            getDocsFromServer(collection(db, 'users')).catch(() => null),
+          ]);
+        } else {
+          throw firstErr;
+        }
+      }
       const dirUsers = dirSnapshot.docs.map((d) =>
         mapFirestoreUserDirectoryDoc(d.id, d.data() as Record<string, unknown>, todayISO)
       );
@@ -606,9 +800,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
         const nextUsers = mergeUserDirectories(remoteUsers, prev.users, {
           firestoreConnected: true,
         });
-        const nextState = { ...prev, users: nextUsers };
-        saveAdminStore(nextState);
-        return nextState;
+        return { ...prev, users: nextUsers };
       });
       showToast(
         lang === 'bn'
@@ -616,10 +808,31 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
           : `Refreshed ${remoteUsers.length} users from Firestore.`
       );
     } catch (err) {
-      if (!isOfflineOrTransientFirestoreError(err)) {
-        console.error('Admin userDirectory refresh error:', err);
-      }
       const classified = classifyFirestoreReadError(err);
+      if (!isOfflineOrTransientFirestoreError(err)) {
+        const tokenClaims = await liveUser.getIdTokenResult(false).then((r) => r.claims).catch(() => null);
+        console.error(
+          'Admin userDirectory refresh error:',
+          JSON.stringify({
+            error: err instanceof Error ? err.message : String(err),
+            operationType: OperationType.LIST,
+            path: 'userDirectory',
+            tokenEmailVerified: tokenClaims?.email_verified ?? null,
+            tokenHasAdminClaim: tokenClaims?.admin === true,
+            authInfo: {
+              userId: liveUser.uid,
+              email: liveUser.email,
+              emailVerified: liveUser.emailVerified,
+              isAnonymous: liveUser.isAnonymous,
+              providerInfo:
+                liveUser.providerData?.map((p) => ({
+                  providerId: p.providerId,
+                  email: p.email,
+                })) || [],
+            },
+          })
+        );
+      }
       setDirectoryReadError(classified);
       setDirectorySyncStatus('error');
       showError(lang === 'bn' ? classified.messageBn : classified.messageEn);
@@ -656,9 +869,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
       }
 
       if (!updated) return prev;
-      const nextState = { ...prev, users: nextUsers, tickets: nextTickets };
-      saveAdminStore(nextState);
-      return nextState;
+      return { ...prev, users: nextUsers, tickets: nextTickets };
     });
   }, [isDemoMode, profile, user, feedbackList, todayISO]);
 
@@ -676,15 +887,31 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
   const actorEmail = user?.email || PRIMARY_SUPER_ADMIN_EMAIL;
   const actorUid = user?.uid || 'admin_super_01';
 
-  const showToast = (msg: string) => {
-    setToastMsg(msg);
-    setTimeout(() => setToastMsg(''), 3500);
-  };
+  const toastTimerRef = useRef<number | null>(null);
+  const errorTimerRef = useRef<number | null>(null);
 
-  const showError = (msg: string) => {
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => setToastMsg(''), 3500);
+  }, []);
+
+  const showError = useCallback((msg: string) => {
     setErrorBanner(msg);
-    setTimeout(() => setErrorBanner(''), 4500);
-  };
+    if (errorTimerRef.current !== null) {
+      window.clearTimeout(errorTimerRef.current);
+    }
+    errorTimerRef.current = window.setTimeout(() => setErrorBanner(''), 5500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+      if (errorTimerRef.current !== null) window.clearTimeout(errorTimerRef.current);
+    };
+  }, []);
 
   // Helper to append an immutable audit log entry
   const recordAudit = (params: {
@@ -725,6 +952,92 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
     return entry;
   };
 
+  // Log real admin_login audit event + flush pending security events once per authenticated session
+  useEffect(() => {
+    if (!user || isDemoMode || !effectiveRole || hasLoggedAdminSessionRef.current) return;
+    hasLoggedAdminSessionRef.current = true;
+    const entry = recordAudit({
+      actionType: 'admin_login',
+      targetId: actorUid,
+      targetLabel: actorName,
+      reason: 'Admin console session opened',
+      metadata: { role: effectiveRole },
+    });
+    const pendingSecurityEvents = drainPendingAdminSecurityAudits();
+    const mappedPending: AdminAuditLog[] = pendingSecurityEvents.map((evt) => {
+      const mapped: AdminAuditLog = {
+        id: evt.id,
+        timestamp: evt.timestamp,
+        actorUid: user.uid,
+        actorName: 'Security Guard',
+        actorRole: effectiveRole,
+        actionType: evt.actionType,
+        targetId: evt.targetId,
+        targetLabel: evt.targetLabel,
+        outcome: evt.outcome,
+        reason: evt.reason,
+        metadata: sanitizeAuditMetadata(evt.metadata),
+      };
+      setDoc(doc(db, 'auditLogs', mapped.id), {
+        actorUid: user.uid,
+        actionType: mapped.actionType,
+        targetId: mapped.targetId,
+        reason: mapped.reason,
+        createdAt: serverTimestamp(),
+      }).catch(() => {});
+      return mapped;
+    });
+    setStore((prev) => ({
+      ...prev,
+      auditLogs: [entry, ...mappedPending, ...prev.auditLogs],
+    }));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.uid, isDemoMode, effectiveRole]);
+
+  // 30-minute idle session timeout for Admin Console
+  useEffect(() => {
+    if (!user || isDemoMode || !isAdminUser) return;
+    lastActivityMsRef.current = Date.now();
+    const markActive = () => {
+      lastActivityMsRef.current = Date.now();
+    };
+    const events: Array<keyof WindowEventMap> = [
+      'pointerdown',
+      'keydown',
+      'scroll',
+      'touchstart',
+    ];
+    for (const ev of events) {
+      window.addEventListener(ev, markActive, { passive: true });
+    }
+    const checkIdle = () => {
+      if (isAdminSessionIdleExpired(lastActivityMsRef.current)) {
+        const timeoutEntry = recordAudit({
+          actionType: 'admin_session_timeout',
+          targetId: actorUid,
+          targetLabel: actorName,
+          reason: 'Admin session automatically ended after 30 minutes of inactivity.',
+        });
+        setStore((prev) => ({
+          ...prev,
+          auditLogs: [timeoutEntry, ...prev.auditLogs],
+        }));
+        markAdminSessionExpiredNotice();
+        void logout();
+      }
+    };
+    const timer = window.setInterval(checkIdle, 15_000);
+    document.addEventListener('visibilitychange', checkIdle);
+    return () => {
+      for (const ev of events) {
+        window.removeEventListener(ev, markActive);
+      }
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', checkIdle);
+    };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.uid, isDemoMode, isAdminUser]);
+
   // Overview Metrics
   const metrics = useMemo(
     () =>
@@ -741,9 +1054,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
   // Comprehensive Admin Charts Data across all 8 sections
   const adminCharts = useMemo(() => {
     const countTruthy = (obj: Record<string, boolean> | undefined) =>
-      obj ? Object.values(obj).filter(Boolean).length : 0;
+      obj ? ALL_MATRIX_FEATURE_IDS.filter((id) => Boolean(obj[id])).length : 0;
     return buildAdminDashboardChartsData({
       store,
+      todayISO,
       roleFeatureCounts: {
         super_admin: countTruthy(roleFeatureMatrix.super_admin),
         admin: countTruthy(roleFeatureMatrix.admin),
@@ -751,7 +1065,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
         user: countTruthy(roleFeatureMatrix.ordinary_worker),
       },
     });
-  }, [store, roleFeatureMatrix]);
+  }, [store, roleFeatureMatrix, todayISO]);
 
   // ============================================================================
   // USER MANAGEMENT STATE & HANDLERS
@@ -939,13 +1253,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
           statusHistory: [updatedStatusEntry, ...u.statusHistory],
         };
       });
-      const nextState = {
+      return {
         ...prev,
         users: nextUsers,
         auditLogs: [auditEntry, ...prev.auditLogs],
       };
-      saveAdminStore(nextState);
-      return nextState;
     });
 
     setSelectedUserDetail((prev) =>
@@ -1000,11 +1312,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
       reason: 'Initiated standard Firebase password/OAuth verification recovery link dispatch.',
       metadata: { method: targetUser.authProvider },
     });
-    setStore((prev) => {
-      const next = { ...prev, auditLogs: [auditEntry, ...prev.auditLogs] };
-      saveAdminStore(next);
-      return next;
-    });
+    setStore((prev) => ({
+      ...prev,
+      auditLogs: [auditEntry, ...prev.auditLogs],
+    }));
     showToast(
       lang === 'bn'
         ? `${targetUser.email}-এ নিরাপদ অ্যাকাউন্ট রিকভারি নির্দেশনা পাঠানো হয়েছে।`
@@ -1025,6 +1336,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
     const validation = validateRoleChange({
       actorRole: effectiveRole,
       actorEmail,
+      actorUid: user?.uid,
       targetEmail: newAdminEmail.trim(),
       newRole: newAdminRole,
     });
@@ -1042,87 +1354,188 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
     }
 
     const cleanEmail = newAdminEmail.trim().toLowerCase();
-    const auditEntry = recordAudit({
-      actionType: 'role_updated',
-      targetId: cleanEmail,
-      targetLabel: `${newAdminName.trim()} (${newAdminRole})`,
-      reason: roleReason.trim(),
-      metadata: { assignedRole: newAdminRole },
-    });
+    const assignedName = newAdminName.trim();
+    const assignedReason = roleReason.trim();
+    const assignedRole = newAdminRole;
 
-    setStore((prev) => {
-      const existingIdx = prev.roles.findIndex((r) => r.email.toLowerCase() === cleanEmail);
-      let nextRoles = [...prev.roles];
-      if (existingIdx >= 0) {
-        nextRoles[existingIdx] = {
-          ...nextRoles[existingIdx],
-          displayName: newAdminName.trim(),
-          role: newAdminRole,
-          permissions: ROLE_DEFAULT_PERMISSIONS[newAdminRole],
-          assignedBy: actorEmail,
-          assignedAt: todayISO,
-          status: 'active',
-        };
-      } else {
-        nextRoles = [
-          ...nextRoles,
-          {
-            uid: `admin_${Date.now()}`,
-            email: cleanEmail,
-            displayName: newAdminName.trim(),
-            role: newAdminRole,
-            permissions: ROLE_DEFAULT_PERMISSIONS[newAdminRole],
-            assignedBy: actorEmail,
-            assignedAt: todayISO,
-            status: 'active',
-          },
-        ];
+    requestSensitiveReauth(
+      lang === 'bn' ? 'অ্যাডমিন রোল প্রদান' : 'Assign Admin Role',
+      () => {
+        const auditEntry = recordAudit({
+          actionType: 'role_updated',
+          targetId: cleanEmail,
+          targetLabel: `${assignedName} (${assignedRole})`,
+          reason: assignedReason,
+          metadata: { assignedRole },
+        });
+
+        setStore((prev) => {
+          const existingIdx = prev.roles.findIndex((r) => r.email.toLowerCase() === cleanEmail);
+          let nextRoles = [...prev.roles];
+          if (existingIdx >= 0) {
+            nextRoles[existingIdx] = {
+              ...nextRoles[existingIdx],
+              displayName: assignedName,
+              role: assignedRole,
+              permissions: ROLE_DEFAULT_PERMISSIONS[assignedRole],
+              assignedBy: actorEmail,
+              assignedAt: todayISO,
+              status: 'active',
+            };
+          } else {
+            nextRoles = [
+              ...nextRoles,
+              {
+                uid: `admin_${Date.now()}`,
+                email: cleanEmail,
+                displayName: assignedName,
+                role: assignedRole,
+                permissions: ROLE_DEFAULT_PERMISSIONS[assignedRole],
+                assignedBy: actorEmail,
+                assignedAt: todayISO,
+                status: 'active',
+              },
+            ];
+          }
+          return { ...prev, roles: nextRoles, auditLogs: [auditEntry, ...prev.auditLogs] };
+        });
+
+        setNewAdminName('');
+        setNewAdminEmail('');
+        setRoleReason('');
+        showToast(
+          lang === 'bn'
+            ? 'অ্যাডমিন রোল ও পারমিশন সফলভাবে সংরক্ষিত হয়েছে।'
+            : 'Admin role assignment updated and audited.'
+        );
       }
-      const next = { ...prev, roles: nextRoles, auditLogs: [auditEntry, ...prev.auditLogs] };
-      saveAdminStore(next);
-      return next;
-    });
-
-    setNewAdminName('');
-    setNewAdminEmail('');
-    setRoleReason('');
-    showToast(
-      lang === 'bn'
-        ? 'অ্যাডমিন রোল ও পারমিশন সফলভাবে সংরক্ষিত হয়েছে।'
-        : 'Admin role assignment updated and audited.'
     );
   };
 
-  const handleChangeExistingRole = (targetEmail: string, nextRole: AdminRole) => {
+  const handleChangeExistingRole = (targetEmail: string, nextRole: AdminRole, targetUid?: string) => {
     const validation = validateRoleChange({
       actorRole: effectiveRole,
       actorEmail,
+      actorUid: user?.uid,
       targetEmail,
+      targetUid,
       newRole: nextRole,
     });
     if (!validation.valid) {
       showError(lang === 'bn' ? validation.errorBn! : validation.errorEn!);
       return;
     }
-    const auditEntry = recordAudit({
-      actionType: 'role_updated',
-      targetId: targetEmail,
-      targetLabel: `Role changed to ${nextRole}`,
-      reason: `Role updated to ${nextRole} by Super Admin`,
-      metadata: { newRole: nextRole },
-    });
-    setStore((prev) => {
-      const nextRoles = prev.roles.map((r) =>
-        r.email.toLowerCase() === targetEmail.toLowerCase()
-          ? { ...r, role: nextRole, permissions: ROLE_DEFAULT_PERMISSIONS[nextRole] }
-          : r
+    requestSensitiveReauth(
+      lang === 'bn' ? 'রোল পরিবর্তন' : 'Role Change',
+      () => {
+        const auditEntry = recordAudit({
+          actionType: 'role_updated',
+          targetId: targetEmail,
+          targetLabel: `Role changed to ${nextRole}`,
+          reason: `Role updated to ${nextRole} by Super Admin`,
+          metadata: { newRole: nextRole },
+        });
+        setStore((prev) => {
+          const nextRoles = prev.roles.map((r) =>
+            r.email.toLowerCase() === targetEmail.toLowerCase()
+              ? { ...r, role: nextRole, permissions: ROLE_DEFAULT_PERMISSIONS[nextRole] }
+              : r
+          );
+          return { ...prev, roles: nextRoles, auditLogs: [auditEntry, ...prev.auditLogs] };
+        });
+        showToast(
+          lang === 'bn' ? 'রোল পারমিশন আপডেট করা হয়েছে।' : 'Role permissions updated.'
+        );
+      }
+    );
+  };
+
+  const handleChangeDirectoryUserRole = (
+    targetUser: AdminUserDirectoryEntry,
+    nextRole: AdminRole | 'ordinary_worker'
+  ) => {
+    const isTargetSelf =
+      Boolean(user?.uid && targetUser.uid === user.uid) ||
+      (Boolean(actorEmail.trim()) &&
+        targetUser.email.trim().toLowerCase() === actorEmail.trim().toLowerCase());
+    const isTargetPrimary =
+      targetUser.email.trim().toLowerCase() === PRIMARY_SUPER_ADMIN_EMAIL.toLowerCase();
+
+    if (effectiveRole !== 'super_admin') {
+      showError(
+        lang === 'bn'
+          ? 'শুধুমাত্র সুপার অ্যাডমিন রোল পরিবর্তন করতে পারবেন।'
+          : 'Only a Super Admin can change user roles.'
       );
-      const next = { ...prev, roles: nextRoles, auditLogs: [auditEntry, ...prev.auditLogs] };
-      saveAdminStore(next);
-      return next;
-    });
-    showToast(
-      lang === 'bn' ? 'রোল পারমিশন আপডেট করা হয়েছে।' : 'Role permissions updated.'
+      return;
+    }
+    if (isTargetSelf) {
+      showError(
+        lang === 'bn'
+          ? 'নিরাপত্তার কারণে নিজের রোল নিজে পরিবর্তন করা যাবে না।'
+          : 'For security, you cannot change your own role.'
+      );
+      return;
+    }
+    if (isTargetPrimary && nextRole !== 'super_admin') {
+      showError(
+        lang === 'bn'
+          ? 'প্রাথমিক সুপার অ্যাডমিনের রোল পরিবর্তন করা যাবে না।'
+          : 'The primary Super Admin role cannot be downgraded.'
+      );
+      return;
+    }
+
+    requestSensitiveReauth(
+      lang === 'bn' ? 'ব্যবহারকারীর রোল পরিবর্তন' : 'Directory User Role Change',
+      () => {
+        const auditEntry = recordAudit({
+          actionType: 'role_updated',
+          targetId: targetUser.uid,
+          targetLabel: `${targetUser.displayName} → ${nextRole}`,
+          reason: `Role updated to ${nextRole} from User Directory`,
+          metadata: { newRole: nextRole },
+        });
+
+        setStore((prev) => {
+          const lowerEmail = targetUser.email.trim().toLowerCase();
+          let nextRoles = prev.roles;
+          if (nextRole === 'ordinary_worker') {
+            nextRoles = prev.roles.filter((r) => r.email.trim().toLowerCase() !== lowerEmail);
+          } else {
+            const exists = prev.roles.some((r) => r.email.trim().toLowerCase() === lowerEmail);
+            if (exists) {
+              nextRoles = prev.roles.map((r) =>
+                r.email.trim().toLowerCase() === lowerEmail
+                  ? { ...r, role: nextRole, permissions: ROLE_DEFAULT_PERMISSIONS[nextRole] }
+                  : r
+              );
+            } else {
+              nextRoles = [
+                ...prev.roles,
+                {
+                  uid: targetUser.uid,
+                  email: targetUser.email,
+                  displayName: targetUser.displayName,
+                  role: nextRole,
+                  permissions: ROLE_DEFAULT_PERMISSIONS[nextRole],
+                  assignedBy: actorEmail,
+                  assignedAt: todayISO,
+                  status: 'active',
+                  isPrimarySuperAdmin: false,
+                },
+              ];
+            }
+          }
+          return { ...prev, roles: nextRoles, auditLogs: [auditEntry, ...prev.auditLogs] };
+        });
+
+        showToast(
+          lang === 'bn'
+            ? `${targetUser.displayName}-এর রোল আপডেট করা হয়েছে।`
+            : `Updated role for ${targetUser.displayName}.`
+        );
+      }
     );
   };
 
@@ -1312,9 +1725,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
 
     setStore((prev) => {
       const nextTickets = prev.tickets.map((t) => (t.id === ticket.id ? updatedTicket : t));
-      const next = { ...prev, tickets: nextTickets, auditLogs: [auditEntry, ...prev.auditLogs] };
-      saveAdminStore(next);
-      return next;
+      return { ...prev, tickets: nextTickets, auditLogs: [auditEntry, ...prev.auditLogs] };
     });
     syncFeedbackUpdateLocal(buildFeedbackSyncPayload(updatedTicket));
     const res = await persistTicketToFirestore(updatedTicket);
@@ -1347,9 +1758,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
     });
     setStore((prev) => {
       const nextTickets = prev.tickets.map((t) => (t.id === ticket.id ? updatedTicket : t));
-      const next = { ...prev, tickets: nextTickets, auditLogs: [auditEntry, ...prev.auditLogs] };
-      saveAdminStore(next);
-      return next;
+      return { ...prev, tickets: nextTickets, auditLogs: [auditEntry, ...prev.auditLogs] };
     });
     syncFeedbackUpdateLocal(buildFeedbackSyncPayload(updatedTicket));
     const res = await persistTicketToFirestore(updatedTicket);
@@ -1387,9 +1796,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
       const nextTickets = prev.tickets.map((t) =>
         t.id === activeTicket.id ? updatedTicket : t
       );
-      const next = { ...prev, tickets: nextTickets };
-      saveAdminStore(next);
-      return next;
+      return { ...prev, tickets: nextTickets };
     });
     syncFeedbackUpdateLocal(buildFeedbackSyncPayload(updatedTicket));
     setTicketReplyText('');
@@ -1421,9 +1828,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
       const nextTickets = prev.tickets.map((t) =>
         t.id === activeTicket.id ? updatedTicket : t
       );
-      const next = { ...prev, tickets: nextTickets };
-      saveAdminStore(next);
-      return next;
+      return { ...prev, tickets: nextTickets };
     });
     setTicketInternalNoteText('');
     const res = await persistTicketToFirestore(updatedTicket);
@@ -1441,7 +1846,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
   const [annMessageBn, setAnnMessageBn] = useState('');
   const [annCategory, setAnnCategory] = useState<AnnouncementCategory>('general');
   const [annStartDate, setAnnStartDate] = useState(todayISO);
-  const [annEndDate, setAnnEndDate] = useState('2026-12-31');
+  const [annEndDate, setAnnEndDate] = useState(() => {
+    const parsed = /^\d{4}-\d{2}-\d{2}$/.test(todayISO)
+      ? new Date(`${todayISO}T00:00:00Z`)
+      : new Date();
+    parsed.setUTCDate(parsed.getUTCDate() + 30);
+    return parsed.toISOString().slice(0, 10);
+  });
   const [annPreviewDevice, setAnnPreviewDevice] = useState<'mobile' | 'desktop'>('mobile');
 
   // Calculation Policy Update Modal State
@@ -1456,17 +1867,6 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
   );
   const [policyReasonInput, setPolicyReasonInput] = useState('');
   const [policyConfirmOpen, setPolicyConfirmOpen] = useState(false);
-
-  const syncPublishedAnnouncementsLocal = (announcements: PlatformAnnouncement[]) => {
-    if (typeof window === 'undefined') return;
-    try {
-      const active = filterActivePublishedAnnouncements(announcements, todayISO);
-      localStorage.setItem('shromik_sathi_live_announcements_v1', JSON.stringify(active));
-      window.dispatchEvent(new CustomEvent('shromik-sathi-announcements-updated'));
-    } catch {
-      // ignore storage errors
-    }
-  };
 
   const buildAnnouncementCloudPayload = (ann: PlatformAnnouncement, statusOverride?: 'draft' | 'published' | 'archived') => ({
     titleBn: ann.titleBn.slice(0, 200),
@@ -1531,14 +1931,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
 
     setStore((prev) => {
       const nextAnns = [newAnn, ...prev.announcements];
-      const next = {
+      return {
         ...prev,
         announcements: nextAnns,
         auditLogs: [auditEntry, ...prev.auditLogs],
       };
-      saveAdminStore(next);
-      syncPublishedAnnouncementsLocal(nextAnns);
-      return next;
     });
 
     setAnnTitleBn('');
@@ -1587,10 +1984,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
       const nextAnns = prev.announcements.map((a) =>
         a.id === ann.id ? { ...a, status: nextStatus, updatedAt: todayISO } : a
       );
-      const next = { ...prev, announcements: nextAnns, auditLogs: [auditEntry, ...prev.auditLogs] };
-      saveAdminStore(next);
-      syncPublishedAnnouncementsLocal(nextAnns);
-      return next;
+      return { ...prev, announcements: nextAnns, auditLogs: [auditEntry, ...prev.auditLogs] };
     });
     if (user && !isDemoMode) {
       try {
@@ -1619,33 +2013,37 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
       showError(lang === 'bn' ? 'অনুমতি নেই।' : 'Permission denied.');
       return;
     }
-    const auditEntry = recordAudit({
-      actionType: 'announcement_archived',
-      targetId: ann.id,
-      targetLabel: ann.titleBn,
-      reason: `Deleted announcement ${ann.titleBn}`,
-    });
-    setStore((prev) => {
-      const nextAnns = prev.announcements.filter((a) => a.id !== ann.id);
-      const next = { ...prev, announcements: nextAnns, auditLogs: [auditEntry, ...prev.auditLogs] };
-      saveAdminStore(next);
-      syncPublishedAnnouncementsLocal(nextAnns);
-      return next;
-    });
-    if (user && !isDemoMode) {
-      try {
-        await setDoc(
-          doc(db, 'announcements', ann.id),
-          buildAnnouncementCloudPayload(ann, 'archived'),
-          { merge: true }
-        );
-      } catch (err) {
-        if (!isOfflineOrTransientFirestoreError(err)) {
-          console.error('Failed to archive announcement:', err);
+    requestSensitiveReauth(
+      lang === 'bn' ? 'নোটিশ স্থায়ীভাবে মুছে ফেলা' : 'Delete Announcement',
+      async () => {
+        const auditEntry = recordAudit({
+          actionType: 'announcement_archived',
+          targetId: ann.id,
+          targetLabel: ann.titleBn,
+          reason: `Deleted announcement ${ann.titleBn}`,
+        });
+        setStore((prev) => {
+          const nextAnns = prev.announcements.filter((a) => a.id !== ann.id);
+          return { ...prev, announcements: nextAnns, auditLogs: [auditEntry, ...prev.auditLogs] };
+        });
+        if (user && !isDemoMode) {
+          try {
+            await deleteDoc(doc(db, 'announcements', ann.id));
+          } catch (err) {
+            if (!isOfflineOrTransientFirestoreError(err)) {
+              console.error('Failed to delete announcement:', err);
+              showError(
+                lang === 'bn'
+                  ? 'ক্লাউড থেকে নোটিশ মুছতে ব্যর্থ হয়েছে। পুনরায় চেষ্টা করুন।'
+                  : 'Failed to delete announcement from cloud.'
+              );
+              return;
+            }
+          }
         }
+        showToast(lang === 'bn' ? 'নোটিশটি স্থায়ীভাবে মুছে ফেলা হয়েছে।' : 'Announcement deleted.');
       }
-    }
-    showToast(lang === 'bn' ? 'নোটিশটি তালিকা থেকে সরানো হয়েছে।' : 'Announcement removed.');
+    );
   };
 
   const handleSavePlatformPreferences = (patch: {
@@ -1678,9 +2076,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
         updatedAt: todayISO,
         updatedBy: actorEmail,
       };
-      const next = { ...prev, config: nextConfig, auditLogs: [auditEntry, ...prev.auditLogs] };
-      saveAdminStore(next);
-      return next;
+      return { ...prev, config: nextConfig, auditLogs: [auditEntry, ...prev.auditLogs] };
     });
     showToast(lang === 'bn' ? 'অ্যাপের সাপোর্ট ও সতর্কবার্তা সংরক্ষিত হয়েছে।' : 'Settings saved.');
   };
@@ -1712,9 +2108,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
         updatedAt: todayISO,
         updatedBy: actorEmail,
       };
-      const next = { ...prev, config: nextConfig, auditLogs: [auditEntry, ...prev.auditLogs] };
-      saveAdminStore(next);
-      return next;
+      return { ...prev, config: nextConfig, auditLogs: [auditEntry, ...prev.auditLogs] };
     });
     showToast(lang === 'bn' ? 'ফিচার ফ্ল্যাগ আপডেট করা হয়েছে।' : 'Feature flag updated.');
   };
@@ -1732,15 +2126,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
       reason: `Set maintenanceMode to ${String(nextMode)}`,
       metadata: { maintenanceMode: nextMode },
     });
-    setStore((prev) => {
-      const next = {
-        ...prev,
-        config: { ...prev.config, maintenanceMode: nextMode, updatedAt: todayISO, updatedBy: actorEmail },
-        auditLogs: [auditEntry, ...prev.auditLogs],
-      };
-      saveAdminStore(next);
-      return next;
-    });
+    setStore((prev) => ({
+      ...prev,
+      config: { ...prev.config, maintenanceMode: nextMode, updatedAt: todayISO, updatedBy: actorEmail },
+      auditLogs: [auditEntry, ...prev.auditLogs],
+    }));
     showToast(
       lang === 'bn'
         ? nextMode
@@ -1789,21 +2179,17 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
       metadata: { standardMonthlyHours: hours, overtimeMultiplier: mult, minimumGrossWageGrade4: minGross },
     });
 
-    setStore((prev) => {
-      const next = {
-        ...prev,
-        config: {
-          ...prev.config,
-          currentCalculationPolicy: newPolicy,
-          calculationPolicyHistory: [newPolicy, ...prev.config.calculationPolicyHistory],
-          updatedAt: todayISO,
-          updatedBy: actorEmail,
-        },
-        auditLogs: [auditEntry, ...prev.auditLogs],
-      };
-      saveAdminStore(next);
-      return next;
-    });
+    setStore((prev) => ({
+      ...prev,
+      config: {
+        ...prev.config,
+        currentCalculationPolicy: newPolicy,
+        calculationPolicyHistory: [newPolicy, ...prev.config.calculationPolicyHistory],
+        updatedAt: todayISO,
+        updatedBy: actorEmail,
+      },
+      auditLogs: [auditEntry, ...prev.auditLogs],
+    }));
 
     setPolicyConfirmOpen(false);
     setPolicyReasonInput('');
@@ -1834,25 +2220,15 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
           ? { ...er, resolutionStatus: 'resolved' as const, resolvedBy: actorName, resolvedAt: todayISO }
           : er
       );
-      const next = { ...prev, errors: nextErrors, auditLogs: [auditEntry, ...prev.auditLogs] };
-      saveAdminStore(next);
-      return next;
+      return { ...prev, errors: nextErrors, auditLogs: [auditEntry, ...prev.auditLogs] };
     });
     showToast(lang === 'bn' ? 'এরর লগ সমাধানকৃত হিসেবে চিহ্নিত হয়েছে।' : 'Error log marked resolved.');
   };
 
+  const AUDIT_PAGE_SIZE = 10;
   const [auditSearch, setAuditSearch] = useState('');
-  const filteredAuditLogs = useMemo(() => {
-    const q = auditSearch.trim().toLowerCase();
-    if (!q) return store.auditLogs;
-    return store.auditLogs.filter(
-      (log) =>
-        log.actionType.toLowerCase().includes(q) ||
-        log.targetLabel.toLowerCase().includes(q) ||
-        log.actorName.toLowerCase().includes(q) ||
-        log.reason.toLowerCase().includes(q)
-    );
-  }, [store.auditLogs, auditSearch]);
+  const [auditPage, setAuditPage] = useState(1);
+  const [backupConfirmOpen, setBackupConfirmOpen] = useState(false);
 
   const handleRunBackupVerification = () => {
     if (!canAdminPerform(effectiveRole, 'manage_backups')) {
@@ -1880,15 +2256,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
       targetLabel: 'Manual Non-Destructive Backup Verification',
       reason: 'Verified schema integrity and non-destructive backup readiness.',
     });
-    setStore((prev) => {
-      const next = {
-        ...prev,
-        backups: [newBkp, ...prev.backups],
-        auditLogs: [auditEntry, ...prev.auditLogs],
-      };
-      saveAdminStore(next);
-      return next;
-    });
+    setStore((prev) => ({
+      ...prev,
+      backups: [newBkp, ...prev.backups],
+      auditLogs: [auditEntry, ...prev.auditLogs],
+    }));
     showToast(
       lang === 'bn'
         ? 'ডাটাবেস স্কিমা ও ব্যাকআপ ইন্টিগ্রিটি যাচাই সফলভাবে সম্পন্ন হয়েছে।'
@@ -1935,6 +2307,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
         return <Layers className="w-5 h-5 shrink-0" />;
       case 'support':
         return <MessageSquare className="w-5 h-5 shrink-0" />;
+      case 'integrations':
+        return <Plug className="w-5 h-5 shrink-0" />;
       case 'settings':
         return <Megaphone className="w-5 h-5 shrink-0" />;
       case 'monitoring':
@@ -2032,22 +2406,24 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
   return (
     <div
       data-testid="super-admin-dashboard"
-      className="min-h-screen lg:fixed lg:inset-0 lg:h-dvh lg:w-screen lg:overflow-hidden w-full bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col lg:flex-row"
+      className="min-h-screen w-full bg-[#F4F7F5] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col sm:flex-row overflow-x-clip"
     >
       {/* ===================================================================== */}
-      {/* DESKTOP FIXED LEFT SIDEBAR (FLUSH TO LEFT EDGE, NEVER SCROLLS) */}
+      {/* TABLET ICON RAIL (640-1023px: 68px) + DESKTOP SIDEBAR (1024px+: 240px) */}
       {/* ===================================================================== */}
       <aside
         data-testid="admin-desktop-sidebar"
         onWheel={handleDesktopFixedChromeWheel}
-        className={`hidden lg:flex flex-col shrink-0 lg:h-full bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 transition-[width] duration-200 ${
-          sidebarCollapsed ? 'w-[76px]' : 'w-64'
+        className={`hidden sm:flex flex-col shrink-0 sticky ${
+          isTestHostname() ? 'top-8 h-[calc(100dvh-32px)]' : 'top-0 h-dvh'
+        } bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 transition-[width] duration-200 w-[68px] ${
+          sidebarCollapsed ? 'lg:w-[68px]' : 'lg:w-[240px]'
         }`}
       >
-        {/* Sidebar Header with Official Brand Emblem */}
-        <div className="h-16 px-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
+        {/* Sidebar Header with Official Brand Emblem (Single Emerald Accent) */}
+        <div className="h-16 px-2.5 lg:px-4 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-center lg:justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
-            <span className="w-9 h-9 rounded-full bg-indigo-50 dark:bg-indigo-950/80 p-0.5 border border-indigo-200 dark:border-indigo-800 flex items-center justify-center shrink-0 overflow-hidden">
+            <span className="w-9 h-9 rounded-full bg-emerald-50 dark:bg-emerald-950/70 p-0.5 border border-emerald-200/80 dark:border-emerald-800/80 flex items-center justify-center shrink-0 overflow-hidden">
               <img
                 src="/logo-128.png"
                 alt={lang === 'bn' ? 'শ্রমিক সাথী লোগো' : 'Shromik Sathi Logo'}
@@ -2057,11 +2433,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
               />
             </span>
             {!sidebarCollapsed && (
-              <div className="min-w-0">
+              <div className="hidden lg:block min-w-0">
                 <p className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
                   {lang === 'bn' ? 'শ্রমিক সাথী' : 'Shromik Sathi'}
                 </p>
-                <p className="text-[11px] font-bold text-indigo-700 dark:text-indigo-400 truncate">
+                <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 truncate">
                   {lang === 'bn' ? 'অ্যাডমিন কনসোল' : 'Admin Console'}
                 </p>
               </div>
@@ -2071,64 +2447,173 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
             type="button"
             aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
             onClick={() => setSidebarCollapsed((prev) => !prev)}
-            className="w-8 h-8 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center shrink-0 cursor-pointer"
+            className="hidden lg:flex w-8 h-8 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 items-center justify-center shrink-0 cursor-pointer"
           >
             {sidebarCollapsed ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
           </button>
         </div>
 
-        {/* 8-Item Navigation Menu (Fixed Inside Sidebar) */}
+        {/* Grouped Navigation Menu with Live Count Badges */}
         <nav
           ref={adminSidebarNavRef}
           aria-label="Admin Navigation"
-          className="flex-1 min-h-0 p-3 space-y-1.5 overflow-y-auto overscroll-y-contain"
+          className="flex-1 min-h-0 p-3 space-y-4 overflow-y-auto overscroll-y-contain"
         >
-          {ADMIN_MENU_SECTIONS.map((sec) => {
-            const isActive = activeSection === sec.id;
-            return (
-              <button
-                key={sec.id}
-                type="button"
-                data-testid={`admin-nav-${sec.id}`}
-                onClick={() => setActiveSection(sec.id)}
-                title={lang === 'bn' ? sec.titleBn : sec.titleEn}
-                className={`w-full text-left rounded-xl px-3 py-2.5 transition-colors flex items-center gap-3 cursor-pointer ${
-                  isActive
-                    ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800/80 font-bold'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/60 border border-transparent'
-                }`}
-              >
-                <span
-                  className={`shrink-0 ${
-                    isActive
-                      ? 'text-emerald-700 dark:text-emerald-400'
-                      : 'text-slate-500 dark:text-slate-400'
-                  }`}
-                >
-                  {getSectionIcon(sec.id)}
-                </span>
-                {!sidebarCollapsed && (
-                  <span className="text-xs font-bold leading-snug truncate flex-1">
-                    {lang === 'bn' ? sec.titleBn : sec.titleEn}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+          {(
+            [
+              {
+                key: 'main',
+                titleBn: 'প্রধান',
+                titleEn: 'Main',
+                ids: ['overview', 'users'] as AdminSectionId[],
+              },
+              {
+                key: 'ops',
+                titleBn: 'পরিচালনা',
+                titleEn: 'Operations',
+                ids: ['roles', 'subscriptions', 'support'] as AdminSectionId[],
+              },
+              {
+                key: 'system',
+                titleBn: 'সিস্টেম',
+                titleEn: 'System',
+                ids: ['integrations', 'settings', 'monitoring', 'audit'] as AdminSectionId[],
+              },
+            ]
+          ).map((group) => (
+            <div key={group.key} className="space-y-1">
+              {!sidebarCollapsed && (
+                <p className="hidden lg:block px-3 pb-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+                  {lang === 'bn' ? group.titleBn : group.titleEn}
+                </p>
+              )}
+              {group.ids.map((id) => {
+                const sec = ADMIN_MENU_SECTIONS.find((s) => s.id === id);
+                if (!sec) return null;
+                const isActive = activeSection === sec.id;
+                const badgeCount =
+                  sec.id === 'support'
+                    ? metrics.pendingSupportTickets
+                    : sec.id === 'monitoring'
+                    ? metrics.unresolvedTechnicalIssues
+                    : 0;
+                const badgeCls =
+                  sec.id === 'monitoring'
+                    ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300'
+                    : 'bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300';
+
+                return (
+                  <button
+                    key={sec.id}
+                    type="button"
+                    data-testid={`admin-nav-${sec.id}`}
+                    onClick={() => setActiveSection(sec.id)}
+                    title={lang === 'bn' ? sec.titleBn : sec.titleEn}
+                    aria-label={lang === 'bn' ? sec.titleBn : sec.titleEn}
+                    className={`w-full text-left rounded-xl px-2 lg:px-3 py-2.5 transition-colors flex items-center justify-center lg:justify-start gap-2.5 cursor-pointer ${
+                      isActive
+                        ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 font-bold'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/60 font-medium'
+                    }`}
+                  >
+                    <span
+                      className={`shrink-0 ${
+                        isActive
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-slate-400 dark:text-slate-500'
+                      }`}
+                    >
+                      {getSectionIcon(sec.id)}
+                    </span>
+                    {!sidebarCollapsed && (
+                      <>
+                        <span className="hidden lg:inline text-[12.5px] leading-snug truncate flex-1">
+                          {lang === 'bn' ? sec.titleBn : sec.titleEn}
+                        </span>
+                        {badgeCount > 0 && (
+                          <span
+                            className={`hidden lg:inline-flex px-1.5 py-0.5 rounded-md text-[10.5px] font-bold font-mono tabular-nums shrink-0 ${badgeCls}`}
+                          >
+                            {lang === 'bn' ? toBengaliDigits(badgeCount) : badgeCount}
+                          </span>
+                        )}
+                      </>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
         </nav>
 
-        {/* Sidebar Footer: Return to Worker View */}
-        <div className="p-3 border-t border-slate-200 dark:border-slate-800 shrink-0">
+        {/* Sidebar Footer: Compact Admin Profile, Help & Security Card + Return */}
+        <div className="p-2 lg:p-3 border-t border-slate-100 dark:border-slate-800/80 shrink-0 space-y-2">
+          {!sidebarCollapsed && (
+            <div
+              data-testid="admin-sidebar-profile-card"
+              className="hidden lg:block rounded-2xl bg-[#F4F7F5] dark:bg-slate-800/65 p-3 space-y-2"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-8 h-8 rounded-full bg-emerald-700 text-white text-xs font-bold flex items-center justify-center shrink-0">
+                  {(actorName || 'A').trim().slice(0, 1).toUpperCase()}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                    {actorName}
+                  </p>
+                  <p className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate">
+                    {effectiveRole === 'super_admin'
+                      ? lang === 'bn'
+                        ? 'সুপার অ্যাডমিন'
+                        : 'Super Admin'
+                      : effectiveRole === 'admin'
+                      ? lang === 'bn'
+                        ? 'অ্যাডমিন'
+                        : 'Admin'
+                      : lang === 'bn'
+                      ? 'মডারেটর'
+                      : 'Moderator'}
+                    {' · '}
+                    {isOnline
+                      ? lang === 'bn'
+                        ? 'সংযুক্ত'
+                        : 'Online'
+                      : lang === 'bn'
+                      ? 'অফলাইন'
+                      : 'Offline'}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                data-testid="admin-sidebar-security-btn"
+                onClick={openAdminSecuritySettings}
+                className="w-full min-h-[34px] px-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 border border-slate-200/80 dark:border-slate-700 text-[11px] font-bold text-emerald-700 dark:text-emerald-400 flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+              >
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
+                  {lang === 'bn' ? 'লগইন ও নিরাপত্তা' : 'Login & Security'}
+                </span>
+              </button>
+
+              <p className="text-[10.5px] text-slate-500 dark:text-slate-400 leading-snug">
+                {lang === 'bn'
+                  ? 'সহায়তা: ৩০ মিনিট নিষ্ক্রিয় থাকলে অটো লগআউট হবে।'
+                  : 'Auto-logout after 30 min idle.'}
+              </p>
+            </div>
+          )}
           {onExitAdmin && (
             <button
               type="button"
               data-testid="exit-admin-btn"
               onClick={onExitAdmin}
-              className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              className="w-full min-h-[38px] px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
             >
               <ArrowLeft className="w-4 h-4 shrink-0" />
               {!sidebarCollapsed && (
-                <span className="truncate">
+                <span className="hidden lg:inline truncate">
                   {lang === 'bn' ? 'শ্রমিক অ্যাপে ফিরুন' : 'Worker View'}
                 </span>
               )}
@@ -2138,43 +2623,71 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
       </aside>
 
       {/* ===================================================================== */}
-      {/* RIGHT MAIN WORKSPACE (FIXED TOP HEADER + SCROLLABLE CONTENT PANE) */}
+      {/* RIGHT MAIN WORKSPACE (STICKY TOP HEADER + FLUID CONTENT PANE) */}
       {/* ===================================================================== */}
-      <div className="flex-1 flex flex-col min-w-0 min-h-0 lg:h-full lg:overflow-hidden">
+      <div className="flex-1 flex flex-col min-w-0">
         {/* Pinned Top Admin Header */}
         <header
           data-testid="admin-top-header"
           onWheel={handleDesktopFixedChromeWheel}
           className={`sticky ${
             isTestHostname() ? 'top-8' : 'top-0'
-          } z-20 lg:static shrink-0 h-14 lg:h-16 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 sm:px-6 flex items-center justify-between gap-2.5`}
+          } z-20 shrink-0 h-14 lg:h-16 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800`}
         >
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="ss-container h-full flex items-center justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             <button
               type="button"
               data-testid="admin-mobile-menu-btn"
               aria-label="Open admin menu"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden min-h-[36px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 text-xs font-bold shrink-0 cursor-pointer"
+              className="sm:hidden min-h-[40px] min-w-[40px] px-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 text-xs font-bold shrink-0 cursor-pointer"
             >
-              <Menu className="w-4 h-4" />
-              <span>{lang === 'bn' ? 'মেনু' : 'Menu'}</span>
+              <Menu className="w-4 h-4 shrink-0" />
+              <span className="hidden min-[440px]:inline">{lang === 'bn' ? 'মেনু' : 'Menu'}</span>
             </button>
 
-            <h1 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white truncate">
-              {lang === 'bn' ? currentSectionMeta.titleBn : currentSectionMeta.titleEn}
-            </h1>
+            <span className="sm:hidden w-7 h-7 rounded-full bg-emerald-50 dark:bg-emerald-950/80 p-0.5 border border-emerald-200 dark:border-emerald-800 flex items-center justify-center shrink-0 overflow-hidden">
+              <img
+                src="/logo-128.png"
+                alt={lang === 'bn' ? 'শ্রমিক সাথী লোগো' : 'Shromik Sathi Logo'}
+                width={24}
+                height={24}
+                className="w-full h-full object-contain rounded-full"
+              />
+            </span>
+
+            <p className="text-[clamp(0.95rem,0.5vw+0.78rem,1.125rem)] font-bold text-slate-900 dark:text-white truncate">
+              {activeSection === 'overview'
+                ? lang === 'bn'
+                  ? 'অ্যাডমিন কনসোল'
+                  : 'Admin Console'
+                : lang === 'bn'
+                ? currentSectionMeta.titleBn
+                : currentSectionMeta.titleEn}
+            </p>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            {/* Role Simulator (Desktop Inline) */}
-            <div className="hidden lg:flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 flex-wrap lg:flex-nowrap justify-end">
+            {/* Role Preview Simulator (Desktop Inline — NEVER changes real role/permissions) */}
+            <div
+              className={`hidden lg:flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border ${
+                simulatedRole !== 'super_admin'
+                  ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700'
+                  : 'bg-slate-100/90 dark:bg-slate-800 border-slate-200/80 dark:border-slate-700'
+              }`}
+              title={
+                lang === 'bn'
+                  ? 'শুধু দেখার জন্য প্রিভিউ — আপনার আসল অ্যাডমিন রোল অপরিবর্তিত থাকে।'
+                  : 'Preview only — never alters your real admin role or permissions.'
+              }
+            >
               <Shield className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
               <label
                 htmlFor="admin-role-select"
                 className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 shrink-0"
               >
-                {lang === 'bn' ? 'রোল:' : 'Role:'}
+                {lang === 'bn' ? 'প্রিভিউ:' : 'Preview:'}
               </label>
               <select
                 id="admin-role-select"
@@ -2190,30 +2703,98 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
               </select>
             </div>
 
-            {/* Distinct Corner Brand Badge */}
-            <span
-              data-testid="admin-corner-brand-badge"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-indigo-50 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/80 text-[11px] sm:text-xs font-extrabold tracking-tight whitespace-nowrap"
-            >
-              <ShieldCheck className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-              <span>{lang === 'bn' ? 'শ্রমিক সাথী অ্যাডমিন' : 'Shromik Sathi Admin'}</span>
-            </span>
+            {/* Admin Profile & Security Avatar Menu (Identity Shown Once) */}
+            <div ref={profileMenuRef} className="relative hidden sm:block">
+              <button
+                type="button"
+                data-testid="admin-header-actor-name"
+                aria-haspopup="menu"
+                aria-expanded={profileMenuOpen}
+                onClick={() => setProfileMenuOpen((v) => !v)}
+                className="inline-flex items-center gap-2 min-h-[36px] pl-1.5 pr-3 py-1 rounded-full bg-slate-100/90 dark:bg-slate-800/80 hover:bg-emerald-50 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 text-xs font-bold text-slate-800 dark:text-slate-100 max-w-[190px] cursor-pointer transition-colors"
+                title={actorName}
+              >
+                <span className="w-6 h-6 rounded-full bg-emerald-700 text-white text-[11px] font-bold flex items-center justify-center shrink-0">
+                  {(actorName || 'A').trim().slice(0, 1).toUpperCase()}
+                </span>
+                <span className="truncate">{actorName}</span>
+              </button>
 
-            {/* Language & Theme (Desktop Quick Buttons) */}
+              {profileMenuOpen && (
+                <div
+                  role="menu"
+                  data-testid="admin-header-profile-menu"
+                  className="absolute right-0 mt-2 w-64 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl p-2 space-y-1 z-40"
+                >
+                  <div className="px-3 py-2 border-b border-slate-100 dark:border-slate-800 space-y-0.5">
+                    <p className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                      {actorName}
+                    </p>
+                    <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                      {maskEmailForAdmin(actorEmail)}
+                    </p>
+                    <span className="inline-block mt-1 px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold">
+                      {effectiveRole === 'super_admin'
+                        ? lang === 'bn'
+                          ? 'সুপার অ্যাডমিন'
+                          : 'Super Admin'
+                        : effectiveRole === 'admin'
+                        ? lang === 'bn'
+                          ? 'অ্যাডমিন'
+                          : 'Admin'
+                        : lang === 'bn'
+                        ? 'মডারেটর'
+                        : 'Moderator'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="admin-header-security-menu-item"
+                    onClick={openAdminSecuritySettings}
+                    className="w-full min-h-[44px] px-3 rounded-xl text-left text-xs font-bold text-slate-800 dark:text-slate-100 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 hover:text-emerald-700 dark:hover:text-emerald-300 flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <span>{lang === 'bn' ? 'লগইন ও নিরাপত্তা' : 'Login & Security'}</span>
+                  </button>
+                  {onExitAdmin && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        onExitAdmin();
+                      }}
+                      className="w-full min-h-[44px] px-3 rounded-xl text-left text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
+                    >
+                      <ArrowLeft className="w-4 h-4 shrink-0" />
+                      <span>{lang === 'bn' ? 'শ্রমিক অ্যাপে ফিরুন' : 'Return to Worker App'}</span>
+                    </button>
+                  )}
+                  <div className="px-3 py-1.5 text-[10px] font-medium text-slate-500 dark:text-slate-400 border-t border-slate-100 dark:border-slate-800">
+                    {lang === 'bn'
+                      ? '৩০ মিনিট নিষ্ক্রিয় থাকলে অটো লগআউট'
+                      : 'Auto-logout after 30 min idle'}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Language & Theme (All Viewports) */}
             <button
               type="button"
               onClick={() => setLang(lang === 'bn' ? 'en' : 'bn')}
-              className="hidden lg:inline-flex min-h-[36px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 items-center gap-1 cursor-pointer"
+              className="inline-flex min-h-[34px] lg:min-h-[36px] px-2 lg:px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-[11px] lg:text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 items-center gap-1 cursor-pointer"
             >
-              <Globe className="w-3.5 h-3.5" />
-              <span>{lang === 'bn' ? 'English' : 'বাংলা'}</span>
+              <Globe className="w-3.5 h-3.5 shrink-0" />
+              <span>{lang === 'bn' ? 'EN' : 'বাং'}</span>
             </button>
 
             <button
               type="button"
               aria-label="Toggle theme"
               onClick={toggleDarkMode}
-              className="hidden lg:flex w-9 h-9 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 items-center justify-center cursor-pointer"
+              className="flex w-8 h-8 lg:w-9 lg:h-9 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 items-center justify-center cursor-pointer"
             >
               {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
             </button>
@@ -2224,12 +2805,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
                 type="button"
                 onClick={onExitAdmin}
                 aria-label={lang === 'bn' ? 'শ্রমিক অ্যাপে ফিরুন' : 'Return to Worker App'}
-                className="lg:hidden min-h-[34px] px-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                className="sm:hidden min-h-[34px] px-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 shrink-0 cursor-pointer"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
-                <span className="hidden min-[380px]:inline">{lang === 'bn' ? 'ফিরুন' : 'Exit'}</span>
+                <span className="hidden min-[400px]:inline">{lang === 'bn' ? 'ফিরুন' : 'Exit'}</span>
               </button>
             )}
+          </div>
           </div>
         </header>
 
@@ -2246,7 +2828,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
             >
               <div className="h-14 px-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0">
                 <div className="flex items-center gap-2 min-w-0">
-                  <ShieldCheck className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                  <ShieldCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
                   <span className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
                     {lang === 'bn' ? 'শ্রমিক সাথী অ্যাডমিন' : 'Shromik Sathi Admin'}
                   </span>
@@ -2333,6 +2915,16 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
                   </button>
                 </div>
 
+                <button
+                  type="button"
+                  data-testid="admin-mobile-security-shortcut"
+                  onClick={openAdminSecuritySettings}
+                  className="w-full min-h-[48px] px-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <ShieldCheck className="w-4 h-4 shrink-0" />
+                  <span>{lang === 'bn' ? 'লগইন ও নিরাপত্তা' : 'Login & Security'}</span>
+                </button>
+
                 {onExitAdmin && (
                   <button
                     type="button"
@@ -2372,2263 +2964,364 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
           </div>
         )}
 
-        {/* Scrollable Section Content Container */}
+        {pwdResetAlert && (
+          <div
+            role="alert"
+            data-testid="admin-security-reset-alert"
+            className="mx-3 sm:mx-6 mt-3 p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-xs text-amber-900 dark:text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shrink-0"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <p className="font-extrabold">
+                  {lang === 'bn'
+                    ? 'নিরাপত্তা সতর্কতা: পাসওয়ার্ড রিসেট শনাক্ত হয়েছে'
+                    : 'Security Alert: Password Reset Detected'}
+                </p>
+                <p className="font-medium leading-relaxed">
+                  {lang === 'bn'
+                    ? `${pwdResetAlert.maskedEmail} অ্যাকাউন্টের জন্য মূল অ্যাপ থেকে পাসওয়ার্ড রিসেট অনুরোধ/সম্পন্ন হয়েছে (${pwdResetAlert.resetAtIso.slice(0, 16).replace('T', ' ')} UTC)। Google যাচাই ছাড়া পাসওয়ার্ড লগইন বন্ধ ছিল।`
+                    : `A password reset was requested/completed via the user app for ${pwdResetAlert.maskedEmail} (${pwdResetAlert.resetAtIso.slice(0, 16).replace('T', ' ')} UTC). Password-only admin login was gated until Google verification.`}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              data-testid="admin-dismiss-reset-alert-btn"
+              onClick={() => {
+                clearAdminPasswordResetAlert();
+                setPwdResetAlert(null);
+                const ackEntry = recordAudit({
+                  actionType: 'password_reset_alert',
+                  targetId: pwdResetAlert.maskedEmail,
+                  targetLabel: 'Reset Alert Acknowledged',
+                  reason: 'Owner acknowledged password reset security alert after verified admin sign-in.',
+                });
+                setStore((prev) => ({
+                  ...prev,
+                  auditLogs: [ackEntry, ...prev.auditLogs],
+                }));
+              }}
+              className="min-h-[40px] px-3.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold whitespace-nowrap cursor-pointer shrink-0"
+            >
+              {lang === 'bn' ? 'দেখেছি ও বন্ধ করুন' : 'Acknowledge'}
+            </button>
+          </div>
+        )}
+
+        {/* Fluid Section Content Container */}
         <div
           ref={adminScrollContainerRef}
           data-testid="admin-scroll-container"
-          className="flex-1 min-h-0 lg:overflow-y-auto overscroll-y-contain p-3 sm:p-5 lg:p-6"
+          className="flex-1 min-w-0 py-4 sm:py-5 lg:py-6 pb-24 sm:pb-8"
         >
-          <div className="max-w-7xl mx-auto space-y-5">
+          <div className="ss-container space-y-5">
+          {simulatedRole !== 'super_admin' && (
+            <div
+              data-testid="admin-role-preview-banner"
+              className="rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 px-4 py-2.5 text-[13px] text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2"
+            >
+              <span className="font-semibold">
+                {lang === 'bn'
+                  ? 'প্রিভিউ মোড চালু — আপনার আসল অ্যাডমিন রোল ও পারমিশন অপরিবর্তিত রয়েছে।'
+                  : 'Preview mode active — your real admin role and permissions are unchanged.'}
+              </span>
+              <button
+                type="button"
+                data-testid="admin-exit-preview-role-btn"
+                onClick={() => setSimulatedRole('super_admin')}
+                className="min-h-[34px] px-3 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 text-xs font-bold cursor-pointer"
+              >
+                {lang === 'bn' ? 'প্রিভিউ বন্ধ করুন' : 'Exit Preview'}
+              </button>
+            </div>
+          )}
           {/* ================================================================= */}
           {/* SECTION 1: ড্যাশবোর্ড ও অ্যানালিটিক্স (OVERVIEW & ANALYTICS) */}
           {/* ================================================================= */}
           {activeSection === 'overview' && (
-            <div className="space-y-5">
-              {/* Quick Control: Login Page Demo Mode Visibility Toggle */}
-              <div
-                data-testid="admin-overview-demo-toggle-card"
-                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div
-                    className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                      publicDemoConfig.enabled
-                        ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/80 dark:text-emerald-400'
-                        : 'bg-rose-100 text-rose-700 dark:bg-rose-950/80 dark:text-rose-400'
-                    }`}
-                  >
-                    <Eye className="w-4 h-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
-                      {lang === 'bn'
-                        ? 'লগইন পেজে ডেমো মোড বাটন নিয়ন্ত্রণ'
-                        : 'Login Page Try Demo Mode Control'}
-                    </h3>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  data-testid="admin-overview-toggle-demo-btn"
-                  onClick={() => {
-                    const nextEnabled = !publicDemoConfig.enabled;
-                    updatePublicDemoConfig({ enabled: nextEnabled });
-                    showToast(
-                      nextEnabled
-                        ? lang === 'bn'
-                          ? 'লগইন পেজে ডেমো মোড বাটন চালু করা হয়েছে'
-                          : 'Login page Try Demo button enabled'
-                        : lang === 'bn'
-                        ? 'লগইন পেজ থেকে ডেমো মোড বাটন বন্ধ করা হয়েছে'
-                        : 'Login page Try Demo button disabled'
-                    );
-                  }}
-                  className={`w-full sm:w-auto min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold cursor-pointer shrink-0 transition-colors ${
-                    publicDemoConfig.enabled
-                      ? 'bg-rose-600 hover:bg-rose-700 text-white'
-                      : 'bg-emerald-700 hover:bg-emerald-800 text-white'
-                  }`}
-                >
-                  {publicDemoConfig.enabled
-                    ? lang === 'bn'
-                      ? 'ডেমো মোড বন্ধ করুন'
-                      : 'Turn Off Demo Mode'
-                    : lang === 'bn'
-                    ? 'ডেমো মোড চালু করুন'
-                    : 'Turn On Demo Mode'}
-                </button>
-              </div>
-
-              {/* 8 Summary Metric Cards — Clean Title + Number Only (No Subtitles) */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3.5">
-                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4">
-                  <span className="text-xs font-medium text-slate-600 dark:text-slate-300 block">
-                    {lang === 'bn' ? 'মোট নিবন্ধিত ইউজার' : 'Total Registered Users'}
-                  </span>
-                  <p className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-1.5">
-                    {lang === 'bn' ? toBengaliDigits(metrics.totalRegisteredUsers) : metrics.totalRegisteredUsers}
-                  </p>
-                </div>
-
-                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4">
-                  <span className="text-xs font-medium text-slate-600 dark:text-slate-300 block">
-                    {lang === 'bn' ? 'আজকের নতুন রেজিস্ট্রেশন' : 'New Registrations Today'}
-                  </span>
-                  <p className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400 mt-1.5">
-                    {lang === 'bn' ? toBengaliDigits(metrics.newRegistrationsToday) : metrics.newRegistrationsToday}
-                  </p>
-                </div>
-
-                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4">
-                  <span className="text-xs font-medium text-slate-600 dark:text-slate-300 block">
-                    {lang === 'bn' ? 'এই মাসের রেজিস্ট্রেশন' : 'New This Month'}
-                  </span>
-                  <p className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-1.5">
-                    {lang === 'bn'
-                      ? toBengaliDigits(metrics.newRegistrationsThisMonth)
-                      : metrics.newRegistrationsThisMonth}
-                  </p>
-                </div>
-
-                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4">
-                  <span className="text-xs font-medium text-slate-600 dark:text-slate-300 block">
-                    {lang === 'bn' ? 'সক্রিয় অ্যাকাউন্ট' : 'Active Accounts'}
-                  </span>
-                  <p className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400 mt-1.5">
-                    {lang === 'bn' ? toBengaliDigits(metrics.activeAccounts) : metrics.activeAccounts}
-                  </p>
-                </div>
-
-                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4">
-                  <span className="text-xs font-medium text-slate-600 dark:text-slate-300 block">
-                    {lang === 'bn' ? 'সাসপেন্ডেড অ্যাকাউন্ট' : 'Suspended Accounts'}
-                  </span>
-                  <p className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-rose-600 dark:text-rose-400 mt-1.5">
-                    {lang === 'bn' ? toBengaliDigits(metrics.suspendedAccounts) : metrics.suspendedAccounts}
-                  </p>
-                </div>
-
-                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4">
-                  <span className="text-xs font-medium text-slate-600 dark:text-slate-300 block">
-                    {lang === 'bn' ? 'অপেক্ষমাণ সাপোর্ট টিকিট' : 'Pending Support Tickets'}
-                  </span>
-                  <p className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400 mt-1.5">
-                    {lang === 'bn' ? toBengaliDigits(metrics.pendingSupportTickets) : metrics.pendingSupportTickets}
-                  </p>
-                </div>
-
-                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4">
-                  <span className="text-xs font-medium text-slate-600 dark:text-slate-300 block">
-                    {lang === 'bn' ? 'অমীমাংসিত কারিগরি সমস্যা' : 'Unresolved Tech Issues'}
-                  </span>
-                  <p className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-1.5">
-                    {lang === 'bn'
-                      ? toBengaliDigits(metrics.unresolvedTechnicalIssues)
-                      : metrics.unresolvedTechnicalIssues}
-                  </p>
-                </div>
-
-                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4">
-                  <span className="text-xs font-medium text-slate-600 dark:text-slate-300 block">
-                    {lang === 'bn' ? 'প্রকাশিত ঘোষণা' : 'Published Announcements'}
-                  </span>
-                  <p className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400 mt-1.5">
-                    {lang === 'bn'
-                      ? toBengaliDigits(metrics.announcementsPublished)
-                      : metrics.announcementsPublished}
-                  </p>
-                </div>
-              </div>
-
-              {/* Interactive Pie Charts Grid: Wage Breakdown, Industrial Zones, Shift Distribution */}
-              <div
-                data-testid="admin-overview-pie-charts-grid"
-                className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5 sm:gap-5"
-              >
-                <AdminPieChartCard
-                  dataTestId="admin-overview-wage-pie"
-                  titleBn="শ্রমিক মজুরি ও বেতনের বিশ্লেষণ (পাই চার্ট)"
-                  titleEn="Worker Wage Analytics (Pie Chart)"
-                  lang={lang}
-                  slices={adminCharts.overview.wageBreakdownPie}
-                  centerValueBn="৳২.০৮ কোটি"
-                  centerValueEn="৳20.8M"
-                  centerLabelBn="মোট বেতন প্রবাহ"
-                  centerLabelEn="Total Payroll"
-                  showValueAsPercent
-                  stackedLegend
-                  icon={<FileText className="w-4 h-4 text-emerald-600 shrink-0" />}
-                />
-
-                <AdminPieChartCard
-                  dataTestId="admin-overview-zone-pie"
-                  titleBn="শিল্পাঞ্চলভিত্তিক ইউজার অনুপাত (পাই চার্ট)"
-                  titleEn="Industrial Zones Ratio (Pie Chart)"
-                  lang={lang}
-                  slices={adminCharts.overview.industrialZonePie}
-                  centerValueBn="৫টি জোন"
-                  centerValueEn="5 Zones"
-                  centerLabelBn="প্রধান শিল্প এলাকা"
-                  centerLabelEn="RMG Hubs"
-                  showValueAsPercent
-                  stackedLegend
-                  icon={<Globe className="w-4 h-4 text-teal-600 shrink-0" />}
-                />
-
-                <AdminPieChartCard
-                  dataTestId="admin-overview-shift-pie"
-                  titleBn="শিফট ডিউটি ও বোনাস বিশ্লেষণ (পাই চার্ট)"
-                  titleEn="Shift & Bonus Analytics (Pie Chart)"
-                  lang={lang}
-                  slices={adminCharts.overview.shiftDistributionPie}
-                  centerValueBn="৯১.৪%"
-                  centerValueEn="91.4%"
-                  centerLabelBn="হাজিরা বোনাস যোগ্য"
-                  centerLabelEn="Bonus Qualified"
-                  showValueAsPercent
-                  stackedLegend
-                  icon={<Clock className="w-4 h-4 text-sky-600 shrink-0" />}
-                />
-              </div>
-
-              {/* Monthly Growth Trend Area Chart + Subscription Revenue Pie Chart */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 sm:gap-6 items-start">
-                <div className="lg:col-span-7">
-                  <AdminGrowthTrendCard
-                    lang={lang}
-                    trend={adminCharts.overview.monthlyGrowthTrend}
-                    dataTestId="admin-overview-growth-trend-card"
-                  />
-                </div>
-                <div className="lg:col-span-5">
-                  <AdminPieChartCard
-                    dataTestId="admin-overview-sub-pie"
-                    titleBn="সাবস্ক্রিপশন প্ল্যান ও আয় অনুপাত (পাই চার্ট)"
-                    titleEn="Subscription Plan Share (Pie Chart)"
-                    lang={lang}
-                    slices={adminCharts.overview.subscriptionTierPie}
-                    centerValueBn="৳৪,৭৫,০০০"
-                    centerValueEn="৳475,000"
-                    centerLabelBn="মাসিক আয় (MRR)"
-                    centerLabelEn="Monthly MRR"
-                    badgeTextBn="কনভার্সন ১২.৮%"
-                    badgeTextEn="12.8% Conv."
-                    showValueAsPercent
-                    stackedLegend
-                    icon={<Activity className="w-4 h-4 text-emerald-600 shrink-0" />}
-                  />
-                </div>
-              </div>
-
-              {/* Quick Admin Action Center */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 items-start">
-
-                {/* Quick Admin Action Center (12 Cols) */}
-                <div className="lg:col-span-12 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
-                  <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
-                    <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                      <Settings className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <span>{lang === 'bn' ? 'দ্রুত অ্যাডমিন অ্যাকশন সেন্টার' : 'Quick Admin Actions'}</span>
-                    </h3>
-                  </div>
-
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs font-bold">
-                    <button
-                      type="button"
-                      onClick={handleExportSafeAdminReport}
-                      className="p-3 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 flex items-center gap-2 transition cursor-pointer text-left"
-                    >
-                      <Download className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <span>{lang === 'bn' ? 'রিপোর্ট ডাউনলোড' : 'Export Analytics'}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setActiveSection('settings')}
-                      className="p-3 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 flex items-center gap-2 transition cursor-pointer text-left"
-                    >
-                      <Megaphone className="w-4 h-4 text-sky-600 shrink-0" />
-                      <span>{lang === 'bn' ? 'সিস্টেম নোটিশ জারি' : 'Broadcast Notice'}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={handleRunBackupVerification}
-                      className="p-3 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 flex items-center gap-2 transition cursor-pointer text-left"
-                    >
-                      <Database className="w-4 h-4 text-teal-600 shrink-0" />
-                      <span>{lang === 'bn' ? 'ডাটাবেস পরীক্ষা' : 'DB Health Check'}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setActiveSection('audit')}
-                      className="p-3 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 flex items-center gap-2 transition cursor-pointer text-left"
-                    >
-                      <History className="w-4 h-4 text-purple-600 shrink-0" />
-                      <span>{lang === 'bn' ? 'অডিট লগ তালিকা' : 'View Audit Logs'}</span>
-                    </button>
-                  </div>
-
-                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">
-                    <span className="font-semibold text-slate-600 dark:text-slate-300">
-                      {lang === 'bn' ? 'ফায়ারস্টোর ডাটাবেস সংযোগ:' : 'Firestore Sync Status:'}
-                    </span>
-                    <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">
-                      {lang === 'bn' ? '১৮ মি.সে. (সচল)' : '18 ms (Healthy)'}
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              {/* 7-Section Directory Card (Title Only, No Subtitles) + Charts */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 items-start">
-                {/* Left 7 Cols: Interactive 7-Section Directory (Name Only, No Subtitles) */}
-                <div className="lg:col-span-7 space-y-3">
-                  <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                    {lang === 'bn'
-                      ? 'অ্যাডমিন ড্যাশবোর্ড মেনুসমূহ'
-                      : 'Admin Dashboard Modules'}
-                  </h2>
-                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
-                    {ADMIN_MENU_SECTIONS.map((sec) => (
-                      <button
-                        key={sec.id}
-                        type="button"
-                        onClick={() => setActiveSection(sec.id)}
-                        className="w-full px-4 sm:px-5 py-3.5 text-left hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors flex items-center justify-between gap-3 cursor-pointer"
-                      >
-                        <div className="flex items-center gap-3.5 min-w-0">
-                          <span className="text-emerald-700 dark:text-emerald-400 shrink-0">
-                            {getSectionIcon(sec.id)}
-                          </span>
-                          <p className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
-                            {lang === 'bn' ? sec.titleBn : sec.titleEn}
-                          </p>
-                        </div>
-                        <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Right 5 Cols: Stored Data Trends + Recent Audit Activity */}
-                <div className="lg:col-span-5 space-y-4">
-                  <AdminBarChartCard
-                    dataTestId="admin-overview-cohort-bar"
-                    titleBn="মাসভিত্তিক ইউজার রেজিস্ট্রেশন (বার গ্রাফ)"
-                    titleEn="Monthly User Registrations (Bar Chart)"
-                    lang={lang}
-                    bars={adminCharts.overview.cohortRegistrationBar}
-                    badgeTextBn={`মোট ${toBengaliDigits(store.users.length)} জন`}
-                    badgeTextEn={`${store.users.length} total`}
-                    icon={<Users className="w-4 h-4 text-emerald-600 shrink-0" />}
-                  />
-
-                  {/* Recent Administrative Activity */}
-                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                        {lang === 'bn' ? 'সাম্প্রতিক অ্যাডমিন কার্যক্রম' : 'Recent Admin Activity'}
-                      </h3>
-                      <button
-                        type="button"
-                        onClick={() => setActiveSection('audit')}
-                        className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
-                      >
-                        {lang === 'bn' ? 'সব দেখুন' : 'View All'}
-                      </button>
-                    </div>
-                    <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                      {store.auditLogs.slice(0, 3).map((log) => (
-                        <div key={log.id} className="py-2.5 space-y-0.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-bold text-slate-800 dark:text-slate-100 truncate">
-                              {log.targetLabel}
-                            </span>
-                            <span className="font-mono text-[11px] text-slate-400 shrink-0">
-                              {log.timestamp.slice(0, 10)}
-                            </span>
-                          </div>
-                          <p className="text-slate-500 dark:text-slate-400 line-clamp-1">
-                            {log.reason}
-                          </p>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
+            <AdminOverviewSection
+              store={store}
+              metrics={metrics}
+              adminCharts={adminCharts}
+              lang={lang}
+              todayISO={todayISO}
+              isOnline={isOnline}
+              isRefreshingUsers={isRefreshingUsers}
+              onRefreshUsers={handleRefreshUsersFromCloud}
+              onExportReport={handleExportSafeAdminReport}
+              onRunHealthCheck={handleRunBackupVerification}
+              onNavigateSection={setActiveSection}
+              onOpenSecuritySettings={openAdminSecuritySettings}
+            />
           )}
 
           {/* ================================================================= */}
           {/* SECTION 2: ইউজার ম্যানেজমেন্ট (USER MANAGEMENT — NO SUBTITLES) */}
           {/* ================================================================= */}
           {activeSection === 'users' && (
-            <div className="space-y-4">
-              {/* Compact Summary Strip (No Subtitles) */}
-              <div className="grid grid-cols-3 gap-2.5 sm:gap-3.5">
-                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 sm:p-4 flex items-center justify-between">
-                  <span className="text-xs font-bold text-slate-600 dark:text-slate-300">
-                    {lang === 'bn' ? 'মোট ইউজার' : 'Total Users'}
-                  </span>
-                  <span className="text-base sm:text-lg font-bold font-mono text-slate-900 dark:text-white">
-                    {lang === 'bn' ? toBengaliDigits(store.users.length) : store.users.length}
-                  </span>
-                </div>
-                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 sm:p-4 flex items-center justify-between">
-                  <span className="text-xs font-bold text-emerald-700 dark:text-emerald-400">
-                    {lang === 'bn' ? 'সক্রিয়' : 'Active'}
-                  </span>
-                  <span className="text-base sm:text-lg font-bold font-mono text-emerald-700 dark:text-emerald-400">
-                    {lang === 'bn' ? toBengaliDigits(metrics.activeAccounts) : metrics.activeAccounts}
-                  </span>
-                </div>
-                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 sm:p-4 flex items-center justify-between">
-                  <span className="text-xs font-bold text-rose-600 dark:text-rose-400">
-                    {lang === 'bn' ? 'সাসপেন্ডেড' : 'Suspended'}
-                  </span>
-                  <span className="text-base sm:text-lg font-bold font-mono text-rose-600 dark:text-rose-400">
-                    {lang === 'bn' ? toBengaliDigits(metrics.suspendedAccounts) : metrics.suspendedAccounts}
-                  </span>
-                </div>
-              </div>
-
-              {/* User Management Pie & Bar Charts Row */}
-              <div
-                data-testid="admin-users-charts-row"
-                className="grid grid-cols-1 lg:grid-cols-2 gap-4"
-              >
-                <AdminPieChartCard
-                  dataTestId="admin-users-auth-pie"
-                  titleBn="ইউজার স্ট্যাটাস ও লগইন মাধ্যম (পাই চার্ট)"
-                  titleEn="User Status & Auth Method (Pie Chart)"
-                  lang={lang}
-                  slices={adminCharts.users.userAuthAndStatusPie}
-                  centerValueBn={`${toBengaliDigits(store.users.length)} জন`}
-                  centerValueEn={`${store.users.length}`}
-                  centerLabelBn="মোট ইউজার"
-                  centerLabelEn="Total Users"
-                  valueSuffixBn=" জন"
-                  valueSuffixEn=" users"
-                />
-                <AdminBarChartCard
-                  dataTestId="admin-users-activity-bar"
-                  titleBn="ইউজারভিত্তিক মোট হিসাব রেকর্ড (বার গ্রাফ)"
-                  titleEn="User Recorded Entries (Bar Chart)"
-                  lang={lang}
-                  bars={adminCharts.users.userActivityBar}
-                  badgeTextBn="ওটি, হাজিরা ও বেতন"
-                  badgeTextEn="OT, Att & Salary"
-                />
-              </div>
-
-              {/* Firestore User Directory Sync Status & Read Error Bar */}
-              {!isDemoMode && (
-                <div
-                  data-testid="admin-directory-status-bar"
-                  className={`rounded-2xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs ${
-                    directoryReadError
-                      ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
-                      : directorySyncStatus === 'live'
-                      ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/70 text-emerald-800 dark:text-emerald-200'
-                      : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
-                  }`}
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    {directoryReadError ? (
-                      <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
-                    ) : (
-                      <CheckCircle2
-                        className={`w-4 h-4 shrink-0 ${
-                          directorySyncStatus === 'live' ? 'text-emerald-600' : 'text-slate-400'
-                        }`}
-                      />
-                    )}
-                    <span className="font-semibold">
-                      {directoryReadError
-                        ? `${lang === 'bn' ? directoryReadError.messageBn : directoryReadError.messageEn} [${directoryReadError.code}]`
-                        : directorySyncStatus === 'loading'
-                        ? lang === 'bn'
-                          ? 'ফায়ারবেস থেকে ইউজার ডিরেক্টরি লোড হচ্ছে...'
-                          : 'Loading live user directory from Firestore...'
-                        : directorySyncStatus === 'cached'
-                        ? lang === 'bn'
-                          ? 'অফলাইন/ক্যাশ করা ইউজার তালিকা দেখানো হচ্ছে'
-                          : 'Showing cached user directory (reconnecting...)'
-                        : lang === 'bn'
-                        ? `ক্লাউড ডিরেক্টরি সিঙ্ক সক্রিয় · নতুন আজ ${toBengaliDigits(metrics.newRegistrationsToday)} জন`
-                        : `Live Firestore directory active · ${metrics.newRegistrationsToday} new today`}
-                    </span>
-                  </div>
-
-                  {directoryReadError && (
-                    <button
-                      type="button"
-                      data-testid="admin-directory-retry-btn"
-                      onClick={handleRefreshUsersFromCloud}
-                      disabled={isRefreshingUsers}
-                      className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer disabled:opacity-60"
-                    >
-                      {lang === 'bn' ? 'আবার চেষ্টা করুন' : 'Retry'}
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {/* Search & Filter Bar — Mobile & Desktop Responsive */}
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 sm:p-4 flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-2.5 sm:gap-3">
-                <div className="relative flex-1">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="text"
-                    data-testid="admin-user-search"
-                    value={userSearch}
-                    onChange={(e) => {
-                      setUserSearch(e.target.value);
-                      setUserPage(1);
-                    }}
-                    placeholder={
-                      lang === 'bn'
-                        ? 'নাম, ইমেইল বা ইউজার আইডি দিয়ে খুঁজুন...'
-                        : 'Search by name, email, or UID...'
-                    }
-                    className="w-full min-h-[40px] pl-9 pr-4 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm focus:outline-hidden focus:ring-2 focus:ring-emerald-600"
-                  />
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    data-testid="admin-user-today-filter"
-                    onClick={() => {
-                      setUserRegistrationPeriod((prev) => (prev === 'today' ? 'all' : 'today'));
-                      setUserPage(1);
-                    }}
-                    className={`min-h-[40px] px-3 rounded-xl border text-xs font-bold transition-colors cursor-pointer shrink-0 ${
-                      userRegistrationPeriod === 'today'
-                        ? 'bg-emerald-600 text-white border-emerald-600'
-                        : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
-                    }`}
-                  >
-                    {lang === 'bn'
-                      ? `আজকের নতুন (${toBengaliDigits(metrics.newRegistrationsToday)})`
-                      : `New Today (${metrics.newRegistrationsToday})`}
-                  </button>
-
-                  <select
-                    aria-label="Filter by account status"
-                    data-testid="admin-user-status-filter"
-                    value={userStatusFilter}
-                    onChange={(e) => {
-                      setUserStatusFilter(e.target.value as 'all' | 'active' | 'suspended');
-                      setUserPage(1);
-                    }}
-                    className="flex-1 sm:flex-none sm:w-auto min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold"
-                  >
-                    <option value="all">{lang === 'bn' ? 'সকল স্ট্যাটাস' : 'All Statuses'}</option>
-                    <option value="active">{lang === 'bn' ? 'সক্রিয়' : 'Active'}</option>
-                    <option value="suspended">{lang === 'bn' ? 'সাসপেন্ডেড' : 'Suspended'}</option>
-                  </select>
-
-                  <select
-                    aria-label="Filter by registration month"
-                    data-testid="admin-user-month-filter"
-                    value={userMonthFilter}
-                    onChange={(e) => {
-                      setUserMonthFilter(e.target.value);
-                      setUserPage(1);
-                    }}
-                    className="flex-1 sm:flex-none sm:w-auto min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold"
-                  >
-                    <option value="all">{lang === 'bn' ? 'সকল মাস' : 'All Months'}</option>
-                    {availableRegistrationMonths.map((monthKey) => (
-                      <option key={monthKey} value={monthKey}>
-                        {formatMonthLabel(monthKey, lang)}
-                      </option>
-                    ))}
-                  </select>
-
-                  {hasActiveUserFilters && (
-                    <button
-                      type="button"
-                      data-testid="admin-user-reset-filters"
-                      onClick={handleResetUserFilters}
-                      className="min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer shrink-0"
-                    >
-                      {lang === 'bn' ? 'সব দেখুন' : 'Reset'}
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    data-testid="admin-refresh-users-btn"
-                    onClick={handleRefreshUsersFromCloud}
-                    disabled={isRefreshingUsers}
-                    aria-label={lang === 'bn' ? 'ইউজারের তালিকা রিফ্রেশ করুন' : 'Refresh users'}
-                    className="min-h-[40px] px-3 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 disabled:opacity-60"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingUsers ? 'animate-spin' : ''}`} />
-                    <span>{lang === 'bn' ? 'রিফ্রেশ' : 'Refresh'}</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Users List: Mobile Cards (< md) + Desktop Table (>= md) */}
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
-                {/* Mobile Card View */}
-                <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
-                  {paginatedUsers.items.length === 0 ? (
-                    <div className="p-6 text-center text-xs text-slate-400">
-                      {lang === 'bn' ? 'কোনো ব্যবহারকারী পাওয়া যায়নি।' : 'No matching users found.'}
-                    </div>
-                  ) : (
-                    paginatedUsers.items.map((u) => {
-                      const isExpanded = selectedUserDetail?.uid === u.uid;
-                      return (
-                        <div key={u.uid} className="p-3.5 space-y-2.5 text-xs">
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <p className="font-bold text-slate-900 dark:text-white text-sm truncate">
-                                  {u.displayName}
-                                </p>
-                                {u.registeredAt === todayISO && (
-                                  <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-900/70 dark:text-emerald-200 text-[10px] font-bold shrink-0">
-                                    {lang === 'bn' ? 'নতুন' : 'New'}
-                                  </span>
-                                )}
-                              </div>
-                              <p className="text-slate-500 dark:text-slate-400 truncate">{u.email}</p>
-                            </div>
-                            <span
-                              className={`px-2.5 py-0.5 rounded-lg font-bold shrink-0 ${
-                                u.accountStatus === 'active'
-                                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                                  : 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
-                              }`}
-                            >
-                              {u.accountStatus === 'active'
-                                ? lang === 'bn'
-                                  ? 'সক্রিয়'
-                                  : 'Active'
-                                : lang === 'bn'
-                                ? 'সাসপেন্ডেড'
-                                : 'Suspended'}
-                            </span>
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400 font-mono">
-                            <span>{u.uid}</span>
-                            <span>·</span>
-                            <span>{u.registeredAt}</span>
-                            <span>·</span>
-                            <span>{u.appVersion}</span>
-                          </div>
-
-                          <div className="grid grid-cols-2 gap-2 pt-1">
-                            <button
-                              type="button"
-                              data-testid={`mobile-user-detail-btn-${u.uid}`}
-                              onClick={() =>
-                                setSelectedUserDetail((prev) => (prev?.uid === u.uid ? null : u))
-                              }
-                              className={`min-h-[36px] px-3 rounded-xl border font-semibold cursor-pointer transition-colors ${
-                                isExpanded
-                                  ? 'bg-emerald-600 text-white border-emerald-600'
-                                  : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
-                              }`}
-                            >
-                              {lang === 'bn' ? 'বিস্তারিত' : 'Details'}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={updatingStatusUid === u.uid}
-                              onClick={() => {
-                                if (u.accountStatus === 'suspended') {
-                                  void executeUserStatusChange(u, 'active');
-                                } else {
-                                  setSuspendModalUser(u);
-                                  setSuspendReasonInput('');
-                                }
-                              }}
-                              className={`min-h-[36px] px-3 rounded-xl font-bold cursor-pointer disabled:opacity-60 ${
-                                u.accountStatus === 'active'
-                                  ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300'
-                                  : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
-                              }`}
-                            >
-                              {updatingStatusUid === u.uid
-                                ? lang === 'bn'
-                                  ? 'আপডেট হচ্ছে...'
-                                  : 'Updating...'
-                                : u.accountStatus === 'active'
-                                ? lang === 'bn'
-                                  ? 'সাসপেন্ড'
-                                  : 'Suspend'
-                                : lang === 'bn'
-                                ? 'সক্রিয় করুন'
-                                : 'Reactivate'}
-                            </button>
-                          </div>
-
-                          {/* Inline User Details */}
-                          {isExpanded && (
-                            <div
-                              data-testid={`mobile-user-detail-panel-${u.uid}`}
-                              className="mt-2 pt-3 border-t border-emerald-200/80 dark:border-emerald-800/60 bg-emerald-50/40 dark:bg-slate-800/60 rounded-xl p-3.5 space-y-3"
-                            >
-                              <div className="flex items-center justify-between pb-2 border-b border-slate-200/70 dark:border-slate-700/70">
-                                <h3 className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                                  {u.displayName}
-                                </h3>
-                                <button
-                                  type="button"
-                                  onClick={() => setSelectedUserDetail(null)}
-                                  className="w-7 h-7 rounded-lg text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-700 flex items-center justify-center cursor-pointer"
-                                >
-                                  <X className="w-4 h-4" />
-                                </button>
-                              </div>
-
-                              <div className="grid grid-cols-1 gap-2 text-xs">
-                                <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-700/70 flex items-center justify-between">
-                                  <span className="text-slate-500">
-                                    {lang === 'bn' ? 'লগইন মাধ্যম' : 'Auth Provider'}
-                                  </span>
-                                  <span className="font-bold text-slate-900 dark:text-white">
-                                    {u.authProvider}
-                                  </span>
-                                </div>
-                                <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-700/70 flex items-center justify-between">
-                                  <span className="text-slate-500">
-                                    {lang === 'bn' ? 'সর্বশেষ সক্রিয় তারিখ' : 'Last Seen Date'}
-                                  </span>
-                                  <span className="font-bold font-mono text-slate-900 dark:text-white">
-                                    {u.lastSeenDate}
-                                  </span>
-                                </div>
-                                <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-700/70 flex items-center justify-between">
-                                  <span className="text-slate-500">
-                                    {lang === 'bn' ? 'অ্যাকাউন্ট রিকভারি' : 'Account Recovery'}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleTriggerSafeRecovery(u)}
-                                    className="text-emerald-700 dark:text-emerald-400 font-bold hover:underline cursor-pointer"
-                                  >
-                                    {lang === 'bn' ? 'রিকভারি লিংক পাঠান' : 'Send Recovery Link'}
-                                  </button>
-                                </div>
-                              </div>
-
-                              <div>
-                                <h4 className="text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                                  {lang === 'bn'
-                                    ? 'স্ট্যাটাস পরিবর্তনের ইতিহাস:'
-                                    : 'Status History:'}
-                                </h4>
-                                <div className="space-y-1.5 text-[11px]">
-                                  {u.statusHistory.map((h, i) => (
-                                    <div
-                                      key={i}
-                                      className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/60 dark:border-slate-700/60 flex items-center justify-between gap-2"
-                                    >
-                                      <span>
-                                        <strong className="uppercase">{h.status}</strong> — {h.reason} (
-                                        {h.changedBy})
-                                      </span>
-                                      <span className="font-mono text-slate-400 shrink-0">
-                                        {h.changedAt}
-                                      </span>
-                                    </div>
-                                  ))}
-                                </div>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-
-                {/* Desktop Table View */}
-                <div className="hidden md:block overflow-x-auto">
-                  <table className="w-full text-left border-collapse text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 text-slate-600 dark:text-slate-300 font-bold">
-                        <th className="py-3 px-4">{lang === 'bn' ? 'ব্যবহারকারী ও ইমেইল' : 'User & Email'}</th>
-                        <th className="py-3 px-4">{lang === 'bn' ? 'ইউজার আইডি' : 'UID'}</th>
-                        <th className="py-3 px-4">{lang === 'bn' ? 'নিবন্ধনের তারিখ' : 'Registered'}</th>
-                        <th className="py-3 px-4">{lang === 'bn' ? 'ভেরিফিকেশন ও সংস্করণ' : 'Verification & Version'}</th>
-                        <th className="py-3 px-4">{lang === 'bn' ? 'স্ট্যাটাস' : 'Status'}</th>
-                        <th className="py-3 px-4 text-right">{lang === 'bn' ? 'কার্যক্রম' : 'Actions'}</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {paginatedUsers.items.length === 0 ? (
-                        <tr>
-                          <td colSpan={6} className="py-8 text-center text-slate-400">
-                            {lang === 'bn' ? 'কোনো ব্যবহারকারী পাওয়া যায়নি।' : 'No matching users found.'}
-                          </td>
-                        </tr>
-                      ) : (
-                        paginatedUsers.items.map((u) => {
-                          const isExpanded = selectedUserDetail?.uid === u.uid;
-                          return (
-                            <React.Fragment key={u.uid}>
-                              <tr
-                                className={`transition-colors ${
-                                  isExpanded
-                                    ? 'bg-emerald-50/40 dark:bg-emerald-950/20'
-                                    : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/40'
-                                }`}
-                              >
-                                <td className="py-3 px-4">
-                                  <div className="flex items-center gap-1.5">
-                                    <p className="font-bold text-slate-900 dark:text-white">{u.displayName}</p>
-                                    {u.registeredAt === todayISO && (
-                                      <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-900/70 dark:text-emerald-200 text-[10px] font-bold shrink-0">
-                                        {lang === 'bn' ? 'নতুন' : 'New'}
-                                      </span>
-                                    )}
-                                    {u.role && u.role !== 'user' && (
-                                      <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 dark:bg-indigo-900/70 dark:text-indigo-200 text-[10px] font-bold shrink-0">
-                                        {u.role}
-                                      </span>
-                                    )}
-                                  </div>
-                                  <p className="text-slate-500 dark:text-slate-400">{u.email}</p>
-                                </td>
-                                <td className="py-3 px-4 font-mono text-[11px] text-slate-600 dark:text-slate-300">
-                                  {u.uid}
-                                </td>
-                                <td className="py-3 px-4 font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                                  {u.registeredAt}
-                                </td>
-                                <td className="py-3 px-4 text-slate-600 dark:text-slate-300">
-                                  <span>
-                                    {u.emailVerified
-                                      ? lang === 'bn'
-                                        ? 'ভেরিফাইড'
-                                        : 'Verified'
-                                      : lang === 'bn'
-                                      ? 'আনভেরিফাইড'
-                                      : 'Unverified'}
-                                  </span>
-                                  <span aria-hidden="true"> · </span>
-                                  <span className="font-mono">{u.appVersion}</span>
-                                </td>
-                                <td className="py-3 px-4">
-                                  <span
-                                    className={`font-bold ${
-                                      u.accountStatus === 'active'
-                                        ? 'text-emerald-700 dark:text-emerald-400'
-                                        : 'text-rose-600 dark:text-rose-400'
-                                    }`}
-                                  >
-                                    {u.accountStatus === 'active'
-                                      ? lang === 'bn'
-                                        ? 'সক্রিয়'
-                                        : 'Active'
-                                      : lang === 'bn'
-                                      ? 'সাসপেন্ডেড'
-                                      : 'Suspended'}
-                                  </span>
-                                  {u.suspensionReason && (
-                                    <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-0.5 max-w-[200px] truncate">
-                                      {u.suspensionReason}
-                                    </p>
-                                  )}
-                                </td>
-                                <td className="py-3 px-4 text-right">
-                                  <div className="inline-flex items-center justify-end gap-1.5">
-                                    <button
-                                      type="button"
-                                      data-testid={`user-detail-btn-${u.uid}`}
-                                      onClick={() =>
-                                        setSelectedUserDetail((prev) =>
-                                          prev?.uid === u.uid ? null : u
-                                        )
-                                      }
-                                      className={`px-2.5 py-1.5 rounded-lg border font-semibold cursor-pointer transition-colors ${
-                                        isExpanded
-                                          ? 'bg-emerald-600 text-white border-emerald-600'
-                                          : 'border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
-                                      }`}
-                                    >
-                                      {lang === 'bn' ? 'বিস্তারিত' : 'Details'}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      data-testid={`toggle-suspend-${u.uid}`}
-                                      disabled={updatingStatusUid === u.uid}
-                                      onClick={() => {
-                                        if (u.accountStatus === 'suspended') {
-                                          void executeUserStatusChange(u, 'active');
-                                        } else {
-                                          setSuspendModalUser(u);
-                                          setSuspendReasonInput('');
-                                        }
-                                      }}
-                                      className={`px-2.5 py-1.5 rounded-lg font-semibold cursor-pointer disabled:opacity-60 ${
-                                        u.accountStatus === 'active'
-                                          ? 'bg-rose-50 text-rose-700 hover:bg-rose-100 dark:bg-rose-950/50 dark:text-rose-300'
-                                          : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:text-emerald-300'
-                                      }`}
-                                    >
-                                      {updatingStatusUid === u.uid
-                                        ? lang === 'bn'
-                                          ? 'আপডেট হচ্ছে...'
-                                          : 'Updating...'
-                                        : u.accountStatus === 'active'
-                                        ? lang === 'bn'
-                                          ? 'সাসপেন্ড'
-                                          : 'Suspend'
-                                        : lang === 'bn'
-                                        ? 'সক্রিয় করুন'
-                                        : 'Reactivate'}
-                                    </button>
-                                  </div>
-                                </td>
-                              </tr>
-
-                              {/* Inline User Detail Row rendered immediately beneath this user's row */}
-                              {isExpanded && (
-                                <tr
-                                  data-testid={`user-detail-panel-${u.uid}`}
-                                  className="bg-emerald-50/30 dark:bg-slate-800/40"
-                                >
-                                  <td colSpan={6} className="p-4">
-                                    <div className="bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800/70 rounded-2xl p-4 sm:p-5 space-y-4 shadow-xs">
-                                      <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
-                                        <div>
-                                          <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                                            {u.displayName}
-                                          </h3>
-                                          <p className="text-xs text-slate-500 font-mono">{u.uid}</p>
-                                        </div>
-                                        <button
-                                          type="button"
-                                          onClick={() => setSelectedUserDetail(null)}
-                                          className="w-8 h-8 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
-                                        >
-                                          <X className="w-4 h-4" />
-                                        </button>
-                                      </div>
-
-                                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                                        <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50">
-                                          <span className="text-slate-500 block">
-                                            {lang === 'bn' ? 'লগইন মাধ্যম' : 'Auth Provider'}
-                                          </span>
-                                          <span className="font-bold text-slate-900 dark:text-white mt-0.5 block">
-                                            {u.authProvider}
-                                          </span>
-                                        </div>
-                                        <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50">
-                                          <span className="text-slate-500 block">
-                                            {lang === 'bn' ? 'সর্বশেষ সক্রিয় তারিখ' : 'Last Seen Date'}
-                                          </span>
-                                          <span className="font-bold font-mono text-slate-900 dark:text-white mt-0.5 block">
-                                            {u.lastSeenDate}
-                                          </span>
-                                        </div>
-                                        <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50">
-                                          <span className="text-slate-500 block">
-                                            {lang === 'bn'
-                                              ? 'অ্যাকাউন্ট রিকভারি'
-                                              : 'Account Recovery'}
-                                          </span>
-                                          <button
-                                            type="button"
-                                            onClick={() => handleTriggerSafeRecovery(u)}
-                                            className="mt-1 text-emerald-700 dark:text-emerald-400 font-bold hover:underline cursor-pointer"
-                                          >
-                                            {lang === 'bn'
-                                              ? 'রিকভারি লিংক পাঠান'
-                                              : 'Send Recovery Link'}
-                                          </button>
-                                        </div>
-                                      </div>
-
-                                      <div>
-                                        <h4 className="text-xs font-bold text-slate-700 dark:text-slate-300 mb-2">
-                                          {lang === 'bn'
-                                            ? 'স্ট্যাটাস পরিবর্তনের ইতিহাস:'
-                                            : 'Status History:'}
-                                        </h4>
-                                        <div className="space-y-1.5 text-xs">
-                                          {u.statusHistory.map((h, i) => (
-                                            <div
-                                              key={i}
-                                              className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/40 flex items-center justify-between gap-2"
-                                            >
-                                              <span>
-                                                <strong className="uppercase">{h.status}</strong> —{' '}
-                                                {h.reason} ({h.changedBy})
-                                              </span>
-                                              <span className="font-mono text-slate-400">
-                                                {h.changedAt}
-                                              </span>
-                                            </div>
-                                          ))}
-                                        </div>
-                                      </div>
-                                    </div>
-                                  </td>
-                                </tr>
-                              )}
-                            </React.Fragment>
-                          );
-                        })
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* Pagination Bar */}
-                <div className="px-3.5 sm:px-4 py-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
-                  <span data-testid="admin-user-pagination-summary">
-                    {lang === 'bn'
-                      ? `দেখানো হচ্ছে ${toBengaliDigits(paginatedUsers.startIndex)}–${toBengaliDigits(paginatedUsers.endIndex)} / মোট ${toBengaliDigits(paginatedUsers.totalItems)} জন · পৃষ্ঠা ${toBengaliDigits(paginatedUsers.currentPage)} / ${toBengaliDigits(paginatedUsers.totalPages)}`
-                      : `Showing ${paginatedUsers.startIndex}–${paginatedUsers.endIndex} of ${paginatedUsers.totalItems} · Page ${paginatedUsers.currentPage}/${paginatedUsers.totalPages}`}
-                  </span>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <label className="inline-flex items-center gap-1.5">
-                      <span>{lang === 'bn' ? 'প্রতি পৃষ্ঠা:' : 'Per page:'}</span>
-                      <select
-                        aria-label={lang === 'bn' ? 'প্রতি পৃষ্ঠায় ইউজার সংখ্যা' : 'Users per page'}
-                        data-testid="admin-user-page-size"
-                        value={userPageSize}
-                        onChange={(e) => {
-                          setUserPageSize(Number(e.target.value) || 10);
-                          setUserPage(1);
-                        }}
-                        className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold"
-                      >
-                        <option value={5}>{lang === 'bn' ? '৫' : '5'}</option>
-                        <option value={10}>{lang === 'bn' ? '১০' : '10'}</option>
-                        <option value={25}>{lang === 'bn' ? '২৫' : '25'}</option>
-                        <option value={50}>{lang === 'bn' ? '৫০' : '50'}</option>
-                      </select>
-                    </label>
-                    <button
-                      type="button"
-                      disabled={paginatedUsers.currentPage <= 1}
-                      onClick={() => setUserPage((p) => Math.max(1, p - 1))}
-                      className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 cursor-pointer"
-                    >
-                      {lang === 'bn' ? 'পূর্ববর্তী' : 'Prev'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={paginatedUsers.currentPage >= paginatedUsers.totalPages}
-                      onClick={() => setUserPage((p) => Math.min(paginatedUsers.totalPages, p + 1))}
-                      className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 cursor-pointer"
-                    >
-                      {lang === 'bn' ? 'পরবর্তী' : 'Next'}
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {/* Confirmation Modal for Suspend / Reactivate */}
-              {suspendModalUser && (
-                <div
-                  role="dialog"
-                  aria-modal="true"
-                  className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
-                >
-                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-xl">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                          {suspendModalUser.accountStatus === 'active'
-                            ? lang === 'bn'
-                              ? 'অ্যাকাউন্ট সাসপেন্ড নিশ্চিতকরণ'
-                              : 'Confirm Account Suspension'
-                            : lang === 'bn'
-                            ? 'অ্যাকাউন্ট সক্রিয় নিশ্চিতকরণ'
-                            : 'Confirm Account Reactivation'}
-                        </h3>
-                        <p className="text-xs text-slate-500 mt-0.5">
-                          {suspendModalUser.displayName} ({suspendModalUser.email})
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setSuspendModalUser(null)}
-                        className="w-8 h-8 rounded-lg text-slate-400 hover:bg-slate-100 flex items-center justify-center"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
-                    </div>
-
-                    <form onSubmit={handleConfirmUserStatusChange} className="space-y-3">
-                      <div>
-                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                          {lang === 'bn'
-                            ? 'কারণ / নোট (ঐচ্ছিক)'
-                            : 'Reason / Note (Optional)'}
-                        </label>
-                        <textarea
-                          rows={3}
-                          data-testid="suspend-reason-input"
-                          value={suspendReasonInput}
-                          onChange={(e) => setSuspendReasonInput(e.target.value)}
-                          placeholder={
-                            lang === 'bn'
-                              ? 'চাইলে সংক্ষিপ্ত কারণ লিখুন (না লিখলেও চলবে)...'
-                              : 'Optional short note...'
-                          }
-                          className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 p-3 text-xs sm:text-sm"
-                        />
-                      </div>
-
-                      <div className="flex items-center justify-end gap-2 pt-2">
-                        <button
-                          type="button"
-                          disabled={Boolean(updatingStatusUid)}
-                          onClick={() => setSuspendModalUser(null)}
-                          className="min-h-[38px] px-4 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold cursor-pointer"
-                        >
-                          {lang === 'bn' ? 'বাতিল' : 'Cancel'}
-                        </button>
-                        <button
-                          type="submit"
-                          disabled={Boolean(updatingStatusUid)}
-                          data-testid="confirm-suspend-submit"
-                          className={`min-h-[38px] px-4 rounded-xl text-white text-xs font-bold cursor-pointer disabled:opacity-60 ${
-                            suspendModalUser.accountStatus === 'active'
-                              ? 'bg-rose-600 hover:bg-rose-700'
-                              : 'bg-emerald-700 hover:bg-emerald-800'
-                          }`}
-                        >
-                          {updatingStatusUid
-                            ? lang === 'bn'
-                              ? 'সংরক্ষণ হচ্ছে...'
-                              : 'Saving...'
-                            : suspendModalUser.accountStatus === 'active'
-                            ? lang === 'bn'
-                              ? 'সাসপেন্ড নিশ্চিত করুন'
-                              : 'Confirm Suspend'
-                            : lang === 'bn'
-                            ? 'সক্রিয় নিশ্চিত করুন'
-                            : 'Confirm Reactivate'}
-                        </button>
-                      </div>
-                    </form>
-                  </div>
-                </div>
-              )}
-            </div>
+            <AdminUsersSection
+              lang={lang}
+              todayISO={todayISO}
+              isDemoMode={isDemoMode}
+              users={store.users}
+              roles={store.roles}
+              metrics={metrics}
+              adminCharts={adminCharts}
+              directorySyncStatus={directorySyncStatus}
+              directoryReadError={directoryReadError}
+              isRefreshingUsers={isRefreshingUsers}
+              onRefreshUsers={handleRefreshUsersFromCloud}
+              onExportReport={handleExportSafeAdminReport}
+              userSearch={userSearch}
+              onChangeSearch={(v) => {
+                setUserSearch(v);
+                setUserPage(1);
+              }}
+              userStatusFilter={userStatusFilter}
+              onChangeStatusFilter={(v) => {
+                setUserStatusFilter(v);
+                setUserPage(1);
+              }}
+              userMonthFilter={userMonthFilter}
+              onChangeMonthFilter={(v) => {
+                setUserMonthFilter(v);
+                setUserPage(1);
+              }}
+              userRegistrationPeriod={userRegistrationPeriod}
+              onToggleTodayFilter={() => {
+                setUserRegistrationPeriod((prev) => (prev === 'today' ? 'all' : 'today'));
+                setUserPage(1);
+              }}
+              availableRegistrationMonths={availableRegistrationMonths}
+              hasActiveUserFilters={hasActiveUserFilters}
+              onResetFilters={handleResetUserFilters}
+              paginatedUsers={paginatedUsers}
+              userPageSize={userPageSize}
+              onChangePageSize={(size) => {
+                setUserPageSize(size);
+                setUserPage(1);
+              }}
+              onChangePage={setUserPage}
+              selectedUserDetail={selectedUserDetail}
+              onSelectUserDetail={setSelectedUserDetail}
+              suspendModalUser={suspendModalUser}
+              onOpenSuspendModal={setSuspendModalUser}
+              suspendReasonInput={suspendReasonInput}
+              onChangeSuspendReason={setSuspendReasonInput}
+              updatingStatusUid={updatingStatusUid}
+              onExecuteStatusChange={executeUserStatusChange}
+              onConfirmStatusModalSubmit={handleConfirmUserStatusChange}
+              onTriggerSafeRecovery={handleTriggerSafeRecovery}
+              onChangeDirectoryUserRole={handleChangeDirectoryUserRole}
+              effectiveRole={effectiveRole}
+              actorUid={user?.uid}
+              actorEmail={actorEmail}
+            />
           )}
 
           {/* ================================================================= */}
           {/* SECTION 3: অ্যাডমিন রোল ও পারমিশন (INTERACTIVE ROLE MATRIX) */}
           {/* ================================================================= */}
           {activeSection === 'roles' && (
-            <div className="space-y-5">
-              {/* Role & Permission Analytics Charts Row */}
-              <div
-                data-testid="admin-roles-charts-row"
-                className="grid grid-cols-1 lg:grid-cols-2 gap-4"
-              >
-                <AdminPieChartCard
-                  dataTestId="admin-roles-pie"
-                  titleBn="অ্যাডমিন ও মডারেটর রোল অনুপাত (পাই চার্ট)"
-                  titleEn="Admin & Moderator Roles (Pie Chart)"
-                  lang={lang}
-                  slices={adminCharts.roles.adminRolePie}
-                  centerValueBn={`${toBengaliDigits(store.roles.length)} জন`}
-                  centerValueEn={`${store.roles.length}`}
-                  centerLabelBn="দায়িত্বপ্রাপ্ত টিম"
-                  centerLabelEn="Assigned Team"
-                  valueSuffixBn=" জন"
-                  valueSuffixEn=" members"
-                />
-                <AdminBarChartCard
-                  dataTestId="admin-roles-bar"
-                  titleBn="রোলভিত্তিক অনুমোদিত ফিচার সংখ্যা (বার গ্রাফ)"
-                  titleEn="Enabled Features by Role (Bar Chart)"
-                  lang={lang}
-                  bars={adminCharts.roles.rolePermissionsBar}
-                  badgeTextBn="মোট ৩৫টি ফিচার"
-                  badgeTextEn="35 Total Features"
-                />
-              </div>
-
-              {/* Interactive Role & Feature Access Matrix (No Subtitles, Single-Language) */}
-              <div
-                data-testid="admin-role-feature-matrix-card"
-                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden"
-              >
-                {/* Matrix Header + Module Group Filter Tabs */}
-                <div className="p-3.5 sm:p-5 border-b border-slate-200 dark:border-slate-800 space-y-3">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                      <ShieldCheck className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                      <span>
-                        {lang === 'bn'
-                          ? 'রোল ও ফিচার পারমিশন ম্যাট্রিক্স'
-                          : 'Role & Feature Permission Matrix'}
-                      </span>
-                    </h3>
-
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                      {MATRIX_ROLES.map((roleItem) => (
-                        <span
-                          key={roleItem.key}
-                          className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold"
-                        >
-                          {lang === 'bn' ? roleItem.bn : roleItem.en}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Module Tab Filter Bar */}
-                  <div className="flex items-center gap-1.5 overflow-x-auto pb-1 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedMatrixGroup('all')}
-                      className={`min-h-[34px] px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                        selectedMatrixGroup === 'all'
-                          ? 'bg-indigo-600 text-white'
-                          : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-                      }`}
-                    >
-                      {lang === 'bn' ? 'সব ট্যাব ও ফিচার' : 'All Tabs & Features'}
-                    </button>
-                    {ROLE_FEATURE_GROUPS.map((grp) => (
-                      <button
-                        key={grp.groupId}
-                        type="button"
-                        data-testid={`matrix-group-tab-${grp.groupId}`}
-                        onClick={() => setSelectedMatrixGroup(grp.groupId)}
-                        className={`min-h-[34px] px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                          selectedMatrixGroup === grp.groupId
-                            ? 'bg-indigo-600 text-white'
-                            : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-                        }`}
-                      >
-                        {lang === 'bn' ? grp.titleBn : grp.titleEn}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Responsive Checkbox Matrix Table (Works on both Mobile & Desktop) */}
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-200 font-bold">
-                        <th className="py-3 px-3 sm:px-4 min-w-[170px] sm:min-w-[240px]">
-                          {lang === 'bn' ? 'অ্যাপের ট্যাব ও ফিচার' : 'App Tab & Feature'}
-                        </th>
-                        {MATRIX_ROLES.map((roleCol) => (
-                          <th
-                            key={roleCol.key}
-                            className="py-3 px-2 sm:px-4 text-center whitespace-nowrap"
-                          >
-                            {lang === 'bn' ? roleCol.bn : roleCol.en}
-                          </th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {ROLE_FEATURE_GROUPS.filter(
-                        (grp) => selectedMatrixGroup === 'all' || grp.groupId === selectedMatrixGroup
-                      ).map((grp) => (
-                        <React.Fragment key={grp.groupId}>
-                          {/* Group Section Row */}
-                          <tr className="bg-indigo-50/60 dark:bg-indigo-950/30">
-                            <td
-                              colSpan={5}
-                              className="py-2 px-3 sm:px-4 font-bold text-indigo-900 dark:text-indigo-300 text-xs"
-                            >
-                              {lang === 'bn' ? grp.titleBn : grp.titleEn}
-                            </td>
-                          </tr>
-
-                          {/* Feature Checkbox Rows */}
-                          {grp.items.map((feat) => (
-                            <tr
-                              key={feat.id}
-                              className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
-                            >
-                              <td className="py-2.5 px-3 sm:px-4 font-semibold text-slate-800 dark:text-slate-100">
-                                {lang === 'bn' ? feat.bn : feat.en}
-                              </td>
-                              {MATRIX_ROLES.map((roleCol) => {
-                                const isChecked = Boolean(
-                                  roleFeatureMatrix[roleCol.key]?.[feat.id]
-                                );
-                                return (
-                                  <td
-                                    key={roleCol.key}
-                                    className="py-2.5 px-2 sm:px-4 text-center"
-                                  >
-                                    <label className="inline-flex items-center justify-center p-1 cursor-pointer">
-                                      <input
-                                        type="checkbox"
-                                        data-testid={`matrix-check-${roleCol.key}-${feat.id}`}
-                                        aria-label={`${lang === 'bn' ? feat.bn : feat.en} - ${
-                                          lang === 'bn' ? roleCol.bn : roleCol.en
-                                        }`}
-                                        checked={isChecked}
-                                        onChange={() =>
-                                          handleToggleRoleFeature(roleCol.key, feat.id)
-                                        }
-                                        className="w-4 h-4 sm:w-4.5 sm:h-4.5 rounded border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-emerald-500 cursor-pointer accent-emerald-600"
-                                      />
-                                    </label>
-                                  </td>
-                                );
-                              })}
-                            </tr>
-                          ))}
-                        </React.Fragment>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* Current Administrators & Moderators List: Mobile Cards + Desktop Table */}
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
-                <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-slate-800">
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    {lang === 'bn' ? 'অ্যাডমিন ও মডারেটর তালিকা' : 'Administrators & Moderators'}
-                  </h3>
-                </div>
-
-                {/* Mobile Cards (< md) */}
-                <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
-                  {store.roles.map((r) => (
-                    <div key={r.uid} className="p-3.5 space-y-2 text-xs">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="font-bold text-slate-900 dark:text-white truncate">{r.displayName}</p>
-                          <p className="font-mono text-slate-500 truncate">{r.email}</p>
-                        </div>
-                        <span className="px-2.5 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-bold shrink-0">
-                          {r.role === 'super_admin'
-                            ? lang === 'bn'
-                              ? 'সুপার অ্যাডমিন'
-                              : 'Super Admin'
-                            : r.role === 'admin'
-                            ? lang === 'bn'
-                              ? 'অ্যাডমিন'
-                              : 'Admin'
-                            : lang === 'bn'
-                            ? 'মডারেটর'
-                            : 'Moderator'}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 pt-1">
-                        <span className="text-[11px] text-slate-500 font-mono">{r.assignedAt}</span>
-                        {r.isPrimarySuperAdmin ? (
-                          <span className="text-[11px] text-slate-400">
-                            {lang === 'bn' ? 'অপরিবর্তনীয়' : 'Locked'}
-                          </span>
-                        ) : (
-                          <select
-                            aria-label={`Change role for ${r.displayName}`}
-                            value={r.role}
-                            disabled={effectiveRole !== 'super_admin'}
-                            onChange={(e) =>
-                              handleChangeExistingRole(r.email, e.target.value as AdminRole)
-                            }
-                            className="min-h-[34px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold disabled:opacity-50"
-                          >
-                            <option value="super_admin">{lang === 'bn' ? 'সুপার অ্যাডমিন' : 'Super Admin'}</option>
-                            <option value="admin">{lang === 'bn' ? 'অ্যাডমিন' : 'Admin'}</option>
-                            <option value="support_moderator">{lang === 'bn' ? 'মডারেটর' : 'Moderator'}</option>
-                          </select>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                {/* Desktop Table (>= md) */}
-                <div className="hidden md:block overflow-x-auto">
-                  <table className="w-full text-left border-collapse text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 text-slate-600 dark:text-slate-300 font-bold">
-                        <th className="py-3 px-4">{lang === 'bn' ? 'নাম ও ইমেইল' : 'Name & Email'}</th>
-                        <th className="py-3 px-4">{lang === 'bn' ? 'বর্তমান রোল' : 'Assigned Role'}</th>
-                        <th className="py-3 px-4">{lang === 'bn' ? 'অনুমোদনের তারিখ' : 'Assigned Date'}</th>
-                        <th className="py-3 px-4 text-right">{lang === 'bn' ? 'রোল পরিবর্তন' : 'Modify Role'}</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {store.roles.map((r) => (
-                        <tr key={r.uid}>
-                          <td className="py-3 px-4">
-                            <p className="font-bold text-slate-900 dark:text-white">{r.displayName}</p>
-                            <p className="font-mono text-slate-500">{r.email}</p>
-                          </td>
-                          <td className="py-3 px-4 font-semibold text-emerald-700 dark:text-emerald-400">
-                            {r.role === 'super_admin'
-                              ? lang === 'bn'
-                                ? 'সুপার অ্যাডমিন'
-                                : 'Super Admin'
-                              : r.role === 'admin'
-                              ? lang === 'bn'
-                                ? 'অ্যাডমিন'
-                                : 'Admin'
-                              : lang === 'bn'
-                              ? 'মডারেটর'
-                              : 'Moderator'}
-                          </td>
-                          <td className="py-3 px-4 text-slate-500 font-mono">
-                            {r.assignedAt}
-                          </td>
-                          <td className="py-3 px-4 text-right">
-                            {r.isPrimarySuperAdmin ? (
-                              <span className="text-[11px] text-slate-400">
-                                {lang === 'bn' ? 'অপরিবর্তনীয়' : 'Locked'}
-                              </span>
-                            ) : (
-                              <select
-                                aria-label={`Change role for ${r.displayName}`}
-                                value={r.role}
-                                disabled={effectiveRole !== 'super_admin'}
-                                onChange={(e) =>
-                                  handleChangeExistingRole(r.email, e.target.value as AdminRole)
-                                }
-                                className="min-h-[34px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold disabled:opacity-50"
-                              >
-                                <option value="super_admin">{lang === 'bn' ? 'সুপার অ্যাডমিন' : 'Super Admin'}</option>
-                                <option value="admin">{lang === 'bn' ? 'অ্যাডমিন' : 'Admin'}</option>
-                                <option value="support_moderator">{lang === 'bn' ? 'মডারেটর' : 'Moderator'}</option>
-                              </select>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* Add / Provision New Admin or Moderator Form */}
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  {lang === 'bn'
-                    ? 'নতুন অ্যাডমিন বা মডারেটর যুক্ত করুন'
-                    : 'Assign New Administrator or Moderator'}
-                </h3>
-                <form onSubmit={handleAssignAdminRole} className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
-                  <div>
-                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      {lang === 'bn' ? 'পূর্ণ নাম' : 'Full Name'}
-                    </label>
-                    <input
-                      type="text"
-                      value={newAdminName}
-                      onChange={(e) => setNewAdminName(e.target.value)}
-                      placeholder={lang === 'bn' ? 'যেমন: মাহবুব আলম' : 'e.g. Mahbub Alam'}
-                      className="w-full min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      {lang === 'bn' ? 'ইমেইল ঠিকানা' : 'Email Address'}
-                    </label>
-                    <input
-                      type="email"
-                      value={newAdminEmail}
-                      onChange={(e) => setNewAdminEmail(e.target.value)}
-                      placeholder="moderator@shromiksathi.org"
-                      className="w-full min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      {lang === 'bn' ? 'নির্ধারিত রোল' : 'Role'}
-                    </label>
-                    <select
-                      value={newAdminRole}
-                      onChange={(e) => setNewAdminRole(e.target.value as AdminRole)}
-                      className="w-full min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-semibold"
-                    >
-                      <option value="support_moderator">{lang === 'bn' ? 'মডারেটর' : 'Moderator'}</option>
-                      <option value="admin">{lang === 'bn' ? 'অ্যাডমিন' : 'Admin'}</option>
-                      <option value="super_admin">{lang === 'bn' ? 'সুপার অ্যাডমিন' : 'Super Admin'}</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      {lang === 'bn' ? 'নিয়োগের কারণ' : 'Authorization Reason'}
-                    </label>
-                    <input
-                      type="text"
-                      value={roleReason}
-                      onChange={(e) => setRoleReason(e.target.value)}
-                      placeholder={lang === 'bn' ? 'যেমন: গাজীপুর জোন সাপোর্ট' : 'e.g. Support desk'}
-                      className="w-full min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
-                    />
-                  </div>
-                  <div className="sm:col-span-2 flex justify-end pt-1">
-                    <button
-                      type="submit"
-                      disabled={effectiveRole !== 'super_admin'}
-                      className="w-full sm:w-auto min-h-[40px] px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold disabled:opacity-50 cursor-pointer"
-                    >
-                      {lang === 'bn' ? 'রোল সংরক্ষণ করুন' : 'Save Role'}
-                    </button>
-                  </div>
-                </form>
-              </div>
-            </div>
+            <AdminRolesSection
+              lang={lang}
+              roles={store.roles}
+              adminCharts={adminCharts}
+              matrixRoles={MATRIX_ROLES}
+              featureGroups={ROLE_FEATURE_GROUPS}
+              allFeatureIds={ALL_MATRIX_FEATURE_IDS}
+              roleFeatureMatrix={roleFeatureMatrix}
+              selectedMatrixGroup={selectedMatrixGroup}
+              onSelectMatrixGroup={setSelectedMatrixGroup}
+              onToggleRoleFeature={handleToggleRoleFeature}
+              onChangeExistingRole={handleChangeExistingRole}
+              onExportReport={handleExportSafeAdminReport}
+              newAdminName={newAdminName}
+              newAdminEmail={newAdminEmail}
+              newAdminRole={newAdminRole}
+              roleReason={roleReason}
+              onChangeNewAdminName={setNewAdminName}
+              onChangeNewAdminEmail={setNewAdminEmail}
+              onChangeNewAdminRole={setNewAdminRole}
+              onChangeRoleReason={setRoleReason}
+              onSubmitAssignAdmin={handleAssignAdminRole}
+              effectiveRole={effectiveRole}
+              actorUid={user?.uid}
+              actorEmail={actorEmail}
+            />
           )}
 
           {/* ================================================================= */}
           {/* SECTION: সাবস্ক্রিপশন ও প্ল্যান (SUBSCRIPTIONS & PLANS) */}
           {/* ================================================================= */}
           {activeSection === 'subscriptions' && (
-            <div className="space-y-4">
-              <div
-                data-testid="admin-subscriptions-charts-row"
-                className="grid grid-cols-1 lg:grid-cols-2 gap-4"
-              >
-                <AdminPieChartCard
-                  dataTestId="admin-subscriptions-pie"
-                  titleBn="প্ল্যানভিত্তিক ইউজার অনুপাত (পাই চার্ট)"
-                  titleEn="User Share by Plan Tier (Pie Chart)"
-                  lang={lang}
-                  slices={adminCharts.subscriptions.planSharePie}
-                  centerValueBn="১০০%"
-                  centerValueEn="100%"
-                  centerLabelBn="মোট ইউজার বেস"
-                  centerLabelEn="User Base"
-                  showValueAsPercent
-                />
-                <AdminBarChartCard
-                  dataTestId="admin-subscriptions-bar"
-                  titleBn="প্ল্যানভিত্তিক মাসিক আয় ও শেয়ার (বার গ্রাফ)"
-                  titleEn="Monthly Revenue & Share by Tier (Bar Chart)"
-                  lang={lang}
-                  bars={adminCharts.subscriptions.planRevenueBar}
-                  badgeTextBn="৳৪.৭৫ লাখ MRR"
-                  badgeTextEn="৳475k MRR"
-                />
-              </div>
-
-              <AdminSubscriptionSection
-                effectiveRole={effectiveRole}
-                actorUid={actorUid}
-                actorName={actorName}
-                lang={lang}
-                showToast={showToast}
-                showError={showError}
-                recordAudit={recordAudit}
-                directoryUsers={store.users}
-              />
-            </div>
+            <AdminSubscriptionSection
+              effectiveRole={effectiveRole}
+              actorUid={actorUid}
+              actorName={actorName}
+              lang={lang}
+              showToast={showToast}
+              showError={showError}
+              recordAudit={recordAudit}
+              directoryUsers={store.users}
+              requestSensitiveReauth={requestSensitiveReauth}
+              totalUsersCount={store.users.length}
+              adminCharts={adminCharts}
+              onExportReport={handleExportSafeAdminReport}
+            />
           )}
 
           {/* ================================================================= */}
           {/* SECTION 4: সাপোর্ট ও ফিডব্যাক (SUPPORT & FEEDBACK) */}
           {/* ================================================================= */}
-          {activeSection === 'support' && (() => {
-            const ticketCounts = computeSupportTicketCounts(store.tickets);
-            return (
-              <div className="space-y-4">
-                {/* 4 Clickable Ticket KPI Cards */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3.5">
-                  <button
-                    type="button"
-                    onClick={() => setTicketStatusFilter('all')}
-                    className={`text-left bg-white dark:bg-slate-900 border rounded-2xl p-3.5 transition-colors cursor-pointer ${
-                      ticketStatusFilter === 'all'
-                        ? 'border-emerald-600 dark:border-emerald-500'
-                        : 'border-slate-200 dark:border-slate-800 hover:border-slate-300'
-                    }`}
-                  >
-                    <span className="text-xs font-semibold text-slate-600 dark:text-slate-300 block">
-                      {lang === 'bn' ? 'মোট টিকিট' : 'Total Tickets'}
-                    </span>
-                    <p className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-1">
-                      {lang === 'bn' ? toBengaliDigits(ticketCounts.total) : ticketCounts.total}
-                    </p>
-                  </button>
+          {activeSection === 'support' && (
+            <AdminSupportSection
+              lang={lang}
+              tickets={store.tickets}
+              filteredTickets={filteredTickets}
+              activeTicket={activeTicket}
+              roles={store.roles}
+              adminCharts={adminCharts}
+              ticketSearch={ticketSearch}
+              ticketStatusFilter={ticketStatusFilter}
+              ticketCategoryFilter={ticketCategoryFilter}
+              ticketReplyText={ticketReplyText}
+              ticketInternalNoteText={ticketInternalNoteText}
+              pendingSupportTicketsCount={metrics.pendingSupportTickets}
+              categoryLabels={TICKET_CATEGORY_LABELS}
+              statusLabels={TICKET_STATUS_LABELS}
+              onChangeSearch={setTicketSearch}
+              onChangeStatusFilter={setTicketStatusFilter}
+              onChangeCategoryFilter={setTicketCategoryFilter}
+              onSelectTicket={setActiveTicketId}
+              onUpdateTicketStatus={handleUpdateTicketStatus}
+              onAssignTicket={handleAssignTicket}
+              onChangeReplyText={setTicketReplyText}
+              onSubmitReply={handleAddTicketReply}
+              onChangeInternalNoteText={setTicketInternalNoteText}
+              onSubmitInternalNote={handleAddInternalNote}
+              onExportReport={handleExportSafeAdminReport}
+            />
+          )}
 
-                  <button
-                    type="button"
-                    onClick={() => setTicketStatusFilter('new')}
-                    className={`text-left bg-white dark:bg-slate-900 border rounded-2xl p-3.5 transition-colors cursor-pointer ${
-                      ticketStatusFilter === 'new'
-                        ? 'border-amber-500'
-                        : 'border-slate-200 dark:border-slate-800 hover:border-slate-300'
-                    }`}
-                  >
-                    <span className="text-xs font-semibold text-amber-700 dark:text-amber-400 block">
-                      {lang === 'bn' ? 'নতুন অনুরোধ' : 'New'}
-                    </span>
-                    <p className="text-xl font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400 mt-1">
-                      {lang === 'bn' ? toBengaliDigits(ticketCounts.newCount) : ticketCounts.newCount}
-                    </p>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setTicketStatusFilter('in_progress')}
-                    className={`text-left bg-white dark:bg-slate-900 border rounded-2xl p-3.5 transition-colors cursor-pointer ${
-                      ticketStatusFilter === 'in_progress'
-                        ? 'border-sky-500'
-                        : 'border-slate-200 dark:border-slate-800 hover:border-slate-300'
-                    }`}
-                  >
-                    <span className="text-xs font-semibold text-sky-700 dark:text-sky-400 block">
-                      {lang === 'bn' ? 'চলমান' : 'In Progress'}
-                    </span>
-                    <p className="text-xl font-bold font-mono tabular-nums text-sky-700 dark:text-sky-400 mt-1">
-                      {lang === 'bn' ? toBengaliDigits(ticketCounts.inProgress) : ticketCounts.inProgress}
-                    </p>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setTicketStatusFilter('resolved')}
-                    className={`text-left bg-white dark:bg-slate-900 border rounded-2xl p-3.5 transition-colors cursor-pointer ${
-                      ticketStatusFilter === 'resolved'
-                        ? 'border-emerald-600'
-                        : 'border-slate-200 dark:border-slate-800 hover:border-slate-300'
-                    }`}
-                  >
-                    <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 block">
-                      {lang === 'bn' ? 'সমাধানকৃত' : 'Resolved'}
-                    </span>
-                    <p className="text-xl font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400 mt-1">
-                      {lang === 'bn' ? toBengaliDigits(ticketCounts.resolved) : ticketCounts.resolved}
-                    </p>
-                  </button>
-                </div>
-
-                {/* Support Ticket Status Pie Chart & Category Bar Chart */}
-                <div
-                  data-testid="admin-support-charts-row"
-                  className="grid grid-cols-1 lg:grid-cols-2 gap-4"
-                >
-                  <AdminPieChartCard
-                    dataTestId="admin-support-status-pie"
-                    titleBn="সাপোর্ট টিকিট স্ট্যাটাস বিভাজন (পাই চার্ট)"
-                    titleEn="Support Ticket Status (Pie Chart)"
-                    lang={lang}
-                    slices={adminCharts.support.ticketStatusPie}
-                    centerValueBn={`${toBengaliDigits(ticketCounts.total)}টি`}
-                    centerValueEn={`${ticketCounts.total}`}
-                    centerLabelBn="মোট টিকিট"
-                    centerLabelEn="Total Tickets"
-                    valueSuffixBn="টি"
-                    valueSuffixEn=" tickets"
-                  />
-                  <AdminBarChartCard
-                    dataTestId="admin-support-category-bar"
-                    titleBn="সমস্যার ধরন অনুযায়ী টিকিট (বার গ্রাফ)"
-                    titleEn="Tickets by Issue Category (Bar Chart)"
-                    lang={lang}
-                    bars={adminCharts.support.ticketCategoryBar}
-                  />
-                </div>
-
-                {/* Filter Bar */}
-                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 sm:gap-3">
-                  <div className="relative flex-1">
-                    <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      type="text"
-                      value={ticketSearch}
-                      onChange={(e) => setTicketSearch(e.target.value)}
-                      placeholder={
-                        lang === 'bn'
-                          ? 'টিকিট নম্বর, কর্মীর নাম বা বিষয় দিয়ে খুঁজুন...'
-                          : 'Search by ticket ID, worker name, or issue...'
-                      }
-                      className="w-full min-h-[40px] pl-9 pr-4 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm"
-                    />
-                  </div>
-                  <div className="grid grid-cols-2 sm:flex items-center gap-2">
-                    <select
-                      aria-label="Filter tickets by status"
-                      value={ticketStatusFilter}
-                      onChange={(e) => setTicketStatusFilter(e.target.value as SupportTicketStatus | 'all')}
-                      className="w-full sm:w-auto min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold"
-                    >
-                      <option value="all">{lang === 'bn' ? 'সকল স্ট্যাটাস' : 'All Statuses'}</option>
-                      {Object.entries(TICKET_STATUS_LABELS).map(([k, v]) => (
-                        <option key={k} value={k}>
-                          {lang === 'bn' ? v.bn : v.en}
-                        </option>
-                      ))}
-                    </select>
-
-                    <select
-                      aria-label="Filter tickets by category"
-                      value={ticketCategoryFilter}
-                      onChange={(e) =>
-                        setTicketCategoryFilter(e.target.value as SupportTicketCategory | 'all')
-                      }
-                      className="w-full sm:w-auto min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold"
-                    >
-                      <option value="all">{lang === 'bn' ? 'সকল ক্যাটাগরি' : 'All Categories'}</option>
-                      {Object.entries(TICKET_CATEGORY_LABELS).map(([k, v]) => (
-                        <option key={k} value={k}>
-                          {lang === 'bn' ? v.bn : v.en}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                {/* Split View: Ticket List + Selected Ticket Workspace */}
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-                  {/* Left 5 Cols: Ticket Queue */}
-                  <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
-                    {filteredTickets.length === 0 ? (
-                      <div className="p-8 text-center text-xs text-slate-400">
-                        {lang === 'bn' ? 'কোনো সাপোর্ট টিকিট পাওয়া যায়নি।' : 'No support tickets found.'}
-                      </div>
-                    ) : (
-                      filteredTickets.map((t) => {
-                        const isSelected = activeTicket?.id === t.id;
-                        return (
-                          <button
-                            key={t.id}
-                            type="button"
-                            onClick={() => setActiveTicketId(t.id)}
-                            className={`w-full p-4 text-left transition-colors space-y-1.5 cursor-pointer ${
-                              isSelected
-                                ? 'bg-emerald-50/70 dark:bg-emerald-950/40'
-                                : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-2 text-xs">
-                              <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">
-                                {t.ticketNumber}
-                              </span>
-                              <span className="font-semibold text-slate-600 dark:text-slate-300">
-                                {lang === 'bn'
-                                  ? TICKET_STATUS_LABELS[t.status].bn
-                                  : TICKET_STATUS_LABELS[t.status].en}
-                              </span>
-                            </div>
-                            <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white line-clamp-1">
-                              {t.subject}
-                            </p>
-                            <div className="flex items-center justify-between text-[11px] text-slate-500">
-                              <span className="truncate">
-                                {t.workerName} ·{' '}
-                                {lang === 'bn'
-                                  ? TICKET_CATEGORY_LABELS[t.category]?.bn
-                                  : TICKET_CATEGORY_LABELS[t.category]?.en}
-                              </span>
-                              <span className="font-mono shrink-0">{t.createdAt}</span>
-                            </div>
-                          </button>
-                        );
-                      })
-                    )}
-                  </div>
-
-                  {/* Right 7 Cols: Active Ticket Details, Quick Replies, Assignment & Notes */}
-                  <div className="lg:col-span-7 lg:sticky lg:top-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
-                    {!activeTicket ? (
-                      <div className="py-12 text-center text-xs text-slate-400">
-                        {lang === 'bn'
-                          ? 'বিস্তারিত দেখতে তালিকা থেকে একটি টিকিট নির্বাচন করুন।'
-                          : 'Select a ticket from the queue to inspect and respond.'}
-                      </div>
-                    ) : (
-                      <>
-                        <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
-                          <div>
-                            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                              <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">
-                                {activeTicket.ticketNumber}
-                              </span>
-                              <span aria-hidden="true">·</span>
-                              <span>{activeTicket.workerName}</span>
-                              <span aria-hidden="true">·</span>
-                              <span className="font-mono">{activeTicket.createdAt}</span>
-                            </div>
-                            <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white mt-1">
-                              {activeTicket.subject}
-                            </h3>
-                          </div>
-
-                          <select
-                            aria-label="Update ticket status"
-                            data-testid="ticket-status-select"
-                            value={activeTicket.status}
-                            onChange={(e) =>
-                              handleUpdateTicketStatus(
-                                activeTicket,
-                                e.target.value as SupportTicketStatus
-                              )
-                            }
-                            className="min-h-[36px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
-                          >
-                            {Object.entries(TICKET_STATUS_LABELS).map(([k, v]) => (
-                              <option key={k} value={k}>
-                                {lang === 'bn' ? v.bn : v.en}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-
-                        {/* Issue Description */}
-                        <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 text-xs sm:text-sm text-slate-800 dark:text-slate-200 leading-relaxed">
-                          {activeTicket.message}
-                        </div>
-
-                        {/* Moderator Assignment */}
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1">
-                          <span className="text-slate-500">
-                            {lang === 'bn' ? 'দায়িত্বপ্রাপ্ত মডারেটর:' : 'Assigned Moderator:'}{' '}
-                            <strong className="text-slate-800 dark:text-slate-100">
-                              {activeTicket.assignedTo}
-                            </strong>
-                          </span>
-                          <select
-                            aria-label="Assign ticket moderator"
-                            value={activeTicket.assignedTo}
-                            onChange={(e) => handleAssignTicket(activeTicket, e.target.value)}
-                            className="min-h-[34px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold"
-                          >
-                            {store.roles.map((r) => (
-                              <option key={r.uid} value={r.displayName}>
-                                {r.displayName}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-
-                        {/* Replies Thread & 1-Tap Quick Reply Templates */}
-                        <div className="space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
-                          <h4 className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                            {lang === 'bn' ? 'প্রদত্ত উত্তরসমূহ' : 'Replies to Worker'}
-                          </h4>
-                          {activeTicket.replies.length === 0 ? (
-                            <p className="text-xs text-slate-400">
-                              {lang === 'bn' ? 'এখনো কোনো উত্তর পাঠানো হয়নি।' : 'No replies sent yet.'}
-                            </p>
-                          ) : (
-                            activeTicket.replies.map((rep) => {
-                              const isWorkerReply = rep.authorRole === 'user';
-                              return (
-                                <div
-                                  key={rep.id}
-                                  className={`p-3 rounded-xl border text-xs space-y-1 ${
-                                    isWorkerReply
-                                      ? 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700'
-                                      : 'bg-emerald-50/60 dark:bg-emerald-950/30 border-emerald-200/70 dark:border-emerald-800/60'
-                                  }`}
-                                >
-                                  <div
-                                    className={`flex items-center justify-between text-[11px] font-semibold ${
-                                      isWorkerReply
-                                        ? 'text-slate-700 dark:text-slate-300'
-                                        : 'text-emerald-800 dark:text-emerald-300'
-                                    }`}
-                                  >
-                                    <span>
-                                      {rep.authorName}
-                                      {isWorkerReply
-                                        ? lang === 'bn'
-                                          ? ' (ব্যবহারকারী)'
-                                          : ' (User)'
-                                        : ''}
-                                    </span>
-                                    <span className="font-mono">{rep.createdAt}</span>
-                                  </div>
-                                  <p className="text-slate-800 dark:text-slate-200">{rep.message}</p>
-                                </div>
-                              );
-                            })
-                          )}
-
-                          {/* Quick Reply Chips */}
-                          <div className="flex flex-wrap gap-1.5 pt-1">
-                            {ADMIN_QUICK_REPLIES.map((qr) => (
-                              <button
-                                key={qr.id}
-                                type="button"
-                                onClick={() => setTicketReplyText(lang === 'bn' ? qr.textBn : qr.textEn)}
-                                className="min-h-[30px] px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-emerald-50 dark:bg-slate-800 dark:hover:bg-emerald-950/60 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
-                              >
-                                {lang === 'bn' ? qr.labelBn : qr.labelEn}
-                              </button>
-                            ))}
-                          </div>
-
-                          <form onSubmit={handleAddTicketReply} className="flex flex-col sm:flex-row gap-2 pt-1">
-                            <input
-                              type="text"
-                              data-testid="ticket-reply-input"
-                              value={ticketReplyText}
-                              onChange={(e) => setTicketReplyText(e.target.value)}
-                              placeholder={
-                                lang === 'bn'
-                                  ? 'শ্রমিককে উত্তর লিখুন...'
-                                  : 'Write a response to the worker...'
-                              }
-                              className="flex-1 min-h-[38px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
-                            />
-                            <button
-                              type="submit"
-                              data-testid="ticket-reply-submit"
-                              className="min-h-[38px] px-3.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
-                            >
-                              <Send className="w-3.5 h-3.5" />
-                              <span>{lang === 'bn' ? 'উত্তর পাঠান' : 'Reply'}</span>
-                            </button>
-                          </form>
-                        </div>
-
-                        {/* Internal Admin Notes */}
-                        <div className="space-y-2 pt-3 border-t border-slate-100 dark:border-slate-800">
-                          <h4 className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                            {lang === 'bn' ? 'অভ্যন্তরীণ অ্যাডমিন নোট' : 'Internal Admin Notes'}
-                          </h4>
-                          {activeTicket.internalNotes.map((n) => (
-                            <div
-                              key={n.id}
-                              className="p-2.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-800/60 text-xs"
-                            >
-                              <span className="font-bold text-amber-900 dark:text-amber-300">
-                                {n.authorName} ({n.createdAt}):
-                              </span>{' '}
-                              <span className="text-slate-700 dark:text-slate-200">{n.note}</span>
-                            </div>
-                          ))}
-                          <form onSubmit={handleAddInternalNote} className="flex flex-col sm:flex-row gap-2">
-                            <input
-                              type="text"
-                              value={ticketInternalNoteText}
-                              onChange={(e) => setTicketInternalNoteText(e.target.value)}
-                              placeholder={
-                                lang === 'bn'
-                                  ? 'অভ্যন্তরীণ নোট যুক্ত করুন...'
-                                  : 'Add internal team note...'
-                              }
-                              className="flex-1 min-h-[36px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
-                            />
-                            <button
-                              type="submit"
-                              className="min-h-[36px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold shrink-0 cursor-pointer"
-                            >
-                              {lang === 'bn' ? 'নোট যোগ' : 'Add Note'}
-                            </button>
-                          </form>
-                        </div>
-                      </>
-                    )}
-                  </div>
-                </div>
-              </div>
-            );
-          })()}
+          {/* ================================================================= */}
+          {/* SECTION: ইন্টিগ্রেশন হাব (OWN TOP-LEVEL TAB)                       */}
+          {/* ================================================================= */}
+          {activeSection === 'integrations' && (
+            <AdminIntegrationsHubSection
+              lang={lang}
+              effectiveRole={effectiveRole}
+              showToast={showToast}
+              showError={showError}
+              recordAudit={recordAudit}
+            />
+          )}
 
           {/* ================================================================= */}
           {/* SECTION 5: নোটিশ ও অ্যাপ সেটিংস */}
           {/* ================================================================= */}
           {activeSection === 'settings' && (
-            <div className="space-y-4">
-              <div
-                data-testid="admin-settings-charts-row"
-                className="grid grid-cols-1 lg:grid-cols-2 gap-4"
-              >
-                <AdminPieChartCard
-                  dataTestId="admin-settings-notice-pie"
-                  titleBn="সিস্টেম নোটিশ স্ট্যাটাস (পাই চার্ট)"
-                  titleEn="System Notice Status (Pie Chart)"
-                  lang={lang}
-                  slices={adminCharts.settings.noticeStatusPie}
-                  centerValueBn={`${toBengaliDigits(store.announcements.length)}টি`}
-                  centerValueEn={`${store.announcements.length}`}
-                  centerLabelBn="মোট নোটিশ"
-                  centerLabelEn="Total Notices"
-                  valueSuffixBn="টি"
-                  valueSuffixEn=" notices"
-                />
-                <AdminBarChartCard
-                  dataTestId="admin-settings-feature-bar"
-                  titleBn="সচল অ্যাপ ফিচার ও নোটিশ পরিসংখ্যান (বার গ্রাফ)"
-                  titleEn="Active Features & Notice Metrics (Bar Chart)"
-                  lang={lang}
-                  bars={adminCharts.settings.featureAndCategoryBar}
-                />
-              </div>
-
-              <AdminSettingsSection
-                store={store}
-                lang={lang}
-                effectiveRole={effectiveRole}
-                actorEmail={actorEmail}
-                todayISO={todayISO}
-                announcementCategoryLabels={ANNOUNCEMENT_CATEGORY_LABELS}
-                annTitleBn={annTitleBn}
-                setAnnTitleBn={setAnnTitleBn}
-                annMessageBn={annMessageBn}
-                setAnnMessageBn={setAnnMessageBn}
-                annCategory={annCategory}
-                setAnnCategory={setAnnCategory}
-                annStartDate={annStartDate}
-                setAnnStartDate={setAnnStartDate}
-                annEndDate={annEndDate}
-                setAnnEndDate={setAnnEndDate}
-                annPreviewDevice={annPreviewDevice}
-                setAnnPreviewDevice={setAnnPreviewDevice}
-                handlePublishAnnouncement={handlePublishAnnouncement}
-                handleToggleAnnouncementStatus={handleToggleAnnouncementStatus}
-                handleDeleteAnnouncement={handleDeleteAnnouncement}
-                handleToggleFeatureFlag={handleToggleFeatureFlag}
-                handleToggleMaintenanceMode={handleToggleMaintenanceMode}
-                handleSavePlatformPreferences={handleSavePlatformPreferences}
-                policyConfirmOpen={policyConfirmOpen}
-                setPolicyConfirmOpen={setPolicyConfirmOpen}
-                policyHoursInput={policyHoursInput}
-                setPolicyHoursInput={setPolicyHoursInput}
-                policyMultiplierInput={policyMultiplierInput}
-                setPolicyMultiplierInput={setPolicyMultiplierInput}
-                policyMinGrossInput={policyMinGrossInput}
-                setPolicyMinGrossInput={setPolicyMinGrossInput}
-                policyReasonInput={policyReasonInput}
-                setPolicyReasonInput={setPolicyReasonInput}
-                handleConfirmPolicyChange={handleConfirmPolicyChange}
-                publicDemoConfig={publicDemoConfig}
-                updatePublicDemoConfig={updatePublicDemoConfig}
-                resetDemoData={resetDemoData}
-                showToast={showToast}
-                showError={showError}
-                recordAudit={recordAudit}
-              />
-            </div>
+            <AdminSettingsSection
+              store={store}
+              lang={lang}
+              effectiveRole={effectiveRole}
+              actorEmail={actorEmail}
+              todayISO={todayISO}
+              announcementCategoryLabels={ANNOUNCEMENT_CATEGORY_LABELS}
+              annTitleBn={annTitleBn}
+              setAnnTitleBn={setAnnTitleBn}
+              annMessageBn={annMessageBn}
+              setAnnMessageBn={setAnnMessageBn}
+              annCategory={annCategory}
+              setAnnCategory={setAnnCategory}
+              annStartDate={annStartDate}
+              setAnnStartDate={setAnnStartDate}
+              annEndDate={annEndDate}
+              setAnnEndDate={setAnnEndDate}
+              annPreviewDevice={annPreviewDevice}
+              setAnnPreviewDevice={setAnnPreviewDevice}
+              handlePublishAnnouncement={handlePublishAnnouncement}
+              handleToggleAnnouncementStatus={handleToggleAnnouncementStatus}
+              handleDeleteAnnouncement={handleDeleteAnnouncement}
+              handleToggleFeatureFlag={handleToggleFeatureFlag}
+              handleToggleMaintenanceMode={handleToggleMaintenanceMode}
+              handleSavePlatformPreferences={handleSavePlatformPreferences}
+              policyConfirmOpen={policyConfirmOpen}
+              setPolicyConfirmOpen={setPolicyConfirmOpen}
+              policyHoursInput={policyHoursInput}
+              setPolicyHoursInput={setPolicyHoursInput}
+              policyMultiplierInput={policyMultiplierInput}
+              setPolicyMultiplierInput={setPolicyMultiplierInput}
+              policyMinGrossInput={policyMinGrossInput}
+              setPolicyMinGrossInput={setPolicyMinGrossInput}
+              policyReasonInput={policyReasonInput}
+              setPolicyReasonInput={setPolicyReasonInput}
+              handleConfirmPolicyChange={handleConfirmPolicyChange}
+              publicDemoConfig={publicDemoConfig}
+              updatePublicDemoConfig={updatePublicDemoConfig}
+              resetDemoData={resetDemoData}
+              showToast={showToast}
+              showError={showError}
+              recordAudit={recordAudit}
+              requestedSubTab={requestedSettingsSubTab}
+              adminCharts={adminCharts}
+              onExportReport={handleExportSafeAdminReport}
+            />
           )}
 
           {/* ================================================================= */}
           {/* SECTION 6: সিস্টেম মনিটরিং */}
           {/* ================================================================= */}
           {activeSection === 'monitoring' && (
-            <div className="space-y-4">
-              <div
-                data-testid="admin-monitoring-charts-row"
-                className="grid grid-cols-1 lg:grid-cols-2 gap-4"
-              >
-                <AdminPieChartCard
-                  dataTestId="admin-monitoring-error-pie"
-                  titleBn="সিস্টেম সতর্কতা ও সমাধান অনুপাত (পাই চার্ট)"
-                  titleEn="System Alert Resolution (Pie Chart)"
-                  lang={lang}
-                  slices={adminCharts.monitoring.errorStatusPie}
-                  centerValueBn={`${toBengaliDigits(store.errors.length)}টি`}
-                  centerValueEn={`${store.errors.length}`}
-                  centerLabelBn="লগকৃত সতর্কতা"
-                  centerLabelEn="Logged Alerts"
-                  valueSuffixBn="টি"
-                  valueSuffixEn=" alerts"
-                />
-                <AdminBarChartCard
-                  dataTestId="admin-monitoring-module-bar"
-                  titleBn="সিস্টেম মডিউল সক্ষমতা হার (বার গ্রাফ)"
-                  titleEn="Module Reliability Score (Bar Chart)"
-                  lang={lang}
-                  bars={adminCharts.monitoring.moduleHealthBar}
-                />
-              </div>
-
-              <AdminMonitoringSection
-                store={store}
-                lang={lang}
-                isOnline={isOnline}
-                hasAuthSession={Boolean(user)}
-                isDemoMode={isDemoMode}
-                pendingWritesCount={pendingWritesCount}
-                onResolveErrorLog={handleResolveErrorLog}
-                showToast={showToast}
-              />
-            </div>
+            <AdminMonitoringSection
+              store={store}
+              lang={lang}
+              isOnline={isOnline}
+              hasAuthSession={Boolean(user)}
+              isDemoMode={isDemoMode}
+              pendingWritesCount={pendingWritesCount}
+              onResolveErrorLog={handleResolveErrorLog}
+              showToast={showToast}
+              adminCharts={adminCharts}
+              onExportReport={handleExportSafeAdminReport}
+            />
           )}
 
           {/* ================================================================= */}
           {/* SECTION 7: অডিট লগ ও ব্যাকআপ (AUDIT LOGS & BACKUP RECOVERY) */}
           {/* ================================================================= */}
           {activeSection === 'audit' && (
-            <div className="space-y-5">
-              <div
-                data-testid="admin-audit-charts-row"
-                className="grid grid-cols-1 lg:grid-cols-2 gap-4"
-              >
-                <AdminPieChartCard
-                  dataTestId="admin-audit-action-pie"
-                  titleBn="অ্যাডমিন অ্যাকশন ও অডিট বিভাজন (পাই চার্ট)"
-                  titleEn="Admin Audit Breakdown (Pie Chart)"
-                  lang={lang}
-                  slices={adminCharts.audit.auditActionPie}
-                  centerValueBn={`${toBengaliDigits(store.auditLogs.length)}টি`}
-                  centerValueEn={`${store.auditLogs.length}`}
-                  centerLabelBn="মোট অডিট লগ"
-                  centerLabelEn="Audit Events"
-                  valueSuffixBn="টি"
-                  valueSuffixEn=" events"
-                />
-                <AdminBarChartCard
-                  dataTestId="admin-audit-backup-bar"
-                  titleBn="অডিট ইভেন্ট ও সুরক্ষিত ব্যাকআপ (বার গ্রাফ)"
-                  titleEn="Audit Events & Protected Backups (Bar Chart)"
-                  lang={lang}
-                  bars={adminCharts.audit.backupAndAuditBar}
-                />
-              </div>
-
-              {/* Top Action Bar: Search Audit Logs & Export Safe Report */}
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 sm:gap-3">
-                <div className="relative flex-1">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="text"
-                    value={auditSearch}
-                    onChange={(e) => setAuditSearch(e.target.value)}
-                    placeholder={
-                      lang === 'bn'
-                        ? 'অ্যাকশন, অ্যাডমিন নাম বা টার্গেট আইডি দিয়ে অডিট লগ খুঁজুন...'
-                        : 'Search audit history by action, actor, or target...'
-                    }
-                    className="w-full min-h-[40px] pl-9 pr-4 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm"
-                  />
-                </div>
-                <button
-                  type="button"
-                  onClick={handleExportSafeAdminReport}
-                  className="min-h-[40px] px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>
-                    {lang === 'bn'
-                      ? 'অডিট ও সামারি রিপোর্ট এক্সপোর্ট (JSON)'
-                      : 'Export Safe Audit Report'}
-                  </span>
-                </button>
-              </div>
-
-              {/* Immutable Audit Log: Mobile Cards + Desktop Table */}
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
-                <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-slate-800">
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    {lang === 'bn'
-                      ? 'অপরিবর্তনীয় প্রশাসনিক অডিট লগ (Immutable Audit Trail)'
-                      : 'Immutable Administrative Audit Trail'}
-                  </h3>
-                </div>
-
-                {/* Mobile Audit Cards (< md) */}
-                <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
-                  {filteredAuditLogs.map((log) => (
-                    <div key={log.id} className="p-3.5 space-y-1.5 text-xs">
-                      <div className="flex items-center justify-between gap-2 font-mono">
-                        <span className="font-bold text-emerald-700 dark:text-emerald-400">
-                          {log.actionType}
-                        </span>
-                        <span className="text-[11px] text-slate-500">{log.timestamp}</span>
-                      </div>
-                      <p className="font-bold text-slate-900 dark:text-white">{log.targetLabel}</p>
-                      <p className="text-slate-600 dark:text-slate-300">{log.reason}</p>
-                      <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1">
-                        <span>
-                          {log.actorName} ({log.actorRole})
-                        </span>
-                        <span className="font-bold text-emerald-700 dark:text-emerald-400 uppercase">
-                          {log.outcome}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                {/* Desktop Audit Table (>= md) */}
-                <div className="hidden md:block overflow-x-auto">
-                  <table className="w-full text-left border-collapse text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 text-slate-600 dark:text-slate-300 font-bold">
-                        <th className="py-3 px-4">{lang === 'bn' ? 'ইভেন্ট আইডি ও সময়' : 'Event & Timestamp'}</th>
-                        <th className="py-3 px-4">{lang === 'bn' ? 'প্রশাসক ও রোল' : 'Acting Admin'}</th>
-                        <th className="py-3 px-4">{lang === 'bn' ? 'অ্যাকশন ও টার্গেট' : 'Action & Target'}</th>
-                        <th className="py-3 px-4">{lang === 'bn' ? 'কারণ ও ফলাফল' : 'Reason & Outcome'}</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {filteredAuditLogs.map((log) => (
-                        <tr key={log.id}>
-                          <td className="py-3 px-4 font-mono">
-                            <p className="font-bold text-slate-800 dark:text-slate-200">{log.id}</p>
-                            <p className="text-[11px] text-slate-500">{log.timestamp}</p>
-                          </td>
-                          <td className="py-3 px-4">
-                            <p className="font-bold text-slate-900 dark:text-white">{log.actorName}</p>
-                            <p className="text-emerald-700 dark:text-emerald-400 font-mono text-[11px]">
-                              {log.actorRole}
-                            </p>
-                          </td>
-                          <td className="py-3 px-4">
-                            <p className="font-bold font-mono text-slate-800 dark:text-slate-200">
-                              {log.actionType}
-                            </p>
-                            <p className="text-slate-500">{log.targetLabel}</p>
-                          </td>
-                          <td className="py-3 px-4">
-                            <p className="text-slate-700 dark:text-slate-200">{log.reason}</p>
-                            <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 uppercase">
-                              {log.outcome}
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* Data Backup Verification & Non-Destructive Recovery Protocol */}
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    {lang === 'bn'
-                      ? 'ডেটা ব্যাকআপ যাচাই ও নিরাপদ পুনরুদ্ধার নীতিমালা'
-                      : 'Verified Backup Status & Safe Recovery Procedure'}
-                  </h3>
-                  <button
-                    type="button"
-                    onClick={handleRunBackupVerification}
-                    className="min-h-[38px] px-4 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    <span>
-                      {lang === 'bn' ? 'ব্যাকআপ ইন্টিগ্রিটি যাচাই করুন' : 'Verify Backup Integrity'}
-                    </span>
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-                  {store.backups.map((bkp) => (
-                    <div
-                      key={bkp.id}
-                      className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-800 space-y-1"
-                    >
-                      <div className="flex items-center justify-between font-bold">
-                        <span className="text-emerald-700 dark:text-emerald-400 uppercase">
-                          {bkp.status} ({bkp.collectionsCovered} Collections)
-                        </span>
-                        <span className="font-mono text-slate-500">{bkp.timestamp}</span>
-                      </div>
-                      <p className="font-mono text-[11px] text-slate-500 truncate">
-                        {bkp.integrityHash}
-                      </p>
-                      <p className="text-slate-700 dark:text-slate-300">{bkp.notes}</p>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
+            <AdminAuditSection
+              lang={lang}
+              auditLogs={store.auditLogs}
+              backups={store.backups}
+              adminCharts={adminCharts}
+              auditSearch={auditSearch}
+              onChangeAuditSearch={setAuditSearch}
+              auditPage={auditPage}
+              onChangeAuditPage={setAuditPage}
+              pageSize={AUDIT_PAGE_SIZE}
+              backupConfirmOpen={backupConfirmOpen}
+              onSetBackupConfirmOpen={setBackupConfirmOpen}
+              onRunBackupVerification={handleRunBackupVerification}
+              onExportSafeReport={handleExportSafeAdminReport}
+              showToast={showToast}
+            />
           )}
+          <footer className="mt-6 pt-4 pb-2 border-t border-slate-200/80 dark:border-slate-800/80 no-print">
+            <DeveloperCredit />
+          </footer>
           </div>
         </div>
 
         {/* ================================================================= */}
-        {/* MOBILE FIXED BOTTOM ADMIN NAVIGATION BAR (SEPARATE MOBILE SHELL) */}
+        {/* MOBILE FIXED BOTTOM ADMIN NAVIGATION BAR (<640px ONLY) */}
         {/* ================================================================= */}
         <nav
           data-testid="admin-mobile-bottom-nav"
           aria-label="Mobile Admin Navigation"
-          className="lg:hidden shrink-0 h-[58px] bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 grid grid-cols-5 items-center px-1"
+          className="fixed bottom-0 inset-x-0 z-30 sm:hidden h-16 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border-t border-slate-200 dark:border-slate-800 grid grid-cols-5 items-center px-1"
         >
           {(
             [
@@ -4668,7 +3361,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
                   setActiveSection(item.id);
                   setMobileMenuOpen(false);
                 }}
-                className={`min-h-[44px] flex flex-col items-center justify-center rounded-xl transition-colors cursor-pointer ${
+                className={`min-h-[48px] flex flex-col items-center justify-center rounded-xl transition-colors cursor-pointer ${
                   isActive
                     ? 'text-emerald-700 dark:text-emerald-400 font-extrabold'
                     : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white font-semibold'
@@ -4686,12 +3379,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
             type="button"
             data-testid="admin-mobile-tab-more"
             onClick={() => setMobileMenuOpen(true)}
-            className={`min-h-[44px] flex flex-col items-center justify-center rounded-xl transition-colors cursor-pointer ${
+            className={`min-h-[48px] flex flex-col items-center justify-center rounded-xl transition-colors cursor-pointer ${
               activeSection === 'roles' ||
+              activeSection === 'integrations' ||
               activeSection === 'settings' ||
               activeSection === 'monitoring' ||
               activeSection === 'audit'
-                ? 'text-indigo-700 dark:text-indigo-400 font-extrabold'
+                ? 'text-emerald-700 dark:text-emerald-400 font-extrabold'
                 : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white font-semibold'
             }`}
           >
@@ -4702,6 +3396,44 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onExitAd
           </button>
         </nav>
       </div>
+
+      <AdminReauthModal
+        open={reauthModalState.open}
+        lang={lang}
+        actionLabel={reauthModalState.actionLabel}
+        hasGoogle={loginMethodsState.hasGoogle}
+        hasPassword={loginMethodsState.hasPassword}
+        accountEmail={maskEmailForAdmin(actorEmail)}
+        onSuccess={() => {
+          lastReauthMsRef.current = Date.now();
+          const entry = recordAudit({
+            actionType: 'reauth_verified',
+            targetId: actorUid,
+            targetLabel: reauthModalState.actionLabel,
+            outcome: 'success',
+            reason: `Re-authenticated before sensitive action: ${reauthModalState.actionLabel}`,
+          });
+          setStore((prev) => ({ ...prev, auditLogs: [entry, ...prev.auditLogs] }));
+          const fn = pendingReauthActionRef.current;
+          pendingReauthActionRef.current = null;
+          setReauthModalState({ open: false, actionLabel: '' });
+          if (fn) void fn();
+        }}
+        onFailure={(reason) => {
+          const entry = recordAudit({
+            actionType: 'reauth_verified',
+            targetId: actorUid,
+            targetLabel: reauthModalState.actionLabel,
+            outcome: 'failed',
+            reason: `Re-authentication failed (${reason}) before ${reauthModalState.actionLabel}`,
+          });
+          setStore((prev) => ({ ...prev, auditLogs: [entry, ...prev.auditLogs] }));
+        }}
+        onClose={() => {
+          pendingReauthActionRef.current = null;
+          setReauthModalState({ open: false, actionLabel: '' });
+        }}
+      />
     </div>
   );
 };

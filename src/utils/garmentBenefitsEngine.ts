@@ -1,5 +1,6 @@
 import type { AttendanceRecord, EmploymentType, WorkerProfile } from '../types';
 import {
+  calculateOvertimeEstimate,
   deriveBangladeshRMGBreakdownFromGross,
   getSalaryStructure,
   roundCurrency,
@@ -845,7 +846,20 @@ export function buildWorkerPrefillInputs(
     incrementMode: 'percent', // 'percent' | 'amount'
     incrementPercent: 5,
     incrementAmountBDT: 0,
-    incrementEffectiveDate: effectiveToday || '2026-11-01',
+    incrementEffectiveDate:
+      effectiveToday ||
+      (() => {
+        try {
+          return new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'Asia/Dhaka',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+          }).format(new Date());
+        } catch {
+          return new Date().toISOString().slice(0, 10);
+        }
+      })(),
     // Additional calculators defaults
     overtimeHours: 0,
     overtimeMinutes: 0,
@@ -1720,8 +1734,8 @@ export function executeGarmentBenefitCalculation(
 
       // 1. Unpaid Salary for worked days in final month
       const unpaidSalaryAmount = roundCurrency(unpaidSalaryDays * wages.dailyGross30);
-      // 2. Outstanding Overtime
-      const unpaidOtAmount = roundCurrency(unpaidOtHours * wages.hourlyOtRate2x);
+      // 2. Outstanding Overtime (shared unrounded intermediate -> roundCurrency to paisa)
+      const unpaidOtAmount = calculateOvertimeEstimate(wages.basicSalary, 208, 2, unpaidOtHours).estimatedEarnings;
       // 3. Unused Earned Annual Leave
       const leaveEncashmentAmount = roundCurrency(
         Math.min(unusedLeaveDays, p.annualLeaveMaxCapFactory) * wages.dailyStatutoryLeaveWage30
@@ -1898,7 +1912,7 @@ export function executeGarmentBenefitCalculation(
       const absentDays = Math.max(0, Number(rawInputs.absentDays) || 0);
       const advanceDed = Math.max(0, Number(rawInputs.lawfulAdvanceDeductionBDT) || 0);
 
-      const otPay = roundCurrency(otHours * wages.hourlyOtRate2x);
+      const otPay = calculateOvertimeEstimate(wages.basicSalary, 208, 2, otHours).estimatedEarnings;
       const effectiveAttBonus = absentDays === 0 ? attBonus : 0;
       const absenceDed = roundCurrency(absentDays * wages.dailyBasic30);
       const grossEarned = roundCurrency(wages.grossSalary + otPay + effectiveAttBonus);
@@ -2108,8 +2122,14 @@ export function executeGarmentBenefitCalculation(
     case 'special_overtime': {
       const otHours = Math.max(0, Number(rawInputs.overtimeHours) || 0);
       const otMinutes = Math.max(0, Math.min(59, Number(rawInputs.overtimeMinutes) || 0));
-      const totalHours = roundCurrency(otHours + otMinutes / 60);
-      const statutoryOtPay = roundCurrency(totalHours * wages.hourlyOtRate2x);
+      const exactHours = otHours + otMinutes / 60;
+      const totalHours = roundCurrency(exactHours);
+      const statutoryOtPay = calculateOvertimeEstimate(
+        wages.basicSalary,
+        208,
+        2,
+        exactHours
+      ).estimatedEarnings;
 
       const nightDays =
         calculatorId === 'special_overtime' ? Math.max(0, Number(rawInputs.specialNightDays) || 0) : 0;

@@ -1722,6 +1722,8 @@ export const GarmentContactBookView: React.FC = () => {
                             <img
                               src={resolvedPhoto}
                               alt={contact.fullName}
+                              loading="lazy"
+                              decoding="async"
                               data-testid={`contact-avatar-img-${contact.id}`}
                               className="w-11 h-11 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
                             />
@@ -1936,6 +1938,8 @@ export const GarmentContactBookView: React.FC = () => {
                           <img
                             src={devicePhotos[c.id] || c.photoUrl}
                             alt={c.fullName}
+                            loading="lazy"
+                            decoding="async"
                             className="w-10 h-10 rounded-xl object-cover border border-rose-200 dark:border-rose-800 shrink-0"
                           />
                         ) : (

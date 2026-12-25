@@ -9,6 +9,7 @@ import {
   type SocialLinks,
   type SocialPlatformKey,
 } from '../utils/socialLinks';
+import { DeveloperCredit } from './DeveloperCredit';
 
 export interface LoginFooterProps {
   lang: Language;
@@ -203,6 +204,9 @@ export const LoginFooter: React.FC<LoginFooterProps> = ({ lang, onOpenTerms }) =
           </p>
           <p>{isBn ? 'সকল অধিকার সংরক্ষিত' : 'All rights reserved'}</p>
         </div>
+
+        {/* Permanent Developer Wordmark Credit */}
+        <DeveloperCredit tone="onDark" className="mt-4 pt-1" />
       </div>
     </footer>
   );

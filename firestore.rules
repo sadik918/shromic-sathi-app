@@ -21,26 +21,49 @@ service cloud.firestore {
     }
     function isVerified() {
       return isSignedIn() && (
-        request.auth.token.email_verified == true ||
-        request.auth.token.firebase.sign_in_provider == 'password' ||
-        request.auth.token.firebase.sign_in_provider == 'phone' ||
-        request.auth.token.firebase.sign_in_provider == 'anonymous'
+        ('email_verified' in request.auth.token && request.auth.token.email_verified == true) ||
+        (
+          'firebase' in request.auth.token &&
+          'sign_in_provider' in request.auth.token.firebase && (
+            request.auth.token.firebase.sign_in_provider == 'google.com' ||
+            request.auth.token.firebase.sign_in_provider == 'password' ||
+            request.auth.token.firebase.sign_in_provider == 'phone' ||
+            request.auth.token.firebase.sign_in_provider == 'anonymous'
+          )
+        )
       );
     }
     function isNotDemoAccount() {
-      return isSignedIn() && (!('email' in request.auth.token) || request.auth.token.email != 'demo@therate.gmail.com');
+      return isSignedIn() && (
+        !('email' in request.auth.token) ||
+        !(request.auth.token.email is string) ||
+        (
+          request.auth.token.email != 'demo@therate.gmail.com' &&
+          request.auth.token.email.lower() != 'demo@therate.gmail.com'
+        )
+      );
     }
     function isOwner(userId) {
       return isVerified() && isNotDemoAccount() && request.auth.uid == userId;
     }
     function isAdmin() {
       return isVerified() && isNotDemoAccount() && (
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        ('admin' in request.auth.token && request.auth.token.admin == true) ||
         (
-          request.auth.token.email == 'sadikulislam45974@gmail.com' &&
+          'email' in request.auth.token &&
+          request.auth.token.email is string &&
+          (
+            request.auth.token.email == 'sadikulislam45974@gmail.com' ||
+            request.auth.token.email.lower() == 'sadikulislam45974@gmail.com'
+          ) &&
+          'email_verified' in request.auth.token &&
           request.auth.token.email_verified == true
-        )
+        ) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
+    }
+    function isSuperAdmin() {
+      return isAdmin();
     }
     function hasParentProfile(userId) {
       return get(/databases/$(database)/documents/users/$(userId)).data.userId == request.auth.uid;
@@ -978,7 +1001,11 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'email', 'accountStatus', 'suspensionReason',
               'role', 'offlineSyncState', 'updatedAt'
-            ])
+            ]) &&
+            (
+              !('role' in incoming().diff(existing()).affectedKeys()) ||
+              (userId != request.auth.uid && isSuperAdmin())
+            )
           )
         );
       allow delete: if false;
@@ -986,12 +1013,12 @@ service cloud.firestore {
 
     // Platform Announcements
     match /announcements/{announcementId} {
-      allow get: if isValidId(announcementId) && (isSignedIn() || isAdmin());
+      allow get: if isValidId(announcementId) && ((isSignedIn() && existing().status == 'published') || isAdmin());
       allow list: if (isSignedIn() && existing().status == 'published') || isAdmin();
       allow create, update: if isAdmin() && isValidId(announcementId) &&
         isValidPlatformAnnouncement(incoming()) &&
         incoming().updatedAt == request.time;
-      allow delete: if false;
+      allow delete: if isAdmin() && isValidId(announcementId);
     }
 
     // Immutable Administrative Audit Logs (Append-Only)
@@ -1030,6 +1057,11 @@ service cloud.firestore {
     match /subscriptionConfig/{configId} {
       allow get, list: if true;
       allow create, update, delete: if isAdmin() && isValidId(configId);
+    }
+
+    // Private Server/Worker-Only Integration Credentials (Clients strictly denied reading or writing)
+    match /privateIntegrations/{integrationId} {
+      allow read, write: if false;
     }
 
     // User Subscriptions (Owner can only submit upgrade request; Admin manages plan grants)

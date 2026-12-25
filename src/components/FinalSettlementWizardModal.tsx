@@ -77,23 +77,46 @@ export const FinalSettlementWizardModal: React.FC<FinalSettlementWizardModalProp
 
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [reason, setReason] = useState<SeparationReason>('resignation');
-  const [joiningDate, setJoiningDate] = useState(String(defaults.joiningDate || todayISO));
-  const [lastWorkingDate, setLastWorkingDate] = useState(todayISO);
-  const [basicSalary, setBasicSalary] = useState(Number(defaults.basicSalary) || 0);
-  const [houseRent, setHouseRent] = useState(Number(defaults.houseRentAllowance) || 0);
-  const [medical, setMedical] = useState(Number(defaults.medicalAllowance) || 750);
-  const [transport, setTransport] = useState(Number(defaults.transportAllowance) || 450);
-  const [food, setFood] = useState(Number(defaults.foodAllowance) || 1250);
-  const [unusedEarnedLeave, setUnusedEarnedLeave] = useState(
-    Number(defaults.unusedAnnualLeaveDays) || 0
-  );
+  const [joiningDate, setJoiningDate] = useState('');
+  const [lastWorkingDate, setLastWorkingDate] = useState('');
+  const [basicSalary, setBasicSalary] = useState(0);
+  const [houseRent, setHouseRent] = useState(0);
+  const [medical, setMedical] = useState(0);
+  const [transport, setTransport] = useState(0);
+  const [food, setFood] = useState(0);
+  const [unusedEarnedLeave, setUnusedEarnedLeave] = useState(0);
   const [noticeGivenByWorkerOrEmployer, setNoticeGivenByWorkerOrEmployer] = useState(true);
-  const [currentMonthPay, setCurrentMonthPay] = useState(currentMonthEarned);
+  const [currentMonthPay, setCurrentMonthPay] = useState(0);
   const [festivalBonusDue, setFestivalBonusDue] = useState(0);
-  const [advanceDeduction, setAdvanceDeduction] = useState(defaultAdvanceDeduction);
+  const [advanceDeduction, setAdvanceDeduction] = useState(0);
   const [dateError, setDateError] = useState('');
+  const [prefillError, setPrefillError] = useState('');
   const [copied, setCopied] = useState(false);
   const [saved, setSaved] = useState(false);
+
+  const handleFillSavedUserInfo = () => {
+    const rawBasic = Math.max(0, Number(profile.basicSalary) || 0);
+    const rawGross = Math.max(0, Number(profile.grossSalary) || 0);
+    if (rawBasic <= 0 && rawGross <= 0) {
+      setPrefillError(
+        lang === 'bn'
+          ? 'প্রোফাইলে আপনার বেতন সংরক্ষিত নেই — অনুগ্রহ করে নিজেই সংখ্যা বসান।'
+          : 'No saved salary in your profile — please enter numbers manually.'
+      );
+      return;
+    }
+    setPrefillError('');
+    setJoiningDate((profile.joiningDate || '').trim());
+    setLastWorkingDate(todayISO);
+    setBasicSalary(Number(defaults.basicSalary) || rawBasic);
+    setHouseRent(Number(profile.houseRentAllowance) || Number(defaults.houseRentAllowance) || 0);
+    setMedical(Number(profile.medicalAllowance) || 0);
+    setTransport(Number(profile.transportAllowance) || 0);
+    setFood(Number(profile.foodAllowance) || 0);
+    setUnusedEarnedLeave(Number(defaults.unusedAnnualLeaveDays) || 0);
+    setCurrentMonthPay(currentMonthEarned);
+    setAdvanceDeduction(defaultAdvanceDeduction);
+  };
 
   const settlement = useMemo(() => {
     const ruleVersion = DEFAULT_LEGAL_RULE_VERSIONS[0];
@@ -303,7 +326,12 @@ export const FinalSettlementWizardModal: React.FC<FinalSettlementWizardModalProp
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div
+      role="dialog"
+      aria-modal="true"
+      data-testid="final-settlement-wizard-modal"
+      className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+    >
       <div className="w-full sm:max-w-xl max-h-[92dvh] bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
         {/* Clean Header (No Subtitle) */}
         <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
@@ -330,6 +358,7 @@ export const FinalSettlementWizardModal: React.FC<FinalSettlementWizardModalProp
           </div>
           <button
             type="button"
+            data-testid="wizard-close-btn"
             onClick={onClose}
             aria-label={lang === 'bn' ? 'বন্ধ করুন' : 'Close'}
             className="w-10 h-10 rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
@@ -342,6 +371,20 @@ export const FinalSettlementWizardModal: React.FC<FinalSettlementWizardModalProp
           {/* STEP 1: REASON & SALARY */}
           {step === 1 && (
             <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={handleFillSavedUserInfo}
+                  className="min-h-[40px] px-3.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 border border-[#D1FAE5] dark:border-emerald-800 text-xs font-bold text-[#064E3B] dark:text-emerald-300 cursor-pointer"
+                >
+                  {lang === 'bn' ? 'আমার তথ্য বসান' : 'Fill My Info'}
+                </button>
+                {prefillError && (
+                  <p className="text-xs font-semibold text-amber-700 dark:text-amber-300">
+                    {prefillError}
+                  </p>
+                )}
+              </div>
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-2">
                   {lang === 'bn' ? 'চাকরি ছাড়ার কারণ' : 'Reason for Leaving'}

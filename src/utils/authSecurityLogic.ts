@@ -12,6 +12,7 @@ export type SupportedLoginProviderId = 'google.com' | 'password';
 
 export interface AuthProviderSummary {
   providerId: string;
+  email?: string | null;
 }
 
 export interface EnrolledMfaFactorSummary {
@@ -41,6 +42,7 @@ export interface LoginMethodsState {
   canChangePassword: boolean;
   googleStatusLabelBn: string;
   googleStatusLabelEn: string;
+  googleEmail: string;
   passwordStatusLabelBn: string;
   passwordStatusLabelEn: string;
   enrolledTotpFactors: EnrolledMfaFactorSummary[];
@@ -99,6 +101,12 @@ export function resolveLoginMethodsState(
   const providerIds = extractProviderIds(snapshot?.providerData);
   const hasGoogle = providerIds.includes('google.com');
   const hasPassword = providerIds.includes('password');
+  const googleProviderEntry = Array.isArray(snapshot?.providerData)
+    ? snapshot.providerData.find((p) => (p?.providerId || '').trim() === 'google.com')
+    : undefined;
+  const googleEmail = hasGoogle
+    ? String(googleProviderEntry?.email || email || '').trim()
+    : '';
   const enrolledTotpFactors = Array.isArray(snapshot?.enrolledFactors)
     ? snapshot.enrolledFactors.filter((f) => f && typeof f.uid === 'string' && f.uid.length > 0)
     : [];
@@ -115,11 +123,46 @@ export function resolveLoginMethodsState(
     canChangePassword: hasPassword,
     googleStatusLabelBn: hasGoogle ? 'সংযুক্ত' : 'সংযুক্ত নয়',
     googleStatusLabelEn: hasGoogle ? 'Connected' : 'Not connected',
+    googleEmail,
     passwordStatusLabelBn: hasPassword ? 'সেট করা আছে' : 'সেট করা নেই',
     passwordStatusLabelEn: hasPassword ? 'Set' : 'Not set',
     enrolledTotpFactors,
     isTotpEnrolled: enrolledTotpFactors.length > 0,
   };
+}
+
+export interface PasswordStrengthResult {
+  level: 'empty' | 'weak' | 'medium' | 'strong';
+  score: 0 | 1 | 2 | 3;
+  labelBn: string;
+  labelEn: string;
+}
+
+/**
+ * Evaluates password strength purely on the client without storing or logging the value.
+ */
+export function evaluatePasswordStrength(raw: string): PasswordStrengthResult {
+  const pwd = String(raw || '');
+  if (!pwd) {
+    return { level: 'empty', score: 0, labelBn: '', labelEn: '' };
+  }
+  if (pwd.length < MIN_ACCOUNT_PASSWORD_LENGTH) {
+    return { level: 'weak', score: 1, labelBn: 'দুর্বল', labelEn: 'Weak' };
+  }
+  let points = 0;
+  if (pwd.length >= 8) points += 1;
+  if (pwd.length >= 12) points += 1;
+  if (/[a-z]/.test(pwd) && /[A-Z]/.test(pwd)) points += 1;
+  if (/\d/.test(pwd)) points += 1;
+  if (/[^A-Za-z0-9]/.test(pwd)) points += 1;
+
+  if (points >= 4) {
+    return { level: 'strong', score: 3, labelBn: 'শক্তিশালী', labelEn: 'Strong' };
+  }
+  if (points >= 2) {
+    return { level: 'medium', score: 2, labelBn: 'মাঝারি', labelEn: 'Medium' };
+  }
+  return { level: 'weak', score: 1, labelBn: 'দুর্বল', labelEn: 'Weak' };
 }
 
 export interface PasswordValidationResult {
@@ -378,3 +421,181 @@ export function sanitizeTotpCodeInput(raw: string): string {
 export function isValidTotpCode(raw: string): boolean {
   return /^\d{6}$/.test(raw.trim());
 }
+
+export const ADMIN_SESSION_SEPARATION_NOTE_BN =
+  'এই পোর্টাল ট্যাব-ভিত্তিক সেশন স্টোরেজ ব্যবহার করে। তবে একই ব্রাউজার প্রোফাইলে Google কুকি ও ব্রাউজার ক্যাশ শেয়ার হতে পারে; সম্পূর্ণ আলাদা সেশনের জন্য ইনকগনিটো (Incognito) উইন্ডো বা ভিন্ন ব্রাউজার প্রোফাইল ব্যবহার করুন।';
+
+export const ADMIN_SESSION_SEPARATION_NOTE_EN =
+  'This portal uses tab-scoped session storage. Because Google cookies and browser cache may still be shared in one browser profile, use an Incognito window or a separate browser profile for strict isolation.';
+
+export const ADMIN_ACCESS_DENIED_TITLE_BN = 'অনুমতি নেই';
+export const ADMIN_ACCESS_DENIED_TITLE_EN = 'Access Denied';
+
+export function isAdminPortalPathname(pathname?: string | null): boolean {
+  const clean = String(pathname || '').trim().replace(/\/+$/, '').toLowerCase();
+  return clean === '/admin-login' || clean === '/admin' || clean.startsWith('/admin/');
+}
+
+const VALID_ADMIN_SECTION_IDS = new Set([
+  'overview',
+  'users',
+  'roles',
+  'subscriptions',
+  'support',
+  'integrations',
+  'settings',
+  'monitoring',
+  'audit',
+]);
+
+const VALID_ADMIN_INTEGRATION_IDS = new Set([
+  'payverify',
+  'xona',
+  'xadik_ai',
+  'sendx_bd',
+]);
+
+export function parseAdminRoute(pathname?: string | null): {
+  section: string | null;
+  integrationId: string | null;
+} {
+  const clean = String(pathname || '').trim().replace(/\/+$/, '').toLowerCase();
+  if (!clean.startsWith('/admin/')) {
+    return { section: null, integrationId: null };
+  }
+  const parts = clean.slice('/admin/'.length).split('/').filter(Boolean);
+  const rawSection = parts[0] || '';
+  const rawSub = parts[1] || '';
+  const section = VALID_ADMIN_SECTION_IDS.has(rawSection) ? rawSection : null;
+  const integrationId =
+    section === 'integrations' && VALID_ADMIN_INTEGRATION_IDS.has(rawSub) ? rawSub : null;
+  return { section, integrationId };
+}
+
+export function buildAdminRoutePath(
+  section?: string | null,
+  integrationId?: string | null
+): string {
+  const cleanSection = String(section || '').trim().toLowerCase();
+  if (!cleanSection || cleanSection === 'overview' || !VALID_ADMIN_SECTION_IDS.has(cleanSection)) {
+    return '/admin';
+  }
+  if (cleanSection === 'integrations' && integrationId) {
+    const cleanId = String(integrationId).trim().toLowerCase();
+    if (VALID_ADMIN_INTEGRATION_IDS.has(cleanId)) {
+      return `/admin/integrations/${cleanId}`;
+    }
+  }
+  return `/admin/${cleanSection}`;
+}
+
+export interface EmailTransferValidationResult {
+  valid: boolean;
+  normalizedEmail: string;
+  errorBn?: string;
+  errorEn?: string;
+}
+
+const BASIC_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+export function validateTransferEmailInput(params: {
+  currentEmail?: string | null;
+  newEmail: string;
+  requireGmail?: boolean;
+}): EmailTransferValidationResult {
+  const normalized = String(params.newEmail || '').trim().toLowerCase();
+  const current = String(params.currentEmail || '').trim().toLowerCase();
+  const requireGmail = params.requireGmail !== false;
+
+  if (!normalized) {
+    return {
+      valid: false,
+      normalizedEmail: '',
+      errorBn: 'অনুগ্রহ করে নতুন Gmail ঠিকানা লিখুন।',
+      errorEn: 'Please enter the new Gmail address.',
+    };
+  }
+  if (!BASIC_EMAIL_REGEX.test(normalized)) {
+    return {
+      valid: false,
+      normalizedEmail: normalized,
+      errorBn: 'সঠিক ইমেইল ঠিকানা লিখুন।',
+      errorEn: 'Please enter a valid email address.',
+    };
+  }
+  if (requireGmail && !normalized.endsWith('@gmail.com') && !normalized.endsWith('@googlemail.com')) {
+    return {
+      valid: false,
+      normalizedEmail: normalized,
+      errorBn: 'অনুগ্রহ করে একটি বৈধ @gmail.com ঠিকানা লিখুন।',
+      errorEn: 'Please enter a valid @gmail.com address.',
+    };
+  }
+  if (current && normalized === current) {
+    return {
+      valid: false,
+      normalizedEmail: normalized,
+      errorBn: 'নতুন Gmail ঠিকানাটি বর্তমান ইমেইল থেকে ভিন্ন হতে হবে।',
+      errorEn: 'The new Gmail address must be different from your current email.',
+    };
+  }
+  return { valid: true, normalizedEmail: normalized };
+}
+
+export function classifyEmailTransferError(err: unknown, lang: Language): string {
+  const rawCode = String((err as { code?: unknown })?.code || '')
+    .trim()
+    .toLowerCase();
+  const rawMsg = String((err as { message?: unknown })?.message || '')
+    .trim()
+    .toLowerCase();
+
+  if (
+    rawCode === 'auth/email-already-in-use' ||
+    rawMsg.includes('email_exists') ||
+    rawMsg.includes('email-already-in-use')
+  ) {
+    return lang === 'bn'
+      ? 'এই Gmail ঠিকানায় ইতিমধ্যে একটি অ্যাকাউন্ট রয়েছে। নিরাপত্তা ও ডেটা সুরক্ষার জন্য দুটি অ্যাকাউন্ট স্বয়ংক্রিয়ভাবে একত্র বা মুছে ফেলা হবে না। অন্য একটি Gmail ব্যবহার করুন।'
+      : 'An account already exists with this Gmail address. To protect your data, accounts are never merged or deleted automatically. Please choose a different Gmail.';
+  }
+  if (rawCode === 'auth/invalid-email' || rawCode === 'auth/invalid-new-email') {
+    return lang === 'bn'
+      ? 'নতুন Gmail ঠিকানাটি সঠিক নয়। অনুগ্রহ করে যাচাই করে আবার লিখুন।'
+      : 'The new Gmail address is invalid. Please check and try again.';
+  }
+  if (rawCode === 'auth/wrong-password' || rawCode === 'auth/invalid-credential') {
+    return lang === 'bn'
+      ? 'বর্তমান পাসওয়ার্ড সঠিক নয়। অনুগ্রহ করে সঠিক পাসওয়ার্ড দিয়ে পুনরায় চেষ্টা করুন।'
+      : 'Current password is incorrect. Please try again.';
+  }
+  if (rawCode === 'auth/requires-recent-login') {
+    return lang === 'bn'
+      ? 'নিরাপত্তার জন্য পুনরায় লগইন যাচাই করে আবার চেষ্টা করুন।'
+      : 'Please re-authenticate before transferring your account email.';
+  }
+  if (rawCode === 'auth/operation-not-allowed') {
+    return lang === 'bn'
+      ? 'এই Firebase প্রোজেক্টে ইমেইল পরিবর্তন বর্তমানে অনুমোদিত নয়। Firebase Console → Authentication → Settings-এ গিয়ে যাচাই করুন।'
+      : 'Email update is currently restricted in this Firebase project. Please check Firebase Console → Authentication → Settings.';
+  }
+  if (rawCode === 'auth/too-many-requests') {
+    return lang === 'bn'
+      ? 'অতিরিক্ত চেষ্টা করা হয়েছে। কিছুক্ষণ পর আবার চেষ্টা করুন।'
+      : 'Too many attempts. Please wait a moment and try again.';
+  }
+  if (rawCode === 'auth/popup-closed-by-user' || rawCode === 'auth/cancelled-popup-request') {
+    return lang === 'bn'
+      ? 'যাচাই বাতিল করা হয়েছে। আবার চেষ্টা করুন।'
+      : 'Verification was cancelled. Please try again.';
+  }
+  if (rawCode === 'auth/network-request-failed') {
+    return lang === 'bn'
+      ? 'ইন্টারনেট সংযোগ নেই। অনলাইনে এসে আবার চেষ্টা করুন।'
+      : 'No internet connection. Please reconnect and try again.';
+  }
+  return lang === 'bn'
+    ? 'ইমেইল স্থানান্তর অনুরোধ পাঠানো যায়নি। অনুগ্রহ করে পরে আবার চেষ্টা করুন।'
+    : 'Could not send email transfer verification. Please try again later.';
+}
+

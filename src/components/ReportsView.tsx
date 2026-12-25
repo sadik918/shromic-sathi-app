@@ -1,1438 +1,1959 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle,
-  Banknote,
-  CalendarCheck2,
-  CalendarDays,
+  AlertTriangle,
+  ArrowDownRight,
+  ArrowUpRight,
+  Award,
+  BarChart3,
+  Briefcase,
+  Calendar,
+  CalendarCheck,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
-  Coffee,
+  Download,
   FileSpreadsheet,
-  Flag,
-  Info,
-  Plus,
+  FileText,
+  LayoutGrid,
+  Minus,
   Printer,
-  Timer,
+  Share2,
+  Sparkles,
+  TrendingUp,
+  Wallet,
   X,
-  XCircle,
 } from 'lucide-react';
 import { useData } from '../context/DataContext';
-import { isProductionEnvironment } from '../firebase';
-import type { AttendanceStatus, LeaveCategory } from '../types';
-import {
-  formatBDT,
-  formatNumber,
-  getDefaultDateForMonth,
-  isFutureDate,
-  toBengaliDigits,
-} from '../utils/calculations';
+import { DateInputDMY } from './DateInputDMY';
+import { formatBDT, formatNumber, toBengaliDigits } from '../utils/calculations';
 import { stepMonthISO } from '../utils/calendarReminders';
-import { formatDateReadable, formatMonthLabel } from '../utils/i18n';
+import { buildAnonymousComparisonData } from '../utils/featureHelpers';
+import { formatDateWithWeekday, formatMonthLabel } from '../utils/i18n';
+import { printElementSafely } from '../utils/printHelper';
 import {
-  buildMonthlyAttendanceReport,
+  buildExpenseRentTrend,
+  buildFactoryComparisonAnalytics,
+  buildHomeOverviewAnalytics,
+  buildLoanPortfolioAnalytics,
+  buildOvertimePieAnalytics,
+  buildRecentActivityPieAnalytics,
+  computeBestPerformanceMonth,
+} from '../utils/homeAnalytics';
+import {
+  ExpenseCashflowAnalyticsCard,
+  ExpenseRentTrendChartCard,
+  FactoryComparisonChartsCard,
+  LoanPortfolioChartsCard,
+  OvertimeAnalyticsPieCard,
+  RecentActivityPieChartCard,
+} from './AnalyticsChartCards';
+import { AttendanceReportSection } from './AttendanceReportSection';
+import {
+  PeriodPaymentsLedgerCard,
+  SalaryIncrementHistoryCard,
+  SmartMonthlySalarySummaryCard,
+  YearOrRangeAttendanceSummaryCard,
+} from './ReportsSmartAnalyticsPanels';
+import {
   buildMonthlyLeaveReport,
   buildMonthlySalaryReport,
-  filterAttendanceReportRows,
-  formatTime12h,
-  type ReportStatusFilter,
 } from '../utils/reportsEngine';
-import { DateInputDMY } from './DateInputDMY';
-import { printElementSafely } from '../utils/printHelper';
-import { AttendancePieChartCard, SalaryMixPieChartCard } from './AnalyticsChartCards';
-import type { AnalyticsPieSlice } from '../utils/homeAnalytics';
+import {
+  type ReportMonthSnapshot,
+  type ReportPeriodMode,
+  buildCanonicalReportMonth,
+  buildCanonicalReportYear,
+  buildCustomRangeReportSummary,
+  buildMonthlyDailyAttendanceReport,
+  buildPayslipBundleHtml,
+  buildRealReportCsv,
+  buildSmartMonthComparison,
+  buildYearReviewShareCanvasPayload,
+  computeExactPercentages,
+  getShortMonthLabel,
+  parseSalaryIncrementsFromDocs,
+  renderShareCardPngBlob,
+} from '../utils/reportsV2';
+
+type ReportSectionTab = 'overview' | 'attendance' | 'cashflow' | 'career' | 'export';
 
 interface ReportsViewProps {
-  onExportCSV: () => void;
+  onExportCSV?: () => void;
+  onOpenAttendance?: (targetDateISO?: string) => void;
 }
 
-type ReportTab = 'attendance' | 'leave' | 'salary';
+function useCountUpCurrency(target: number, enabled: boolean): number {
+  const [val, setVal] = useState(target);
+  const prevRef = useRef(target);
 
-const STATUS_BADGE_CLASSES: Record<AttendanceStatus | 'unmarked', string> = {
-  present:
-    'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800/70',
-  late: 'bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/70',
-  absent:
-    'bg-rose-50 text-rose-700 border-rose-200/80 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800/70',
-  approved_leave:
-    'bg-indigo-50 text-indigo-700 border-indigo-200/80 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800/70',
-  weekly_holiday:
-    'bg-slate-100 text-slate-700 border-slate-200/80 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
-  public_holiday:
-    'bg-orange-50 text-orange-700 border-orange-200/80 dark:bg-orange-950/60 dark:text-orange-300 dark:border-orange-800/70',
-  unmarked:
-    'bg-slate-50 text-slate-500 border-slate-200/70 dark:bg-slate-800/60 dark:text-slate-400 dark:border-slate-700/70',
-};
+  useEffect(() => {
+    const start = prevRef.current;
+    prevRef.current = target;
+    if (!enabled || start === target) {
+      setVal(target);
+      return;
+    }
+    if (
+      typeof window !== 'undefined' &&
+      window.matchMedia &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      setVal(target);
+      return;
+    }
+    const startTime = performance.now();
+    const duration = 340;
+    let raf = 0;
+    const tick = (now: number) => {
+      const p = Math.min(1, (now - startTime) / duration);
+      const eased = 1 - Math.pow(1 - p, 3);
+      setVal(Math.round(start + (target - start) * eased));
+      if (p < 1) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [target, enabled]);
 
-const FILTER_OPTIONS: Array<{ id: ReportStatusFilter; bn: string; en: string }> = [
-  { id: 'all', bn: 'সবগুলো', en: 'All' },
-  { id: 'present', bn: 'উপস্থিত', en: 'Present' },
-  { id: 'late', bn: 'দেরি', en: 'Late' },
-  { id: 'absent', bn: 'অনুপস্থিত', en: 'Absent' },
-  { id: 'leave', bn: 'ছুটি', en: 'Leave' },
-  { id: 'holiday', bn: 'সরকারি/সাপ্তাহিক', en: 'Holidays' },
-];
+  return val;
+}
 
-const QUICK_STATUS_OPTIONS: Array<{ id: AttendanceStatus; bn: string; en: string }> = [
-  { id: 'present', bn: 'উপস্থিত', en: 'Present' },
-  { id: 'late', bn: 'দেরি', en: 'Late' },
-  { id: 'absent', bn: 'অনুপস্থিত', en: 'Absent' },
-  { id: 'approved_leave', bn: 'ছুটি', en: 'Leave' },
-  { id: 'weekly_holiday', bn: 'সাপ্তাহিক ছুটি', en: 'Weekly Off' },
-  { id: 'public_holiday', bn: 'সরকারি ছুটি', en: 'Govt Holiday' },
-];
+function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  window.setTimeout(() => {
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, 500);
+}
 
-const LEAVE_CAT_OPTIONS: Array<{ id: LeaveCategory; bn: string; en: string }> = [
-  { id: 'casual', bn: 'নৈমিত্তিক ছুটি', en: 'Casual Leave' },
-  { id: 'sick', bn: 'অসুস্থতাজনিত ছুটি', en: 'Sick Leave' },
-  { id: 'earned', bn: 'অর্জিত ছুটি', en: 'Earned Leave' },
-  { id: 'festival', bn: 'উৎসব ছুটি', en: 'Festival Leave' },
-  { id: 'maternity', bn: 'মাতৃত্বকালীন ছুটি', en: 'Maternity Leave' },
-  { id: 'unpaid', bn: 'বিনা বেতনে ছুটি', en: 'Unpaid Leave' },
-];
-
-export const ReportsView: React.FC<ReportsViewProps> = ({ onExportCSV }) => {
+export const ReportsView: React.FC<ReportsViewProps> = ({ onOpenAttendance }) => {
   const {
     lang,
-    selectedMonth,
-    setSelectedMonth,
+    user,
+    isDemoMode,
+    cloudDataLoaded,
     todayISO,
+    selectedMonth,
     profile,
     attendance,
     overtime,
     salaryRecords,
     payments,
-    saveAttendance,
-    seedSampleDemoData,
-    isReadOnlyDemo,
+    expenses,
+    savings,
+    loans,
+    workplaces,
+    anonymousBenchmark,
+    documents,
   } = useData();
 
-  const [activeTab, setActiveTab] = useState<ReportTab>('attendance');
-  const [statusFilter, setStatusFilter] = useState<ReportStatusFilter>('all');
-  const [includeAllMonthDays, setIncludeAllMonthDays] = useState(false);
-  const [expandFullTable, setExpandFullTable] = useState(false);
+  const isBn = lang === 'bn';
+  const fmtNum = (v: number | string) => (isBn ? toBengaliDigits(v) : String(v));
+  const currentMonthISO = todayISO.slice(0, 7);
+  const currentYear = Number(todayISO.slice(0, 4)) || new Date().getFullYear();
 
-  // Quick Attendance Modal state
-  const [isAttendanceModalOpen, setIsAttendanceModalOpen] = useState(false);
-  const [modalDate, setModalDate] = useState(() =>
-    getDefaultDateForMonth(selectedMonth, todayISO)
+  const [activeTab, setActiveTab] = useState<ReportSectionTab>('overview');
+  const [periodMode, setPeriodMode] = useState<ReportPeriodMode>('this_month');
+  // Local report month synced read-only from global header month — period tabs never silently mutate header month
+  const [reportMonth, setReportMonth] = useState<string>(selectedMonth || currentMonthISO);
+  useEffect(() => {
+    if (selectedMonth) {
+      setReportMonth(selectedMonth);
+      setPeriodMode('this_month');
+    }
+  }, [selectedMonth]);
+
+  const [activeYear, setActiveYear] = useState<number>(
+    Number(selectedMonth.slice(0, 4)) || currentYear
   );
-  const [modalStatus, setModalStatus] = useState<AttendanceStatus>('present');
-  const [modalLeaveCat, setModalLeaveCat] = useState<LeaveCategory>('casual');
-  const [modalInTime, setModalInTime] = useState(profile.dayShiftStartTime || '08:00');
-  const [modalOutTime, setModalOutTime] = useState('17:00');
-  const [modalNotes, setModalNotes] = useState('');
-  const [modalError, setModalError] = useState('');
-  const [modalSaving, setModalSaving] = useState(false);
+  const [customStart, setCustomStart] = useState<string>(`${currentMonthISO}-01`);
+  const [customEnd, setCustomEnd] = useState<string>(todayISO);
+  const [selectedBarMonth, setSelectedBarMonth] = useState<string | null>(null);
+  const [chartMounted, setChartMounted] = useState(false);
 
-  const attendanceReport = useMemo(
+  // Payslip bundle month selection (YYYY-MM strings)
+  const [bundleSelection, setBundleSelection] = useState<string[]>([]);
+
+  // Export feedback state (honest progress & result)
+  const [exportState, setExportState] = useState<{
+    busy: null | 'pdf' | 'csv' | 'share' | 'bundle';
+    status: null | { kind: 'success' | 'error'; text: string };
+  }>({ busy: null, status: null });
+
+  const isLoading = !cloudDataLoaded && !isDemoMode && Boolean(user);
+
+  const increments = useMemo(() => parseSalaryIncrementsFromDocs(documents), [documents]);
+
+  useEffect(() => {
+    const id = window.requestAnimationFrame(() => setChartMounted(true));
+    return () => window.cancelAnimationFrame(id);
+  }, []);
+
+  // Derive active month for month-based modes (read-only local state)
+  const effectiveMonth = useMemo(() => {
+    if (periodMode === 'last_month') return stepMonthISO(currentMonthISO, -1);
+    return reportMonth || currentMonthISO;
+  }, [periodMode, reportMonth, currentMonthISO]);
+
+  // Canonical monthly snapshot (100% same source as Salary & Attendance)
+  const activeMonthSnap = useMemo(
     () =>
-      buildMonthlyAttendanceReport({
-        month: selectedMonth,
+      buildCanonicalReportMonth({
+        month: effectiveMonth,
+        profile,
+        salaryRecords,
         attendance,
         overtime,
-        profile,
-        lang,
-        todayISO,
-        includeAllMonthDays,
+        payments,
+        increments,
       }),
-    [selectedMonth, attendance, overtime, profile, lang, todayISO, includeAllMonthDays]
+    [effectiveMonth, profile, salaryRecords, attendance, overtime, payments, increments]
   );
 
+  // Canonical daily attendance report (exact single source of truth = Attendance tab)
+  const dailyAttendanceReport = useMemo(
+    () =>
+      buildMonthlyDailyAttendanceReport({
+        month: effectiveMonth,
+        profile,
+        attendance,
+        overtime,
+        salaryRecords,
+        payments,
+        increments,
+        lang,
+      }),
+    [effectiveMonth, profile, attendance, overtime, salaryRecords, payments, increments, lang]
+  );
+
+  // Canonical leave report (reuses tested reportsEngine.buildMonthlyLeaveReport)
   const leaveReport = useMemo(
     () =>
       buildMonthlyLeaveReport({
-        month: selectedMonth,
+        month: effectiveMonth,
         attendance,
         lang,
       }),
-    [selectedMonth, attendance, lang]
+    [effectiveMonth, attendance, lang]
   );
 
-  const salaryReport = useMemo(
+  // Canonical monthly salary slip report (reuses tested reportsEngine.buildMonthlySalaryReport)
+  const monthlySalaryReport = useMemo(
     () =>
       buildMonthlySalaryReport({
-        month: selectedMonth,
+        month: effectiveMonth,
         profile,
         attendance,
         overtime,
         salaryRecords,
         payments,
       }),
-    [selectedMonth, profile, attendance, overtime, salaryRecords, payments]
+    [effectiveMonth, profile, attendance, overtime, salaryRecords, payments]
   );
 
-  const filteredAttendanceRows = useMemo(
-    () => filterAttendanceReportRows(attendanceReport.rows, statusFilter),
-    [attendanceReport.rows, statusFilter]
+  // Canonical year summary
+  const yearSummary = useMemo(
+    () =>
+      buildCanonicalReportYear({
+        year: activeYear,
+        profile,
+        salaryRecords,
+        attendance,
+        overtime,
+        payments,
+        increments,
+      }),
+    [activeYear, profile, salaryRecords, attendance, overtime, payments, increments]
   );
 
-  // Detect latest month that has attendance data for easy jump when empty
-  const latestPopulatedMonth = useMemo(() => {
-    const months = Array.from(new Set(attendance.map((a) => a.month))).sort((a, b) =>
-      b.localeCompare(a)
-    );
-    return months.find((m) => m !== selectedMonth) || null;
-  }, [attendance, selectedMonth]);
+  // Sync default bundle selection whenever year real months change
+  useEffect(() => {
+    const realIds = yearSummary.months.filter((m) => m.hasRealData).map((m) => m.month);
+    setBundleSelection((prev) => {
+      const stillValid = prev.filter((id) => id.startsWith(`${activeYear}-`));
+      if (stillValid.length > 0) return stillValid;
+      return realIds;
+    });
+  }, [activeYear, yearSummary.months]);
 
-  const openAttendanceModalForDate = (targetDate?: string) => {
-    const safeDate =
-      targetDate && /^\d{4}-\d{2}-\d{2}$/.test(targetDate)
-        ? targetDate
-        : getDefaultDateForMonth(selectedMonth, todayISO);
-    const existing = attendance.find((a) => a.date === safeDate);
-    setModalDate(safeDate);
-    setModalStatus(existing?.status || 'present');
-    setModalLeaveCat(
-      existing?.leaveCategory && existing.leaveCategory !== 'none'
-        ? existing.leaveCategory
-        : 'casual'
-    );
-    setModalInTime(existing?.checkIn || profile.dayShiftStartTime || '08:00');
-    setModalOutTime(existing?.checkOut || '17:00');
-    setModalNotes(existing?.notes || '');
-    setModalError('');
-    setIsAttendanceModalOpen(true);
+  // Canonical custom range snapshot
+  const customRangeSnap = useMemo(
+    () =>
+      buildCustomRangeReportSummary({
+        startDate: customStart,
+        endDate: customEnd,
+        profile,
+        salaryRecords,
+        attendance,
+        overtime,
+        payments,
+        increments,
+      }),
+    [customStart, customEnd, profile, salaryRecords, attendance, overtime, payments, increments]
+  );
+
+  // Smart comparison against previous month REAL data only
+  const comparison = useMemo(
+    () =>
+      buildSmartMonthComparison({
+        month: effectiveMonth,
+        profile,
+        salaryRecords,
+        attendance,
+        overtime,
+        payments,
+        increments,
+      }),
+    [effectiveMonth, profile, salaryRecords, attendance, overtime, payments, increments]
+  );
+
+  // Restored rich analytics builders (100% real user data, zero fake/mock entries)
+  const homeOverview = useMemo(
+    () =>
+      buildHomeOverviewAnalytics({
+        selectedMonth: effectiveMonth,
+        lang,
+        profile,
+        attendance,
+        overtime,
+        salaryRecords,
+        payments,
+        expenses,
+        savings,
+        loans,
+      }),
+    [effectiveMonth, lang, profile, attendance, overtime, salaryRecords, payments, expenses, savings, loans]
+  );
+
+  const overtimePieAnalytics = useMemo(
+    () =>
+      buildOvertimePieAnalytics({
+        selectedMonth: effectiveMonth,
+        lang,
+        overtime,
+      }),
+    [effectiveMonth, lang, overtime]
+  );
+
+  const expenseRentTrend = useMemo(
+    () =>
+      buildExpenseRentTrend({
+        selectedMonth: effectiveMonth,
+        lang,
+        expenses,
+        payments,
+      }),
+    [effectiveMonth, lang, expenses, payments]
+  );
+
+  const recentActivityAnalytics = useMemo(
+    () =>
+      buildRecentActivityPieAnalytics({
+        selectedMonth: effectiveMonth,
+        overtime,
+        payments,
+        expenses,
+      }),
+    [effectiveMonth, overtime, payments, expenses]
+  );
+
+  const factoryComparisonAnalytics = useMemo(
+    () =>
+      buildFactoryComparisonAnalytics({
+        profile,
+        workplaces,
+        salaryRecords,
+        payments,
+        overtime,
+        attendance,
+        todayISO,
+      }),
+    [profile, workplaces, salaryRecords, payments, overtime, attendance, todayISO]
+  );
+
+  const anonymousComparisonData = useMemo(
+    () =>
+      buildAnonymousComparisonData({
+        benchmark: anonymousBenchmark,
+        userGross: profile.grossSalary || 0,
+        userMonthlyOtHours: activeMonthSnap.overtimeHours,
+        userAttendanceBonus: monthlySalaryReport.attendanceBonus,
+      }),
+    [anonymousBenchmark, profile.grossSalary, activeMonthSnap.overtimeHours, monthlySalaryReport.attendanceBonus]
+  );
+
+  const loanPortfolioAnalytics = useMemo(
+    () => buildLoanPortfolioAnalytics(loans, todayISO),
+    [loans, todayISO]
+  );
+
+  const bestPerformanceMonth = useMemo(
+    () =>
+      computeBestPerformanceMonth({
+        profile,
+        attendance,
+        overtime,
+        salaryRecords,
+        payments,
+        expenses,
+        currentMonthISO,
+      }),
+    [profile, attendance, overtime, salaryRecords, payments, expenses, currentMonthISO]
+  );
+
+  // Real payments filtered for active period
+  const activePeriodPayments = useMemo(() => {
+    if (periodMode === 'this_year') {
+      return payments.filter(
+        (p) => (p.month || p.paymentDate?.slice(0, 7) || '').startsWith(`${activeYear}-`)
+      );
+    }
+    if (periodMode === 'custom_range') {
+      return payments.filter((p) => {
+        const d = p.paymentDate || (p.month ? `${p.month}-01` : '');
+        return d >= customStart && d <= customEnd;
+      });
+    }
+    return payments.filter((p) => p.month === effectiveMonth);
+  }, [payments, periodMode, activeYear, customStart, customEnd, effectiveMonth]);
+
+  // Active hero values unified across all 4 period modes
+  const activeHero = useMemo(() => {
+    if (periodMode === 'this_year') {
+      return {
+        label: isBn ? `${fmtNum(activeYear)} সালের নিট আয়` : `${activeYear} Net Earned`,
+        hasRealData: yearSummary.hasRealData,
+        netEarned: yearSummary.totalEarned,
+        received: yearSummary.totalReceived,
+        due: yearSummary.totalOutstanding,
+        overpaid: yearSummary.totalOverpaid,
+        basic: yearSummary.basicEarned,
+        allowances: yearSummary.allowancesEarned,
+        otHours: yearSummary.overtimeHours,
+        otEarnings: yearSummary.overtimeEarnings,
+        bonuses: yearSummary.bonusesEarned,
+        deductions: yearSummary.totalDeductions,
+        presentDays: yearSummary.presentDays,
+        absentDays: yearSummary.absentDays,
+        leaveDays: yearSummary.approvedLeaveDays,
+        weeklyHolidays: yearSummary.weeklyHolidays,
+        publicHolidays: yearSummary.publicHolidays,
+        holidayLeaveDays: yearSummary.holidayLeaveDays,
+        totalDaysLabel: isBn
+          ? `${fmtNum(yearSummary.realMonthsCount)} মাসের বাস্তব তথ্য`
+          : `${yearSummary.realMonthsCount} recorded month${yearSummary.realMonthsCount === 1 ? '' : 's'}`,
+        trackedDays: yearSummary.presentDays + yearSummary.absentDays + yearSummary.holidayLeaveDays,
+        denominatorDays: 0,
+      };
+    }
+
+    if (periodMode === 'custom_range') {
+      return {
+        label: isBn ? 'নির্বাচিত সময়ের নিট আয়' : 'Selected Range Net Earned',
+        hasRealData: customRangeSnap.hasRealData,
+        netEarned: customRangeSnap.netEarned,
+        received: customRangeSnap.totalReceived,
+        due: customRangeSnap.outstandingBalance,
+        overpaid: customRangeSnap.overpaidAmount,
+        basic: customRangeSnap.basicEarned,
+        allowances: customRangeSnap.allowancesEarned,
+        otHours: customRangeSnap.overtimeHours,
+        otEarnings: customRangeSnap.overtimeEarnings,
+        bonuses: customRangeSnap.bonusesEarned,
+        deductions: customRangeSnap.totalDeductions,
+        presentDays: customRangeSnap.presentDays,
+        absentDays: customRangeSnap.absentDays,
+        leaveDays: customRangeSnap.approvedLeaveDays,
+        weeklyHolidays: customRangeSnap.weeklyHolidays,
+        publicHolidays: customRangeSnap.publicHolidays,
+        holidayLeaveDays: customRangeSnap.holidayLeaveDays,
+        totalDaysLabel: isBn
+          ? `${fmtNum(customRangeSnap.trackedDays)} / ${fmtNum(customRangeSnap.totalDaysInRange)} দিন`
+          : `${customRangeSnap.trackedDays} / ${customRangeSnap.totalDaysInRange} days`,
+        trackedDays: customRangeSnap.trackedDays,
+        denominatorDays: customRangeSnap.totalDaysInRange,
+      };
+    }
+
+    return {
+      label: formatMonthLabel(effectiveMonth, lang),
+      hasRealData: activeMonthSnap.hasRealData,
+      netEarned: activeMonthSnap.netEarned,
+      received: activeMonthSnap.totalReceived,
+      due: activeMonthSnap.outstandingBalance,
+      overpaid: activeMonthSnap.overpaidAmount,
+      basic: activeMonthSnap.basicEarned,
+      allowances: activeMonthSnap.allowancesEarned,
+      otHours: activeMonthSnap.overtimeHours,
+      otEarnings: activeMonthSnap.overtimeEarnings,
+      bonuses: activeMonthSnap.bonusesEarned,
+      deductions: activeMonthSnap.totalDeductions,
+      presentDays: activeMonthSnap.presentDays,
+      absentDays: activeMonthSnap.absentDays,
+      leaveDays: activeMonthSnap.approvedLeaveDays,
+      weeklyHolidays: activeMonthSnap.weeklyHolidays,
+      publicHolidays: activeMonthSnap.publicHolidays,
+      holidayLeaveDays: activeMonthSnap.holidayLeaveDays,
+      totalDaysLabel: isBn
+        ? `${fmtNum(activeMonthSnap.trackedDays)} / ${fmtNum(activeMonthSnap.daysInMonth)} দিন`
+        : `${activeMonthSnap.trackedDays} / ${activeMonthSnap.daysInMonth} days`,
+      trackedDays: activeMonthSnap.trackedDays,
+      denominatorDays: activeMonthSnap.daysInMonth,
+    };
+  }, [periodMode, activeYear, yearSummary, customRangeSnap, activeMonthSnap, effectiveMonth, isBn, lang]);
+
+  const animatedHeroNet = useCountUpCurrency(activeHero.netEarned, activeHero.hasRealData && !isLoading);
+
+  // Earnings breakdown slices whose percentages strictly sum to 100%
+  const earningsSlices = useMemo(() => {
+    const raw = [
+      { key: 'basic', label: isBn ? 'মূল বেতন' : 'Basic', value: activeHero.basic, color: '#064E3B' },
+      { key: 'allowances', label: isBn ? 'ভাতা' : 'Allowances', value: activeHero.allowances, color: '#059669' },
+      { key: 'ot', label: isBn ? 'ওভারটাইম' : 'Overtime', value: activeHero.otEarnings, color: '#F59E0B' },
+      { key: 'bonus', label: isBn ? 'বোনাস ও অন্যান্য' : 'Bonuses', value: activeHero.bonuses, color: '#0EA5E9' },
+    ].filter((s) => s.value > 0);
+    const pcts = computeExactPercentages(raw.map((s) => s.value));
+    return raw.map((s, idx) => ({ ...s, percent: pcts[idx] }));
+  }, [activeHero, isBn]);
+
+  // Quick KPI metrics computed from active real data
+  const attendanceRate = useMemo(() => {
+    const denom = activeHero.presentDays + activeHero.absentDays;
+    return denom > 0 ? Math.round((activeHero.presentDays / denom) * 100) : null;
+  }, [activeHero.presentDays, activeHero.absentDays]);
+
+  const activePeriodExpensesTotal = useMemo(() => {
+    if (periodMode === 'this_year') {
+      return expenses
+        .filter((e) => (e.month || '').startsWith(`${activeYear}-`))
+        .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+    }
+    if (periodMode === 'custom_range') {
+      return expenses
+        .filter((e) => {
+          const d = e.date || (e.month ? `${e.month}-01` : '');
+          return d >= customStart && d <= customEnd;
+        })
+        .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+    }
+    return homeOverview.kpis.totalExpenses;
+  }, [periodMode, activeYear, customStart, customEnd, expenses, homeOverview.kpis.totalExpenses]);
+
+  // Max value for bar chart scaling
+  const maxYearBarVal = useMemo(() => {
+    const vals = yearSummary.months.filter((m) => m.hasRealData).map((m) => m.netEarned);
+    return Math.max(1, ...vals);
+  }, [yearSummary.months]);
+
+  const selectedBarSnap: ReportMonthSnapshot | null = useMemo(() => {
+    if (!selectedBarMonth) return null;
+    return yearSummary.months.find((m) => m.month === selectedBarMonth) || null;
+  }, [selectedBarMonth, yearSummary.months]);
+
+  const setStatus = (kind: 'success' | 'error', text: string) => {
+    setExportState({ busy: null, status: { kind, text } });
   };
 
-  const handleSaveAttendanceFromModal = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setModalError('');
-    if (isFutureDate(modalDate, todayISO)) {
-      setModalError(
-        lang === 'bn'
-          ? 'ভবিষ্যতের তারিখে হাজিরা যুক্ত করা যাবে না।'
-          : 'Cannot record attendance for a future date.'
+  const handleSelectPeriod = (mode: ReportPeriodMode) => {
+    setPeriodMode(mode);
+    setSelectedBarMonth(null);
+    if (mode === 'this_month') {
+      setReportMonth(selectedMonth || currentMonthISO);
+    } else if (mode === 'last_month') {
+      setReportMonth(stepMonthISO(currentMonthISO, -1));
+    } else if (mode === 'this_year') {
+      setActiveYear(currentYear);
+    }
+  };
+
+  // Switch local month cleanly from inside Analytics cards without breaking header sync
+  const handleSelectAnalyticsMonth = (monthISO: string) => {
+    setReportMonth(monthISO);
+    setPeriodMode('this_month');
+  };
+
+  // Real CSV Export
+  const handleExportCsvReal = () => {
+    setExportState({ busy: 'csv', status: null });
+    try {
+      const monthsForExport =
+        periodMode === 'this_year' ? yearSummary.months : [activeMonthSnap];
+      const csv = buildRealReportCsv({
+        title: activeHero.label,
+        lang,
+        months: monthsForExport,
+      });
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const slug = periodMode === 'this_year' ? `${activeYear}` : effectiveMonth;
+      triggerBlobDownload(blob, `shromik-sathi-report-${slug}.csv`);
+      setStatus(
+        'success',
+        isBn ? 'CSV ফাইল সফলভাবে তৈরি ও ডাউনলোড হয়েছে।' : 'CSV file downloaded successfully.'
+      );
+    } catch {
+      setStatus(
+        'error',
+        isBn ? 'CSV ফাইল তৈরি করা যায়নি। আবার চেষ্টা করুন।' : 'Could not generate CSV file. Please try again.'
+      );
+    }
+  };
+
+  // Real PDF Export (single active report)
+  const handleExportPdfReal = async () => {
+    setExportState({ busy: 'pdf', status: null });
+    try {
+      const monthsForPdf =
+        periodMode === 'this_year'
+          ? yearSummary.months
+          : periodMode === 'custom_range'
+            ? [
+                {
+                  ...activeMonthSnap,
+                  month: customStart.slice(0, 7),
+                  hasRealData: customRangeSnap.hasRealData,
+                  netEarned: customRangeSnap.netEarned,
+                  totalReceived: customRangeSnap.totalReceived,
+                  outstandingBalance: customRangeSnap.outstandingBalance,
+                  overpaidAmount: customRangeSnap.overpaidAmount,
+                  basicEarned: customRangeSnap.basicEarned,
+                  allowancesEarned: customRangeSnap.allowancesEarned,
+                  overtimeHours: customRangeSnap.overtimeHours,
+                  overtimeEarnings: customRangeSnap.overtimeEarnings,
+                  bonusesEarned: customRangeSnap.bonusesEarned,
+                  totalDeductions: customRangeSnap.totalDeductions,
+                  presentDays: customRangeSnap.presentDays,
+                  absentDays: customRangeSnap.absentDays,
+                  holidayLeaveDays: customRangeSnap.holidayLeaveDays,
+                },
+              ]
+            : [activeMonthSnap];
+
+      const html = buildPayslipBundleHtml({
+        months: monthsForPdf,
+        lang,
+        factoryName: profile.factoryName || undefined,
+      });
+
+      await printElementSafely({
+        title: `${isBn ? 'রিপোর্ট' : 'Report'} — ${activeHero.label}`,
+        fallbackHtml: html,
+      });
+
+      setStatus(
+        'success',
+        isBn ? 'PDF প্রিন্ট ভিউ চালু করা হয়েছে।' : 'PDF print view opened.'
+      );
+    } catch {
+      setStatus(
+        'error',
+        isBn ? 'PDF তৈরি করা যায়নি। আবার চেষ্টা করুন।' : 'Could not prepare PDF. Please try again.'
+      );
+    }
+  };
+
+  // Real Payslip Bundle PDF
+  const handleGenerateBundlePdf = async () => {
+    if (bundleSelection.length === 0) {
+      setStatus(
+        'error',
+        isBn ? 'পে-স্লিপ বান্ডেলের জন্য অন্তত একটি মাস নির্বাচন করুন।' : 'Select at least one month for the payslip bundle.'
       );
       return;
     }
-
-    const existing = attendance.find((a) => a.date === modalDate);
-    const isWorkingStatus = modalStatus === 'present' || modalStatus === 'late';
-    const leaveCategory: LeaveCategory =
-      modalStatus === 'approved_leave'
-        ? modalLeaveCat
-        : modalStatus === 'absent'
-        ? 'unpaid'
-        : 'none';
-
-    setModalSaving(true);
+    setExportState({ busy: 'bundle', status: null });
     try {
-      await saveAttendance(
-        {
-          date: modalDate,
-          month: modalDate.slice(0, 7),
-          status: modalStatus,
-          leaveCategory,
-          checkIn: isWorkingStatus ? modalInTime : '',
-          checkOut: isWorkingStatus ? modalOutTime : '',
-          notes: modalNotes.trim(),
-        },
-        existing?.id
+      const selectedMonths = yearSummary.months.filter((m) => bundleSelection.includes(m.month));
+      const html = buildPayslipBundleHtml({
+        months: selectedMonths,
+        lang,
+        factoryName: profile.factoryName || undefined,
+      });
+      await printElementSafely({
+        title: isBn ? `পে-স্লিপ বান্ডেল — ${fmtNum(activeYear)}` : `Payslip Bundle — ${activeYear}`,
+        fallbackHtml: html,
+      });
+      setStatus(
+        'success',
+        isBn
+          ? `${fmtNum(selectedMonths.length)} মাসের পে-স্লিপ বান্ডেল প্রস্তুত হয়েছে।`
+          : `Payslip bundle for ${selectedMonths.length} month(s) prepared.`
       );
-      setIsAttendanceModalOpen(false);
-    } finally {
-      setModalSaving(false);
+    } catch {
+      setStatus(
+        'error',
+        isBn ? 'পে-স্লিপ বান্ডেল তৈরি করা যায়নি।' : 'Could not generate payslip bundle PDF.'
+      );
     }
   };
 
-  const summary = attendanceReport.summary;
+  // Real Privacy-Safe Year-in-Review PNG Share
+  const handleShareYearReview = async () => {
+    if (!yearSummary.hasRealData) {
+      setStatus(
+        'error',
+        isBn
+          ? 'শেয়ার করার মতো পর্যাপ্ত বাস্তব তথ্য নেই।'
+          : 'Not enough recorded data to create a share card.'
+      );
+      return;
+    }
+    setExportState({ busy: 'share', status: null });
+    try {
+      const payload = buildYearReviewShareCanvasPayload(yearSummary, lang);
+      const blob = await renderShareCardPngBlob(payload);
+      const file = new File([blob], `shromik-sathi-${activeYear}-review.png`, {
+        type: 'image/png',
+      });
 
-  const { reportAttendanceSlices, reportAttendanceRatePct, reportTrackedDays } = useMemo(() => {
-    const holidays = summary.totalWeeklyHolidays + summary.totalPublicHolidays;
-    const holidaySubBn =
-      summary.totalWeeklyHolidays > 0 || summary.totalPublicHolidays > 0
-        ? `সাপ্তাহিক ${formatNumber(summary.totalWeeklyHolidays, 'bn')} + সরকারি ${formatNumber(summary.totalPublicHolidays, 'bn')}`
-        : undefined;
-    const holidaySubEn =
-      summary.totalWeeklyHolidays > 0 || summary.totalPublicHolidays > 0
-        ? `Weekly ${summary.totalWeeklyHolidays} + Govt ${summary.totalPublicHolidays}`
-        : undefined;
-    const raw: Array<Omit<AnalyticsPieSlice, 'percent'>> = [
-      { key: 'present', nameBn: 'উপস্থিত', nameEn: 'Present', value: summary.totalPresent, color: '#059669' },
-      {
-        key: 'holidays',
-        nameBn: 'সাপ্তাহিক ও সরকারি ছুটি',
-        nameEn: 'Weekly & Govt Holidays',
-        subLabelBn: holidaySubBn,
-        subLabelEn: holidaySubEn,
-        value: holidays,
-        color: '#0EA5E9',
-      },
-      {
-        key: 'approved_leave',
-        nameBn: 'অনুমোদিত ছুটি',
-        nameEn: 'Approved Leave',
-        value: summary.totalApprovedLeave,
-        color: '#4F46E5',
-      },
-      { key: 'late', nameBn: 'দেরি', nameEn: 'Late', value: summary.totalLate, color: '#D97706' },
-      { key: 'absent', nameBn: 'অনুপস্থিত', nameEn: 'Absent', value: summary.totalAbsent, color: '#DC2626' },
-    ].filter((s) => s.value > 0);
-    const total = raw.reduce((acc, s) => acc + s.value, 0);
-    const slices: AnalyticsPieSlice[] = raw.map((s) => ({
-      ...s,
-      percent: total > 0 ? Math.round((s.value / total) * 100) : 0,
-    }));
-    const workOpp = summary.totalPresent + summary.totalLate + summary.totalAbsent;
-    const rate = workOpp > 0 ? Math.round(((summary.totalPresent + summary.totalLate) / workOpp) * 100) : 0;
-    return {
-      reportAttendanceSlices: slices,
-      reportAttendanceRatePct: rate,
-      reportTrackedDays: total,
-    };
-  }, [summary]);
+      if (typeof navigator !== 'undefined' && navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({
+          files: [file],
+          title: payload.title,
+        });
+        setStatus(
+          'success',
+          isBn ? 'সারাংশ কার্ড শেয়ার করা হয়েছে।' : 'Review card shared.'
+        );
+      } else {
+        triggerBlobDownload(blob, file.name);
+        setStatus(
+          'success',
+          isBn
+            ? 'সারাংশ কার্ড ছবি হিসেবে ডাউনলোড হয়েছে।'
+            : 'Review card downloaded as PNG image.'
+        );
+      }
+    } catch (err) {
+      const name = err && typeof err === 'object' && 'name' in err ? String((err as { name: string }).name) : '';
+      if (name === 'AbortError') {
+        setExportState({ busy: null, status: null });
+        return;
+      }
+      setStatus(
+        'error',
+        isBn
+          ? 'ছবি শেয়ার বা ডাউনলোড করা যায়নি। আবার চেষ্টা করুন।'
+          : 'Could not share or download the image. Please try again.'
+      );
+    }
+  };
 
-  const { reportLeaveSlices, reportLeaveTotalDays, reportLeaveOffPct } = useMemo(() => {
-    const ms = leaveReport.monthlySummary;
-    const raw = [
-      {
-        key: 'approved_leave',
-        nameBn: 'অনুমোদিত ছুটি',
-        nameEn: 'Approved Leave',
-        value: ms.approvedLeaveDays,
-        color: '#4F46E5',
-      },
-      {
-        key: 'weekly_holiday',
-        nameBn: 'সাপ্তাহিক ছুটি',
-        nameEn: 'Weekly Offs',
-        value: ms.weeklyHolidays,
-        color: '#0D9488',
-      },
-      {
-        key: 'public_holiday',
-        nameBn: 'সরকারি ছুটি',
-        nameEn: 'Govt Holidays',
-        value: ms.publicHolidays,
-        color: '#D97706',
-      },
-      {
-        key: 'absent',
-        nameBn: 'অনুপস্থিত',
-        nameEn: 'Absent',
-        value: ms.absentDays,
-        color: '#DC2626',
-      },
-    ].filter((s) => s.value > 0);
-    const total = raw.reduce((acc, s) => acc + s.value, 0);
-    const slices: AnalyticsPieSlice[] = raw.map((s) => ({
-      ...s,
-      percent: total > 0 ? Math.round((s.value / total) * 100) : 0,
-    }));
-    const paidOffs = ms.approvedLeaveDays + ms.weeklyHolidays + ms.publicHolidays;
-    const pct = total > 0 ? Math.round((paidOffs / total) * 100) : 0;
-    return {
-      reportLeaveSlices: slices,
-      reportLeaveTotalDays: total,
-      reportLeaveOffPct: pct,
-    };
-  }, [leaveReport.monthlySummary]);
+  const toggleBundleMonth = (monthISO: string) => {
+    setBundleSelection((prev) =>
+      prev.includes(monthISO) ? prev.filter((m) => m !== monthISO) : [...prev, monthISO].sort()
+    );
+  };
 
-  const reportSalarySlices = useMemo<AnalyticsPieSlice[]>(() => {
-    const fixedAllowances =
-      salaryReport.medicalAllowance +
-      salaryReport.transportAllowance +
-      salaryReport.foodAllowance;
-    const bonuses =
-      salaryReport.attendanceBonus +
-      salaryReport.festivalBonus +
-      salaryReport.otherAllowances;
-    const raw = [
-      { key: 'basic', nameBn: 'মূল বেতন', nameEn: 'Basic Salary', value: salaryReport.basicSalary, color: '#059669' },
-      {
-        key: 'house_rent',
-        nameBn: 'বাড়ি ভাড়া',
-        nameEn: 'House Rent',
-        value: salaryReport.houseRentAllowance,
-        color: '#0D9488',
-      },
-      {
-        key: 'allowances',
-        nameBn: 'চিকিৎসা, যাতায়াত ও খাদ্য',
-        nameEn: 'Allowances',
-        value: fixedAllowances,
-        color: '#2563EB',
-      },
-      {
-        key: 'overtime',
-        nameBn: 'ওভারটাইম আয়',
-        nameEn: 'Overtime Pay',
-        value: salaryReport.overtimeEarnings,
-        color: '#D97706',
-      },
-      {
-        key: 'bonuses',
-        nameBn: 'হাজিরা ও অন্যান্য বোনাস',
-        nameEn: 'Bonuses',
-        value: bonuses,
-        color: '#7C3AED',
-      },
-    ].filter((s) => s.value > 0);
-    const total = raw.reduce((acc, s) => acc + s.value, 0);
-    return raw.map((s) => ({
-      ...s,
-      percent: total > 0 ? Math.round((s.value / total) * 100) : 0,
-    }));
-  }, [salaryReport]);
+  const renderDeltaBadge = (
+    delta: { diff: number; direction: 'up' | 'down' | 'flat' },
+    formattedDiff: string
+  ) => {
+    if (delta.direction === 'up') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-[#ECFDF5] dark:bg-emerald-950/60 text-[#065F46] dark:text-emerald-300 border border-[#A7F3D0] dark:border-emerald-800 text-[13px] font-bold">
+          <ArrowUpRight className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>+{formattedDiff}</span>
+        </span>
+      );
+    }
+    if (delta.direction === 'down') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-red-50 dark:bg-red-950/60 text-[#DC2626] dark:text-red-300 border border-red-200 dark:border-red-800 text-[13px] font-bold">
+          <ArrowDownRight className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>-{formattedDiff}</span>
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-slate-800 text-[#374151] dark:text-slate-300 border border-slate-200 dark:border-slate-700 text-[13px] font-bold">
+        <Minus className="w-4 h-4 shrink-0" aria-hidden="true" />
+        <span>{isBn ? 'অপরিবর্তিত' : 'No change'}</span>
+      </span>
+    );
+  };
 
-  const summaryCards = [
-    {
-      id: 'present',
-      value: `${formatNumber(summary.totalPresent, lang)} ${lang === 'bn' ? 'দিন' : 'd'}`,
-      label: lang === 'bn' ? 'মোট উপস্থিত' : 'Total Present',
-      icon: CheckCircle2,
-      iconBg: 'bg-emerald-50 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400',
-      valueColor: 'text-emerald-700 dark:text-emerald-300',
-    },
-    {
-      id: 'working',
-      value: `${formatNumber(summary.totalWorkingDays, lang)} ${lang === 'bn' ? 'দিন' : 'd'}`,
-      label: lang === 'bn' ? 'মোট কর্মদিবস' : 'Working Days',
-      icon: CalendarDays,
-      iconBg: 'bg-sky-50 dark:bg-sky-950/70 text-sky-600 dark:text-sky-400',
-      valueColor: 'text-slate-900 dark:text-white',
-    },
-    {
-      id: 'absent',
-      value: `${formatNumber(summary.totalAbsent, lang)} ${lang === 'bn' ? 'দিন' : 'd'}`,
-      label: lang === 'bn' ? 'মোট অনুপস্থিত' : 'Total Absent',
-      icon: XCircle,
-      iconBg: 'bg-rose-50 dark:bg-rose-950/70 text-rose-600 dark:text-rose-400',
-      valueColor: 'text-rose-700 dark:text-rose-300',
-    },
-    {
-      id: 'late',
-      value: `${formatNumber(summary.totalLate, lang)} ${lang === 'bn' ? 'দিন' : 'd'}`,
-      label:
-        summary.totalLateMinutes > 0
-          ? lang === 'bn'
-            ? `মোট বিলম্ব (${toBengaliDigits(summary.totalLateMinutes)} মি.)`
-            : `Total Late (${summary.totalLateMinutes}m)`
-          : lang === 'bn'
-          ? 'মোট বিলম্ব'
-          : 'Total Late',
-      icon: Clock,
-      iconBg: 'bg-amber-50 dark:bg-amber-950/70 text-amber-600 dark:text-amber-400',
-      valueColor: 'text-amber-700 dark:text-amber-300',
-    },
-    {
-      id: 'leave',
-      value: `${formatNumber(summary.totalApprovedLeave, lang)} ${lang === 'bn' ? 'দিন' : 'd'}`,
-      label: lang === 'bn' ? 'মোট ছুটি' : 'Approved Leave',
-      icon: CalendarCheck2,
-      iconBg: 'bg-indigo-50 dark:bg-indigo-950/70 text-indigo-600 dark:text-indigo-400',
-      valueColor: 'text-indigo-700 dark:text-indigo-300',
-    },
-    {
-      id: 'public_holiday',
-      value: `${formatNumber(summary.totalPublicHolidays, lang)} ${lang === 'bn' ? 'দিন' : 'd'}`,
-      label: lang === 'bn' ? 'মোট সরকারি ছুটি' : 'Govt Holidays',
-      icon: Flag,
-      iconBg: 'bg-purple-50 dark:bg-purple-950/70 text-purple-600 dark:text-purple-400',
-      valueColor: 'text-purple-700 dark:text-purple-300',
-    },
-    {
-      id: 'weekly_holiday',
-      value: `${formatNumber(summary.totalWeeklyHolidays, lang)} ${lang === 'bn' ? 'দিন' : 'd'}`,
-      label: lang === 'bn' ? 'মোট সাপ্তাহিক ছুটি' : 'Weekly Offs',
-      icon: Coffee,
-      iconBg: 'bg-teal-50 dark:bg-teal-950/70 text-teal-600 dark:text-teal-400',
-      valueColor: 'text-teal-700 dark:text-teal-300',
-    },
-    {
-      id: 'overtime',
-      value: `${formatNumber(summary.totalOvertimeHours, lang, 1)} ${
-        lang === 'bn' ? 'ঘণ্টা' : 'hrs'
-      }`,
-      label: lang === 'bn' ? 'মোট ওভারটাইম' : 'Total Overtime',
-      icon: Timer,
-      iconBg: 'bg-violet-50 dark:bg-violet-950/70 text-violet-600 dark:text-violet-400',
-      valueColor: 'text-violet-700 dark:text-violet-300',
-    },
+  const sectionTabs: Array<{
+    id: ReportSectionTab;
+    labelBn: string;
+    labelEn: string;
+    icon: React.FC<{ className?: string }>;
+  }> = [
+    { id: 'overview', labelBn: 'সারসংক্ষেপ', labelEn: 'Overview', icon: LayoutGrid },
+    { id: 'attendance', labelBn: 'হাজিরা ও ছুটি', labelEn: 'Attendance', icon: CalendarCheck },
+    { id: 'cashflow', labelBn: 'ওটি ও আয়-ব্যয়', labelEn: 'OT & Money', icon: TrendingUp },
+    { id: 'career', labelBn: 'ঋণ ও কারখানা', labelEn: 'Loans & Factory', icon: Briefcase },
+    { id: 'export', labelBn: 'এক্সপোর্ট ও বান্ডেল', labelEn: 'Exports', icon: Download },
   ];
 
   return (
-    <section id="printable-monthly-report" data-testid="reports-view" className="space-y-4">
-      {/* Header + Month Stepper + Quick Actions */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center justify-between sm:justify-start gap-3 min-w-0">
-            <div className="min-w-0">
-              <h1 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white tracking-tight leading-snug">
-                {lang === 'bn' ? 'রিপোর্টসমূহ' : 'Monthly Reports'}
-              </h1>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                {profile.factoryName || (lang === 'bn' ? 'মাসিক হাজিরা, ছুটি ও বেতন বিবরণী' : 'Attendance, leave & salary records')}
-              </p>
+    <div
+      data-testid="reports-view"
+      className="w-full space-y-[14px] pb-6 text-[#1F2937] dark:text-slate-100"
+    >
+      {/* 1. Smart Header & Period Selector Card */}
+      <section className="rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_6px_24px_rgba(6,78,59,0.05)] space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-11 h-11 rounded-2xl bg-[#ECFDF5] dark:bg-emerald-950/70 border border-[#A7F3D0] dark:border-emerald-800 flex items-center justify-center shrink-0">
+              <BarChart3 className="w-5 h-5 text-[#059669] dark:text-emerald-400" aria-hidden="true" />
             </div>
-
-            {/* Inline Month Switcher */}
-            <div className="inline-flex items-center gap-1 rounded-xl bg-slate-100/90 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 p-1 shrink-0">
-              <button
-                type="button"
-                data-testid="reports-prev-month-btn"
-                aria-label={lang === 'bn' ? 'আগের মাস' : 'Previous month'}
-                onClick={() => setSelectedMonth(stepMonthISO(selectedMonth, -1))}
-                className="w-7 h-7 rounded-lg hover:bg-white dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center transition-colors cursor-pointer"
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-              <span
-                data-testid="reports-active-month-label"
-                className="px-2 text-xs font-bold text-slate-900 dark:text-white whitespace-nowrap"
-              >
-                {formatMonthLabel(selectedMonth, lang)}
-              </span>
-              <button
-                type="button"
-                data-testid="reports-next-month-btn"
-                aria-label={lang === 'bn' ? 'পরের মাস' : 'Next month'}
-                onClick={() => setSelectedMonth(stepMonthISO(selectedMonth, 1))}
-                className="w-7 h-7 rounded-lg hover:bg-white dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center transition-colors cursor-pointer"
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
+            <div className="min-w-0">
+              <h1 className="text-[19px] sm:text-[21px] font-extrabold text-[#064E3B] dark:text-white leading-tight">
+                {isBn ? 'রিপোর্ট ও বিশ্লেষণ' : 'Reports & Analytics'}
+              </h1>
+              <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                {isBn
+                  ? 'শুধু দেখার জন্য · আপনার বাস্তব সংরক্ষিত তথ্যের ভিত্তিতে'
+                  : 'Read-only · Computed strictly from your saved records'}
+              </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 flex-wrap no-print">
+          {/* Quick Export Actions on Tablet/Desktop */}
+          <div className="hidden sm:flex items-center gap-2 shrink-0">
             <button
               type="button"
-              data-testid="reports-mark-attendance-btn"
-              onClick={() => openAttendanceModalForDate()}
-              className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
+              disabled={exportState.busy !== null || !activeHero.hasRealData}
+              onClick={handleExportPdfReal}
+              className="min-h-[42px] px-3.5 rounded-xl border border-[#A7F3D0] dark:border-emerald-800 bg-[#ECFDF5] dark:bg-emerald-950/50 text-[#064E3B] dark:text-emerald-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition hover:bg-[#D1FAE5]"
             >
-              <Plus className="w-3.5 h-3.5 shrink-0" />
-              <span>{lang === 'bn' ? 'হাজিরা দিন' : 'Mark Attendance'}</span>
+              <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{exportState.busy === 'pdf' ? '...' : 'PDF'}</span>
             </button>
-
             <button
               type="button"
-              data-testid="reports-export-csv-btn"
-              onClick={onExportCSV}
-              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              disabled={exportState.busy !== null || !activeHero.hasRealData}
+              onClick={handleExportCsvReal}
+              className="min-h-[42px] px-3.5 rounded-xl border border-[#A7F3D0] dark:border-emerald-800 bg-[#ECFDF5] dark:bg-emerald-950/50 text-[#064E3B] dark:text-emerald-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition hover:bg-[#D1FAE5]"
             >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
-              <span>CSV</span>
-            </button>
-
-            <button
-              type="button"
-              data-testid="reports-print-pdf-btn"
-              onClick={() =>
-                printElementSafely({
-                  elementId: 'printable-monthly-report',
-                  title: `${lang === 'bn' ? 'মাসিক রিপোর্ট' : 'Monthly Report'} - ${formatMonthLabel(
-                    selectedMonth,
-                    lang
-                  )}`,
-                })
-              }
-              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-            >
-              <Printer className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300 shrink-0" />
-              <span>{lang === 'bn' ? 'প্রিন্ট / PDF' : 'Print / PDF'}</span>
+              <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{exportState.busy === 'csv' ? '...' : 'CSV'}</span>
             </button>
           </div>
         </div>
 
-        {/* 3 Segmented Sub-Tabs: হাজিরা রিপোর্ট | ছুটির রিপোর্ট | বেতন রিপোর্ট */}
         <div
           role="tablist"
-          aria-label={lang === 'bn' ? 'রিপোর্ট ক্যাটাগরি' : 'Report Categories'}
-          className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/80 no-print"
+          aria-label={isBn ? 'সময়কাল নির্বাচন' : 'Select period'}
+          className="grid grid-cols-2 sm:grid-cols-4 gap-2"
         >
           {(
             [
-              {
-                id: 'attendance',
-                bn: 'হাজিরা রিপোর্ট',
-                en: 'Attendance',
-              },
-              {
-                id: 'leave',
-                bn: 'ছুটির রিপোর্ট',
-                en: 'Leave',
-              },
-              {
-                id: 'salary',
-                bn: 'বেতন রিপোর্ট',
-                en: 'Salary',
-              },
+              { id: 'this_month', bn: 'এই মাস', en: 'This Month' },
+              { id: 'last_month', bn: 'গত মাস', en: 'Last Month' },
+              { id: 'this_year', bn: 'এই বছর', en: 'This Year' },
+              { id: 'custom_range', bn: 'নিজের তারিখ', en: 'Custom Dates' },
             ] as const
-          ).map((tab) => {
-            const active = activeTab === tab.id;
+          ).map((item) => {
+            const active = periodMode === item.id;
             return (
               <button
-                key={tab.id}
+                key={item.id}
                 type="button"
                 role="tab"
                 aria-selected={active}
-                data-testid={`report-tab-${tab.id}`}
-                onClick={() => setActiveTab(tab.id)}
-                className={`min-h-[38px] px-2 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-all cursor-pointer whitespace-nowrap ${
+                data-testid={`reports-period-${item.id}`}
+                onClick={() => handleSelectPeriod(item.id)}
+                className={`min-h-[46px] px-3 rounded-[14px] text-[14px] font-bold border transition-all cursor-pointer ${
                   active
-                    ? 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 shadow-2xs border border-emerald-200/60 dark:border-emerald-800/60'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    ? 'bg-[#064E3B] border-[#064E3B] text-white shadow-[0_4px_12px_rgba(6,78,59,0.2)] dark:bg-emerald-600 dark:border-emerald-600'
+                    : 'bg-[#FFFBF2] border-[#D1FAE5] text-[#374151] hover:bg-[#ECFDF5] dark:bg-slate-800 dark:border-slate-700 dark:text-slate-200'
                 }`}
               >
-                {lang === 'bn' ? tab.bn : tab.en}
+                {isBn ? item.bn : item.en}
               </button>
             );
           })}
         </div>
 
-        {/* Shift & Active Duty Info Strip */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70 text-xs">
-          <div className="flex items-center gap-2 text-slate-700 dark:text-slate-300 font-semibold tabular-nums">
-            <Clock className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
-            <span>{attendanceReport.scheduledShiftWindow}</span>
-            <span className="text-slate-300 dark:text-slate-600">·</span>
-            <span>{formatMonthLabel(selectedMonth, lang)}</span>
+        {/* Active month display synced read-only from global header month (no duplicate stepper) */}
+        {(periodMode === 'this_month' || periodMode === 'last_month') && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#FFFBF2] dark:bg-slate-800/60 border border-[#D1FAE5]/80 dark:border-slate-700">
+            <p
+              data-testid="reports-active-month-label"
+              className="text-[14px] font-bold text-[#064E3B] dark:text-emerald-300 flex items-center gap-1.5"
+            >
+              <Calendar className="w-4 h-4 text-[#059669]" aria-hidden="true" />
+              <span>{formatMonthLabel(effectiveMonth, lang)}</span>
+            </p>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              {isBn
+                ? 'মাস বদলাতে উপরের হেডার ব্যবহার করুন'
+                : 'Use the top header to switch months'}
+            </p>
+          </div>
+        )}
+
+        {periodMode === 'this_year' && (
+          <div className="flex items-center justify-between gap-2 pt-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedBarMonth(null);
+                setActiveYear((y) => y - 1);
+              }}
+              aria-label={isBn ? 'আগের বছর' : 'Previous year'}
+              className="min-w-[46px] min-h-[46px] rounded-[14px] border border-[#D1FAE5] dark:border-slate-700 bg-[#FFFBF2] dark:bg-slate-800 inline-flex items-center justify-center cursor-pointer"
+            >
+              <ChevronLeft className="w-5 h-5" />
+            </button>
+            <p className="text-[16px] font-extrabold text-[#064E3B] dark:text-emerald-300 tabular-nums">
+              {isBn ? `${fmtNum(activeYear)} সাল` : `${activeYear}`}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedBarMonth(null);
+                setActiveYear((y) => y + 1);
+              }}
+              aria-label={isBn ? 'পরের বছর' : 'Next year'}
+              className="min-w-[46px] min-h-[46px] rounded-[14px] border border-[#D1FAE5] dark:border-slate-700 bg-[#FFFBF2] dark:bg-slate-800 inline-flex items-center justify-center cursor-pointer"
+            >
+              <ChevronRight className="w-5 h-5" />
+            </button>
+          </div>
+        )}
+
+        {periodMode === 'custom_range' && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-0.5">
+            <div className="space-y-1">
+              <label className="block text-[13px] font-bold text-[#374151] dark:text-slate-200">
+                {isBn ? 'শুরুর তারিখ' : 'Start Date'}
+              </label>
+              <DateInputDMY
+                value={customStart}
+                lang={lang}
+                onChange={setCustomStart}
+                className="w-full min-h-[46px] px-3 rounded-[14px] border border-[#D1FAE5] dark:border-slate-700 bg-[#FFFBF2] dark:bg-slate-800 text-[15px] font-semibold"
+              />
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                {formatDateWithWeekday(customStart, lang)}
+              </p>
+            </div>
+            <div className="space-y-1">
+              <label className="block text-[13px] font-bold text-[#374151] dark:text-slate-200">
+                {isBn ? 'শেষ তারিখ' : 'End Date'}
+              </label>
+              <DateInputDMY
+                value={customEnd}
+                lang={lang}
+                onChange={setCustomEnd}
+                className="w-full min-h-[46px] px-3 rounded-[14px] border border-[#D1FAE5] dark:border-slate-700 bg-[#FFFBF2] dark:bg-slate-800 text-[15px] font-semibold"
+              />
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                {formatDateWithWeekday(customEnd, lang)}
+              </p>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Export Status Feedback (always visible immediately after any export/share action) */}
+      {exportState.status && (
+        <div
+          role="status"
+          data-testid="reports-export-status"
+          className={`rounded-[18px] px-4 py-3 text-[14px] font-semibold flex items-start justify-between gap-2 border ${
+            exportState.status.kind === 'success'
+              ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46] dark:bg-emerald-950/50 dark:border-emerald-800 dark:text-emerald-200'
+              : 'bg-red-50 border-red-200 text-[#DC2626] dark:bg-red-950/50 dark:border-red-800 dark:text-red-300'
+          }`}
+        >
+          <div className="flex items-start gap-2 min-w-0">
+            {exportState.status.kind === 'success' ? (
+              <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+            ) : (
+              <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+            )}
+            <span>{exportState.status.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setExportState({ busy: null, status: null })}
+            aria-label={isBn ? 'বন্ধ করুন' : 'Dismiss'}
+            className="w-7 h-7 rounded-lg hover:bg-black/5 flex items-center justify-center shrink-0 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* 2. Hero Net Earnings + 3 Smart Quick KPIs */}
+      <div className="ss-split-stretch">
+        <section
+          data-testid="reports-hero-card"
+          className="rounded-[24px] p-5 text-white shadow-[0_10px_28px_rgba(6,78,59,0.2)] space-y-3 flex flex-col justify-center"
+          style={{
+            background: 'linear-gradient(135deg, #064E3B 0%, #047857 58%, #059669 100%)',
+          }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 text-emerald-100 text-[13px] sm:text-[14px] font-semibold">
+            <span className="flex items-center gap-1.5">
+              <Wallet className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>{activeHero.label}</span>
+            </span>
+            {!isLoading && activeHero.hasRealData && (
+              <span className="px-2.5 py-0.5 rounded-full bg-white/15 text-emerald-50 text-xs font-bold">
+                {activeHero.totalDaysLabel}
+              </span>
+            )}
           </div>
 
-          <span className="px-2.5 py-0.5 rounded-full bg-emerald-100/80 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300 text-[11px] font-bold">
-            {lang === 'bn'
-              ? `${attendanceReport.scheduledShiftLabelBn} · অন-ডিউটি`
-              : `${attendanceReport.scheduledShiftLabelEn} · On-Duty`}
-          </span>
+          {isLoading ? (
+            <div className="space-y-2 py-2" aria-busy="true">
+              <div className="h-9 w-48 rounded-lg bg-white/20 wow-shimmer" />
+              <div className="h-5 w-60 rounded-lg bg-white/15 wow-shimmer" />
+            </div>
+          ) : !activeHero.hasRealData ? (
+            <div className="py-1 space-y-1" data-testid="reports-hero-no-data">
+              <p className="text-[26px] font-extrabold tracking-tight">
+                {isBn ? 'তথ্য নেই' : 'No data'}
+              </p>
+              <p className="text-[14px] text-emerald-100">
+                {isBn
+                  ? 'এই সময়কালে কোনো হাজিরা, ওভারটাইম বা বেতন এন্ট্রি সংরক্ষিত নেই।'
+                  : 'No attendance, overtime, or salary records are saved for this period.'}
+              </p>
+            </div>
+          ) : (
+            <>
+              <p
+                data-testid="reports-hero-net"
+                className="text-[34px] sm:text-[38px] font-extrabold tracking-tight leading-none tabular-nums"
+              >
+                {formatBDT(animatedHeroNet, lang)}
+              </p>
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[14px] text-emerald-50 tabular-nums pt-1">
+                <span>
+                  {isBn ? 'গৃহীত' : 'Received'}:{' '}
+                  <strong data-testid="reports-hero-received" className="text-white">
+                    {formatBDT(activeHero.received, lang)}
+                  </strong>
+                </span>
+                {activeHero.overpaid > 0 ? (
+                  <span className="text-amber-200 font-bold">
+                    {isBn ? 'অতিরিক্ত প্রাপ্ত' : 'Overpaid'}: {formatBDT(activeHero.overpaid, lang)}
+                  </span>
+                ) : (
+                  <span>
+                    {isBn ? 'বাকি' : 'Due'}:{' '}
+                    <strong data-testid="reports-hero-due" className="text-white">
+                      {formatBDT(activeHero.due, lang)}
+                    </strong>
+                  </span>
+                )}
+              </div>
+            </>
+          )}
+        </section>
+
+        {/* Smart Quick KPI Strip */}
+        <div className="grid grid-cols-1 min-[420px]:grid-cols-3 min-[1120px]:grid-cols-1 gap-2.5">
+          <div className="rounded-[20px] p-3.5 bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_4px_16px_rgba(6,78,59,0.04)] flex flex-col lg:flex-row lg:items-center lg:justify-between gap-1">
+            <div className="flex items-center gap-2 text-xs font-bold text-[#065F46] dark:text-emerald-300">
+              <CalendarCheck className="w-4 h-4 text-[#059669] shrink-0" aria-hidden="true" />
+              <span className="truncate">{isBn ? 'উপস্থিতি হার' : 'Attendance'}</span>
+            </div>
+            <div className="lg:text-right tabular-nums">
+              <p className="text-[17px] sm:text-[18px] font-extrabold text-[#064E3B] dark:text-white leading-tight">
+                {attendanceRate !== null ? `${fmtNum(attendanceRate)}%` : '—'}
+              </p>
+              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                {isBn
+                  ? `${fmtNum(activeHero.presentDays)} উপস্থিত`
+                  : `${activeHero.presentDays} present`}
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-[20px] p-3.5 bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_4px_16px_rgba(6,78,59,0.04)] flex flex-col lg:flex-row lg:items-center lg:justify-between gap-1">
+            <div className="flex items-center gap-2 text-xs font-bold text-amber-800 dark:text-amber-300">
+              <Clock className="w-4 h-4 text-amber-500 shrink-0" aria-hidden="true" />
+              <span className="truncate">{isBn ? 'ওভারটাইম' : 'Overtime'}</span>
+            </div>
+            <div className="lg:text-right tabular-nums">
+              <p className="text-[17px] sm:text-[18px] font-extrabold text-[#064E3B] dark:text-white leading-tight">
+                {isBn
+                  ? `${fmtNum(activeHero.otHours)} ঘ.`
+                  : `${activeHero.otHours}h`}
+              </p>
+              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                {formatBDT(activeHero.otEarnings, lang)}
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-[20px] p-3.5 bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_4px_16px_rgba(6,78,59,0.04)] flex flex-col lg:flex-row lg:items-center lg:justify-between gap-1">
+            <div className="flex items-center gap-2 text-xs font-bold text-rose-700 dark:text-rose-300">
+              <Wallet className="w-4 h-4 text-rose-500 shrink-0" aria-hidden="true" />
+              <span className="truncate">{isBn ? 'মোট খরচ' : 'Expenses'}</span>
+            </div>
+            <div className="lg:text-right tabular-nums">
+              <p className="text-[17px] sm:text-[18px] font-extrabold text-[#064E3B] dark:text-white leading-tight">
+                {activePeriodExpensesTotal > 0 ? formatBDT(activePeriodExpensesTotal, lang) : '—'}
+              </p>
+              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                {activePeriodExpensesTotal > 0 && activeHero.netEarned > 0
+                  ? `${isBn ? 'আয়ের' : 'of earned'} ${fmtNum(
+                      Math.min(999, Math.round((activePeriodExpensesTotal / activeHero.netEarned) * 100))
+                    )}%`
+                  : isBn
+                  ? 'খরচ রেকর্ড নেই'
+                  : 'No expenses'}
+              </p>
+            </div>
+          </div>
         </div>
       </div>
 
-      {/* TAB 1: ATTENDANCE REPORT TABLE + 8-CARD ATTENDANCE SUMMARY */}
-      {activeTab === 'attendance' && (
-        <div className="space-y-4">
-          {/* Attendance Report Table Card */}
-          <div
-            data-testid="attendance-report-table-card"
-            className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3.5"
-          >
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                  {lang === 'bn' ? 'হাজিরা রিপোর্ট টেবিল' : 'Attendance Report Table'}
-                </h2>
-                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
-                  {formatNumber(filteredAttendanceRows.length, lang)}{' '}
-                  {lang === 'bn' ? 'দিন' : 'days'}
-                </span>
-              </div>
-
-              <div className="flex items-center gap-3 flex-wrap no-print">
-                <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    data-testid="reports-show-all-days-toggle"
-                    checked={includeAllMonthDays}
-                    onChange={(e) => setIncludeAllMonthDays(e.target.checked)}
-                    className="w-3.5 h-3.5 rounded text-emerald-700 border-slate-300 dark:border-slate-600 cursor-pointer"
-                  />
-                  <span>
-                    {lang === 'bn' ? 'মাসের সব দিন দেখুন' : 'Show all month days'}
-                  </span>
-                </label>
-
-                {filteredAttendanceRows.length > 7 && (
-                  <button
-                    type="button"
-                    data-testid="reports-toggle-table-expand-btn"
-                    onClick={() => setExpandFullTable((v) => !v)}
-                    className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 transition-colors cursor-pointer"
-                  >
-                    {expandFullTable
-                      ? lang === 'bn'
-                        ? 'সংক্ষিপ্ত ভিউ'
-                        : 'Compact View'
-                      : lang === 'bn'
-                      ? 'সবগুলো দেখুন'
-                      : 'Expand All'}
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* Filter Chips */}
-            <div className="flex flex-wrap items-center gap-1.5 no-print">
-              {FILTER_OPTIONS.map((opt) => {
-                const active = statusFilter === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    data-testid={`report-filter-${opt.id}`}
-                    onClick={() => setStatusFilter(opt.id)}
-                    className={`min-h-[30px] px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
-                      active
-                        ? 'bg-emerald-700 text-white border-emerald-700'
-                        : 'bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    {lang === 'bn' ? opt.bn : opt.en}
-                  </button>
-                );
-              })}
-            </div>
-
-            {filteredAttendanceRows.length === 0 ? (
-              <div
-                data-testid="attendance-report-empty-state"
-                className="py-10 px-4 text-center rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-dashed border-slate-200 dark:border-slate-700 space-y-3"
-              >
-                <p className="text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-300">
-                  {lang === 'bn'
-                    ? `${formatMonthLabel(selectedMonth, 'bn')} মাসে নির্বাচিত ক্যাটাগরিতে কোনো হাজিরার তথ্য পাওয়া যায়নি।`
-                    : `No attendance records found for ${formatMonthLabel(selectedMonth, 'en')}.`}
-                </p>
-                <div className="flex flex-wrap items-center justify-center gap-2 no-print">
-                  {statusFilter !== 'all' ? (
-                    <button
-                      type="button"
-                      onClick={() => setStatusFilter('all')}
-                      className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
-                    >
-                      {lang === 'bn' ? 'সবগুলো দেখান' : 'Show All'}
-                    </button>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => openAttendanceModalForDate()}
-                        className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>{lang === 'bn' ? 'হাজিরা দিন' : 'Mark Attendance'}</span>
-                      </button>
-                      {latestPopulatedMonth && (
-                        <button
-                          type="button"
-                          data-testid="reports-jump-populated-month-btn"
-                          onClick={() => setSelectedMonth(latestPopulatedMonth)}
-                          className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-xs font-bold cursor-pointer"
-                        >
-                          {lang === 'bn'
-                            ? `${formatMonthLabel(latestPopulatedMonth, 'bn')} দেখুন`
-                            : `View ${formatMonthLabel(latestPopulatedMonth, 'en')}`}
-                        </button>
-                      )}
-                    </>
-                  )}
-                </div>
-              </div>
-            ) : (
-              <div
-                className={`overflow-x-auto -mx-2 px-2 sm:mx-0 sm:px-0 ${
-                  expandFullTable ? '' : 'max-h-[320px] sm:max-h-[360px] overflow-y-auto print:max-h-none print:overflow-visible'
+      {/* 3. Smart Organized Section Tabs */}
+      <nav
+        aria-label={isBn ? 'রিপোর্ট বিভাগসমূহ' : 'Report sections'}
+        className="rounded-[20px] p-1.5 bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_4px_16px_rgba(6,78,59,0.04)]"
+      >
+        <div
+          role="tablist"
+          className="grid grid-cols-2 sm:grid-cols-5 gap-1.5"
+        >
+          {sectionTabs.map((t) => {
+            const Icon = t.icon;
+            const active = activeTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                data-testid={`reports-tab-${t.id}`}
+                onClick={() => setActiveTab(t.id)}
+                className={`min-h-[44px] px-2.5 rounded-[14px] text-[13px] font-bold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                  active
+                    ? 'bg-[#059669] text-white shadow-[0_4px_12px_rgba(5,150,105,0.25)]'
+                    : 'text-[#374151] dark:text-slate-300 hover:bg-[#ECFDF5] dark:hover:bg-slate-800'
                 }`}
               >
-                <table
-                  data-testid="attendance-report-table"
-                  className="w-full text-left border-collapse"
-                >
-                  <thead className="sticky top-0 bg-white dark:bg-slate-900 z-10">
-                    <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] sm:text-xs font-bold text-slate-500 dark:text-slate-400">
-                      <th className="py-2.5 pr-2 whitespace-nowrap">
-                        {lang === 'bn' ? 'তারিখ' : 'Date'}
-                      </th>
-                      <th className="py-2.5 px-1.5 sm:px-3 whitespace-nowrap">
-                        {lang === 'bn' ? 'ইন' : 'In'}
-                      </th>
-                      <th className="py-2.5 px-1.5 sm:px-3 whitespace-nowrap">
-                        {lang === 'bn' ? 'আউট' : 'Out'}
-                      </th>
-                      <th className="py-2.5 px-1.5 sm:px-3 whitespace-nowrap">
-                        {lang === 'bn' ? 'স্ট্যাটাস' : 'Status'}
-                      </th>
-                      <th className="py-2.5 px-1.5 sm:px-3 whitespace-nowrap text-right">
-                        {lang === 'bn' ? 'ওটি' : 'OT'}
-                      </th>
-                      <th className="py-2.5 pl-1.5 sm:pl-3 whitespace-nowrap text-right">
-                        {lang === 'bn' ? 'দেরি' : 'Late'}
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-[11px] sm:text-xs">
-                    {filteredAttendanceRows.map((row) => (
-                      <tr
-                        key={row.date}
-                        data-testid={`report-row-${row.date}`}
-                        onClick={() => openAttendanceModalForDate(row.date)}
-                        className="hover:bg-slate-50/90 dark:hover:bg-slate-800/50 transition-colors cursor-pointer"
-                      >
-                        <td className="py-2.5 pr-2 whitespace-nowrap font-bold text-slate-900 dark:text-white">
-                          <span>{row.dateLabel}</span>
-                          <span className="hidden sm:inline text-slate-400 dark:text-slate-500 font-medium ml-1.5">
-                            ({row.dayShortLabel})
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-1.5 sm:px-3 whitespace-nowrap text-slate-600 dark:text-slate-300 tabular-nums">
-                          {row.inTimeDisplay}
-                        </td>
-                        <td className="py-2.5 px-1.5 sm:px-3 whitespace-nowrap text-slate-600 dark:text-slate-300 tabular-nums">
-                          {row.outTimeDisplay}
-                        </td>
-                        <td className="py-2.5 px-1.5 sm:px-3 whitespace-nowrap">
-                          <span
-                            className={`inline-flex items-center px-2 py-0.5 rounded-full border text-[10px] sm:text-[11px] font-bold ${
-                              STATUS_BADGE_CLASSES[row.status]
-                            }`}
-                          >
-                            {lang === 'bn' ? row.statusLabelBn : row.statusLabelEn}
-                          </span>
-                        </td>
-                        <td
-                          className={`py-2.5 px-1.5 sm:px-3 whitespace-nowrap text-right font-bold tabular-nums ${
-                            row.otHours > 0
-                              ? 'text-emerald-700 dark:text-emerald-400'
-                              : 'text-slate-400 dark:text-slate-500'
-                          }`}
-                        >
-                          {row.otDisplay}
-                        </td>
-                        <td
-                          className={`py-2.5 pl-1.5 sm:pl-3 whitespace-nowrap text-right font-bold tabular-nums ${
-                            row.lateMinutes > 0
-                              ? 'text-amber-600 dark:text-amber-400'
-                              : 'text-slate-400 dark:text-slate-500'
-                          }`}
-                        >
-                          {row.lateDisplay}
-                        </td>
-                      </tr>
+                <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span className="truncate">{isBn ? t.labelBn : t.labelEn}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* ================================================================= */}
+      {/* TAB 1: OVERVIEW (সারসংক্ষেপ)                                      */}
+      {/* ================================================================= */}
+      {activeTab === 'overview' && (
+        <div className="space-y-[14px]">
+          {/* Earnings Breakdown Card */}
+          {!isLoading && activeHero.hasRealData && (
+            <section
+              data-testid="reports-breakdown-card"
+              className="rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_4px_20px_rgba(6,78,59,0.04)] space-y-4"
+            >
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#ECFDF5] dark:border-slate-800">
+                <h2 className="text-[16px] font-bold text-[#064E3B] dark:text-white">
+                  {isBn ? 'বেতন ও আয়ের বিবরণ' : 'Earnings Breakdown'}
+                </h2>
+                <span className="text-[13px] font-semibold text-slate-500 dark:text-slate-400">
+                  {activeHero.totalDaysLabel}
+                </span>
+              </div>
+
+              {earningsSlices.length > 0 && (
+                <div className="space-y-3">
+                  <div
+                    className="w-full h-4 rounded-full overflow-hidden flex bg-slate-100 dark:bg-slate-800"
+                    aria-label={isBn ? 'আয়ের অংশ' : 'Earnings distribution'}
+                  >
+                    {earningsSlices.map((s) => (
+                      <div
+                        key={s.key}
+                        style={{ width: `${s.percent}%`, backgroundColor: s.color }}
+                        className="h-full transition-all duration-500"
+                      />
                     ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-
-          {/* Report Analytics Pie Chart ("রিপোর্ট অ্যানালিটিক্স") */}
-          <AttendancePieChartCard
-            titleBn="রিপোর্ট অ্যানালিটিক্স · উপস্থিতি ও ছুটি"
-            titleEn="Report Analytics · Attendance & Holidays"
-            selectedMonth={selectedMonth}
-            lang={lang}
-            slices={reportAttendanceSlices}
-            totalTrackedDays={reportTrackedDays}
-            attendanceRatePct={reportAttendanceRatePct}
-            latestPopulatedAttendanceMonth={latestPopulatedMonth}
-            onSelectMonth={setSelectedMonth}
-            onActionClick={() => openAttendanceModalForDate()}
-            actionLabelBn="হাজিরা দিন"
-            actionLabelEn="Mark Attendance"
-            onSeedSampleData={
-              !isReadOnlyDemo && !isProductionEnvironment
-                ? () => void seedSampleDemoData()
-                : undefined
-            }
-            dataTestId="reports-attendance-pie-card"
-          />
-
-          {/* Attendance Summary 8-Card Grid ("হাজিরা সারাংশ") */}
-          <div data-testid="attendance-summary-grid-section" className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                {lang === 'bn' ? 'হাজিরা সারাংশ' : 'Attendance Summary'}
-              </h2>
-              <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
-                {formatMonthLabel(selectedMonth, lang)}
-              </span>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
-              {summaryCards.map((card) => {
-                const IconComp = card.icon;
-                return (
-                  <div
-                    key={card.id}
-                    data-testid={`attendance-summary-card-${card.id}`}
-                    className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl p-3.5 flex flex-col items-center text-center shadow-2xs"
-                  >
-                    <div
-                      className={`w-9 h-9 rounded-full flex items-center justify-center mb-2 ${card.iconBg}`}
-                    >
-                      <IconComp className="w-4 h-4" />
-                    </div>
-                    <p
-                      className={`text-sm sm:text-base font-extrabold tabular-nums leading-tight ${card.valueColor}`}
-                    >
-                      {card.value}
-                    </p>
-                    <p className="mt-1 text-[11px] font-medium text-slate-500 dark:text-slate-400 leading-snug">
-                      {card.label}
-                    </p>
                   </div>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* TAB 2: LEAVE REPORT ("ছুটির রিপোর্ট") */}
-      {activeTab === 'leave' && (
-        <div data-testid="leave-report-section" className="space-y-4">
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
-            <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl p-3.5 space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-bold text-slate-700 dark:text-slate-300">
-                  {lang === 'bn' ? 'নৈমিত্তিক ছুটি' : 'Casual Leave'}
-                </span>
-                <span className="text-[11px] font-extrabold text-emerald-700 dark:text-emerald-400 tabular-nums">
-                  {formatNumber(leaveReport.annualSummary.casualRemaining, lang)} /{' '}
-                  {formatNumber(leaveReport.annualSummary.casualEntitled, lang)}{' '}
-                  {lang === 'bn' ? 'বাকি' : 'left'}
-                </span>
-              </div>
-              <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                <div
-                  className="h-full bg-emerald-600 rounded-full"
-                  style={{
-                    width: `${Math.min(
-                      100,
-                      (leaveReport.annualSummary.casualUsed /
-                        leaveReport.annualSummary.casualEntitled) *
-                        100
-                    )}%`,
-                  }}
-                />
-              </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {lang === 'bn'
-                  ? `এই বছর ব্যবহৃত: ${formatNumber(leaveReport.annualSummary.casualUsed, lang)} দিন`
-                  : `Used this year: ${leaveReport.annualSummary.casualUsed} days`}
-              </p>
-            </div>
-
-            <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl p-3.5 space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-bold text-slate-700 dark:text-slate-300">
-                  {lang === 'bn' ? 'অসুস্থতার ছুটি' : 'Sick Leave'}
-                </span>
-                <span className="text-[11px] font-extrabold text-sky-700 dark:text-sky-400 tabular-nums">
-                  {formatNumber(leaveReport.annualSummary.sickRemaining, lang)} /{' '}
-                  {formatNumber(leaveReport.annualSummary.sickEntitled, lang)}{' '}
-                  {lang === 'bn' ? 'বাকি' : 'left'}
-                </span>
-              </div>
-              <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                <div
-                  className="h-full bg-sky-600 rounded-full"
-                  style={{
-                    width: `${Math.min(
-                      100,
-                      (leaveReport.annualSummary.sickUsed /
-                        leaveReport.annualSummary.sickEntitled) *
-                        100
-                    )}%`,
-                  }}
-                />
-              </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {lang === 'bn'
-                  ? `এই বছর ব্যবহৃত: ${formatNumber(leaveReport.annualSummary.sickUsed, lang)} দিন`
-                  : `Used this year: ${leaveReport.annualSummary.sickUsed} days`}
-              </p>
-            </div>
-
-            <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl p-3.5 space-y-1.5">
-              <p className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                {lang === 'bn' ? 'অর্জিত ছুটি (আনুমানিক)' : 'Earned Leave (Est.)'}
-              </p>
-              <p className="text-base font-extrabold text-indigo-700 dark:text-indigo-400 tabular-nums">
-                {formatNumber(leaveReport.annualSummary.earnedRemaining, lang)}{' '}
-                {lang === 'bn' ? 'দিন' : 'days'}
-              </p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {lang === 'bn'
-                  ? `মোট ${formatNumber(leaveReport.annualSummary.yearWorkingDays, lang)} কর্মদিবসে অর্জিত`
-                  : `From ${leaveReport.annualSummary.yearWorkingDays} worked days`}
-              </p>
-            </div>
-
-            <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl p-3.5 space-y-1.5">
-              <p className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                {lang === 'bn' ? 'মাসিক ছুটি ও অনুপস্থিতি' : 'Month Leaves & Offs'}
-              </p>
-              <p className="text-base font-extrabold text-slate-900 dark:text-white tabular-nums">
-                {formatNumber(
-                  leaveReport.monthlySummary.approvedLeaveDays +
-                    leaveReport.monthlySummary.weeklyHolidays +
-                    leaveReport.monthlySummary.publicHolidays,
-                  lang
-                )}{' '}
-                {lang === 'bn' ? 'দিন ছুটি' : 'days off'}
-              </p>
-              <p className="text-[11px] text-rose-600 dark:text-rose-400 font-semibold">
-                {lang === 'bn'
-                  ? `অনুপস্থিত: ${formatNumber(leaveReport.monthlySummary.absentDays, lang)} দিন`
-                  : `Absent: ${leaveReport.monthlySummary.absentDays} days`}
-              </p>
-            </div>
-          </div>
-
-          {/* Leave & Offs Pie Chart ("রিপোর্ট অ্যানালিটিক্স") */}
-          <AttendancePieChartCard
-            titleBn="রিপোর্ট অ্যানালিটিক্স · ছুটি ও বন্ধ"
-            titleEn="Report Analytics · Leave & Offs"
-            selectedMonth={selectedMonth}
-            lang={lang}
-            slices={reportLeaveSlices}
-            totalTrackedDays={reportLeaveTotalDays}
-            attendanceRatePct={reportLeaveOffPct}
-            centerLabelBn="বৈধ ছুটি"
-            centerLabelEn="Paid Offs"
-            latestPopulatedAttendanceMonth={latestPopulatedMonth}
-            onSelectMonth={setSelectedMonth}
-            onActionClick={() => openAttendanceModalForDate()}
-            actionLabelBn="ছুটি যোগ করুন"
-            actionLabelEn="Log Leave"
-            onSeedSampleData={
-              !isReadOnlyDemo && !isProductionEnvironment
-                ? () => void seedSampleDemoData()
-                : undefined
-            }
-            dataTestId="reports-leave-pie-card"
-          />
-
-          <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3">
-            <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
-              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                {lang === 'bn' ? 'মাসিক ছুটি ও অনুপস্থিতির বিবরণ' : 'Monthly Leave & Absence Breakdown'}
-              </h2>
-              <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                {formatNumber(leaveReport.rows.length, lang)} {lang === 'bn' ? 'দিন' : 'entries'}
-              </span>
-            </div>
-
-            {leaveReport.rows.length === 0 ? (
-              <p className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
-                {lang === 'bn'
-                  ? 'এই মাসে কোনো ছুটি বা অনুপস্থিতির রেকর্ড নেই।'
-                  : 'No leave, holiday, or absence records in this month.'}
-              </p>
-            ) : (
-              <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                {leaveReport.rows.map((item) => (
-                  <div
-                    key={item.date}
-                    onClick={() => openAttendanceModalForDate(item.date)}
-                    className="py-3 flex items-center justify-between gap-3 cursor-pointer hover:bg-slate-50/70 dark:hover:bg-slate-800/40 rounded-lg px-1 transition-colors"
-                  >
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
-                          {item.dateLabel}
-                        </span>
-                        <span
-                          className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${
-                            STATUS_BADGE_CLASSES[item.status]
-                          }`}
-                        >
-                          {lang === 'bn' ? item.typeLabelBn : item.typeLabelEn}
-                        </span>
+                  <div className="ss-kpi-grid-4">
+                    {earningsSlices.map((s) => (
+                      <div
+                        key={s.key}
+                        className="rounded-[16px] p-3 bg-[#FFFBF2] dark:bg-slate-800/70 border border-[#D1FAE5] dark:border-slate-700 space-y-1"
+                      >
+                        <p className="text-[13px] font-medium text-[#374151] dark:text-slate-300 flex items-center gap-1.5">
+                          <span
+                            className="w-2.5 h-2.5 rounded-full shrink-0"
+                            style={{ backgroundColor: s.color }}
+                          />
+                          <span className="truncate">{s.label}</span>
+                        </p>
+                        <p className="text-[16px] font-extrabold text-[#1F2937] dark:text-white tabular-nums">
+                          {formatBDT(s.value, lang)}
+                        </p>
+                        <p className="text-[13px] font-bold text-[#059669] dark:text-emerald-400 tabular-nums">
+                          {fmtNum(s.percent)}%
+                        </p>
                       </div>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                        {lang === 'bn' ? item.categoryLabelBn : item.categoryLabelEn}
-                        {item.notes ? ` · ${item.notes}` : ''}
-                      </p>
-                    </div>
-                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                    ))}
                   </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
+                </div>
+              )}
 
-      {/* TAB 3: SALARY REPORT ("বেতন রিপোর্ট") */}
-      {activeTab === 'salary' && (
-        <div data-testid="salary-report-section" className="space-y-4">
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
-            <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl p-3.5 space-y-1">
-              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                {lang === 'bn' ? 'নিট প্রাপ্য বেতন' : 'Est. Net Payable'}
-              </p>
-              <p className="text-base sm:text-lg font-extrabold text-emerald-700 dark:text-emerald-300 tabular-nums">
-                {formatBDT(salaryReport.estimatedNetPayable, lang)}
-              </p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {lang === 'bn'
-                  ? `উপস্থিত ${formatNumber(salaryReport.workedDays, lang)} দিন · অনুপস্থিত ${formatNumber(salaryReport.absentDays, lang)} দিন`
-                  : `${salaryReport.workedDays} worked · ${salaryReport.absentDays} absent`}
-              </p>
-            </div>
-
-            <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl p-3.5 space-y-1">
-              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                {lang === 'bn' ? 'ওভারটাইম আয়' : 'Overtime Earnings'}
-              </p>
-              <p className="text-base sm:text-lg font-extrabold text-amber-700 dark:text-amber-300 tabular-nums">
-                {formatBDT(salaryReport.overtimeEarnings, lang)}
-              </p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {formatNumber(salaryReport.overtimeHours, lang, 1)}{' '}
-                {lang === 'bn' ? 'ঘণ্টা' : 'hrs'} · {formatBDT(salaryReport.overtimeHourlyRate, lang)}/
-                {lang === 'bn' ? 'ঘ.' : 'hr'}
-              </p>
-            </div>
-
-            <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl p-3.5 space-y-1">
-              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                {lang === 'bn' ? 'মোট প্রাপ্ত বেতন' : 'Total Received'}
-              </p>
-              <p className="text-base sm:text-lg font-extrabold text-sky-700 dark:text-sky-300 tabular-nums">
-                {formatBDT(salaryReport.totalReceived, lang)}
-              </p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {salaryReport.paymentStatus === 'paid'
-                  ? lang === 'bn'
-                    ? 'সম্পূর্ণ পরিশোধিত'
-                    : 'Fully Paid'
-                  : salaryReport.paymentStatus === 'partial'
-                  ? lang === 'bn'
-                    ? 'আংশিক পরিশোধিত'
-                    : 'Partially Paid'
-                  : lang === 'bn'
-                  ? 'অপরিশোধিত'
-                  : 'Unpaid'}
-              </p>
-            </div>
-
-            <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl p-3.5 space-y-1">
-              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                {lang === 'bn' ? 'বকেয়া বেতন' : 'Outstanding'}
-              </p>
-              <p className="text-base sm:text-lg font-extrabold text-rose-700 dark:text-rose-300 tabular-nums">
-                {formatBDT(salaryReport.outstandingBalance, lang)}
-              </p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {salaryReport.attendanceBonusEligible
-                  ? lang === 'bn'
-                    ? 'হাজিরা বোনাস বহাল'
-                    : 'Attendance bonus kept'
-                  : lang === 'bn'
-                  ? 'হাজিরা বোনাস বাতিল'
-                  : 'Bonus missed'}
-              </p>
-            </div>
-          </div>
-
-          {/* Salary Mix Pie Chart ("রিপোর্ট অ্যানালিটিক্স") */}
-          <SalaryMixPieChartCard
-            titleBn="রিপোর্ট অ্যানালিটিক্স · বেতন ও ভাতা"
-            titleEn="Report Analytics · Salary Mix"
-            lang={lang}
-            slices={reportSalarySlices}
-            dataTestId="reports-salary-pie-card"
-          />
-
-          <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3">
-            <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
-              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <Banknote className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-                <span>{lang === 'bn' ? 'মাসিক বেতন ও ভাতার বিবরণী' : 'Salary & Allowance Breakdown'}</span>
-              </h2>
-              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                {formatMonthLabel(selectedMonth, lang)}
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs sm:text-sm">
-              <div className="space-y-2">
-                {[
-                  { labelBn: 'মূল বেতন (Basic)', labelEn: 'Basic Salary', val: salaryReport.basicSalary },
-                  { labelBn: 'বাড়ি ভাড়া ভাতা', labelEn: 'House Rent', val: salaryReport.houseRentAllowance },
-                  { labelBn: 'চিকিৎসা ভাতা', labelEn: 'Medical Allowance', val: salaryReport.medicalAllowance },
-                  { labelBn: 'যাতায়াত ভাতা', labelEn: 'Transport Allowance', val: salaryReport.transportAllowance },
-                  { labelBn: 'খাদ্য ভাতা', labelEn: 'Food Allowance', val: salaryReport.foodAllowance },
-                ].map((item) => (
-                  <div
-                    key={item.labelEn}
-                    className="flex items-center justify-between py-1.5 border-b border-slate-100 dark:border-slate-800/70"
-                  >
-                    <span className="text-slate-600 dark:text-slate-300">
-                      {lang === 'bn' ? item.labelBn : item.labelEn}
-                    </span>
-                    <span className="font-bold text-slate-900 dark:text-white tabular-nums">
-                      {formatBDT(item.val, lang)}
-                    </span>
-                  </div>
-                ))}
-              </div>
-
-              <div className="space-y-2">
-                {[
-                  {
-                    labelBn: 'হাজিরা বোনাস',
-                    labelEn: 'Attendance Bonus',
-                    val: salaryReport.attendanceBonus,
-                    tone: 'text-emerald-700 dark:text-emerald-400',
-                  },
-                  {
-                    labelBn: 'ওভারটাইম আয়',
-                    labelEn: 'Overtime Pay',
-                    val: salaryReport.overtimeEarnings,
-                    tone: 'text-amber-700 dark:text-amber-400',
-                  },
-                  {
-                    labelBn: 'উৎসব ও অন্যান্য ভাতা',
-                    labelEn: 'Festival & Other',
-                    val: salaryReport.festivalBonus + salaryReport.otherAllowances,
-                    tone: 'text-slate-900 dark:text-white',
-                  },
-                  {
-                    labelBn: 'মোট কর্তন (অগ্রিম/অনুপস্থিতি)',
-                    labelEn: 'Total Deductions',
-                    val: -salaryReport.totalDeductions,
-                    tone: 'text-rose-700 dark:text-rose-400',
-                  },
-                ].map((item) => (
-                  <div
-                    key={item.labelEn}
-                    className="flex items-center justify-between py-1.5 border-b border-slate-100 dark:border-slate-800/70"
-                  >
-                    <span className="text-slate-600 dark:text-slate-300">
-                      {lang === 'bn' ? item.labelBn : item.labelEn}
-                    </span>
-                    <span className={`font-bold tabular-nums ${item.tone}`}>
-                      {item.val < 0 ? `- ${formatBDT(Math.abs(item.val), lang)}` : formatBDT(item.val, lang)}
-                    </span>
-                  </div>
-                ))}
-                <div className="flex items-center justify-between pt-2">
-                  <span className="font-extrabold text-slate-900 dark:text-white">
-                    {lang === 'bn' ? 'হিসাবকৃত নিট বেতন' : 'Estimated Net Salary'}
+              {activeHero.deductions > 0 && (
+                <div className="flex items-center justify-between gap-2 px-4 py-3 rounded-[16px] bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 text-[14px]">
+                  <span className="font-semibold text-[#374151] dark:text-slate-200">
+                    {isBn ? 'মোট কর্তন' : 'Total Deductions'}
                   </span>
-                  <span className="text-base font-extrabold text-emerald-700 dark:text-emerald-300 tabular-nums">
-                    {formatBDT(salaryReport.estimatedNetPayable, lang)}
+                  <span className="font-bold text-[#DC2626] dark:text-red-300 tabular-nums">
+                    -{formatBDT(activeHero.deductions, lang)}
                   </span>
                 </div>
+              )}
+            </section>
+          )}
+
+          {/* Monthly Bars Chart (Year View) */}
+          {periodMode === 'this_year' && !isLoading && (
+            <section
+              data-testid="reports-year-bars-card"
+              className="rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_4px_20px_rgba(6,78,59,0.04)] space-y-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-[16px] font-bold text-[#064E3B] dark:text-white">
+                  {isBn
+                    ? `${fmtNum(activeYear)} সালের মাসভিত্তিক আয়`
+                    : `${activeYear} Monthly Earnings`}
+                </h2>
+                {yearSummary.hasRealData && (
+                  <span className="text-[13px] text-slate-500 dark:text-slate-400">
+                    {isBn ? 'বার ট্যাপ করে বিবরণ দেখুন' : 'Tap bar for details'}
+                  </span>
+                )}
               </div>
+
+              {!yearSummary.hasRealData ? (
+                <div
+                  data-testid="reports-year-bars-empty"
+                  className="rounded-[18px] p-6 bg-[#FFFBF2] dark:bg-slate-800/70 border border-dashed border-[#A7F3D0] dark:border-slate-700 text-center space-y-1.5"
+                >
+                  <p className="text-base font-bold text-[#1F2937] dark:text-white">
+                    {isBn ? 'তথ্য নেই' : 'No data'}
+                  </p>
+                  <p className="text-sm text-[#374151] dark:text-slate-300">
+                    {isBn
+                      ? `${fmtNum(activeYear)} সালে এখনো কোনো সংরক্ষিত আয়ের তথ্য নেই।`
+                      : `No recorded earnings yet for ${activeYear}.`}
+                  </p>
+                </div>
+              ) : (
+                <div className="ss-table-scroll pb-2 -mx-1 px-1">
+                  <div className="grid grid-cols-12 gap-2 min-w-[600px] lg:min-w-0 items-end pt-4">
+                    {yearSummary.months.map((m) => {
+                      const isSelected = selectedBarMonth === m.month;
+                      const heightPct = m.hasRealData
+                        ? Math.max(10, Math.round((m.netEarned / maxYearBarVal) * 100))
+                        : 0;
+                      return (
+                        <div key={m.month} className="flex flex-col items-center gap-1.5">
+                          {m.hasRealData ? (
+                            <button
+                              type="button"
+                              data-testid={`reports-bar-${m.month}`}
+                              onClick={() =>
+                                setSelectedBarMonth((prev) => (prev === m.month ? null : m.month))
+                              }
+                              aria-label={`${formatMonthLabel(m.month, lang)}: ${formatBDT(m.netEarned, lang)}`}
+                              className="w-full h-[148px] flex flex-col justify-end items-center group cursor-pointer focus:outline-none"
+                            >
+                              <div
+                                className={`w-full max-w-[38px] rounded-t-[10px] transition-all duration-500 ${
+                                  isSelected
+                                    ? 'bg-[#F59E0B]'
+                                    : 'bg-[#059669] group-hover:bg-[#064E3B] dark:bg-emerald-500'
+                                }`}
+                                style={{
+                                  height: chartMounted ? `${heightPct}%` : '4%',
+                                }}
+                              />
+                            </button>
+                          ) : (
+                            <div
+                              data-testid={`reports-bar-empty-${m.month}`}
+                              className="w-full h-[148px] flex flex-col justify-end items-center"
+                            >
+                              <div className="w-full max-w-[38px] h-[54px] rounded-[10px] border border-dashed border-slate-300 dark:border-slate-700 bg-[#FFFBF2] dark:bg-slate-800/50 flex items-center justify-center p-1">
+                                <span className="text-[11px] leading-tight text-center text-[#374151] dark:text-slate-400">
+                                  {isBn ? 'তথ্য নেই' : 'No data'}
+                                </span>
+                              </div>
+                            </div>
+                          )}
+
+                          <span
+                            className={`text-[13px] font-semibold ${
+                              isSelected
+                                ? 'text-[#B45309] dark:text-amber-300'
+                                : 'text-[#374151] dark:text-slate-300'
+                            }`}
+                          >
+                            {getShortMonthLabel(m.month, lang)}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {selectedBarSnap && selectedBarSnap.hasRealData && (
+                <div
+                  data-testid="reports-bar-detail"
+                  className="rounded-[18px] p-4 bg-[#FFFBF2] dark:bg-slate-800/80 border border-[#A7F3D0] dark:border-emerald-800 space-y-2 wow-fade-rise"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-[15px] font-bold text-[#064E3B] dark:text-emerald-300">
+                      {formatMonthLabel(selectedBarSnap.month, lang)}
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedBarMonth(null)}
+                      aria-label={isBn ? 'বিবরণ বন্ধ করুন' : 'Close detail'}
+                      className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl hover:bg-black/5 cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[14px] tabular-nums">
+                    <div>
+                      <p className="text-[#374151] dark:text-slate-400">{isBn ? 'নিট আয়' : 'Net Earned'}</p>
+                      <p className="font-bold text-[#064E3B] dark:text-emerald-300">
+                        {formatBDT(selectedBarSnap.netEarned, lang)}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[#374151] dark:text-slate-400">{isBn ? 'গৃহীত' : 'Received'}</p>
+                      <p className="font-bold">{formatBDT(selectedBarSnap.totalReceived, lang)}</p>
+                    </div>
+                    <div>
+                      <p className="text-[#374151] dark:text-slate-400">{isBn ? 'বাকি' : 'Due'}</p>
+                      <p className="font-bold">{formatBDT(selectedBarSnap.outstandingBalance, lang)}</p>
+                    </div>
+                    <div>
+                      <p className="text-[#374151] dark:text-slate-400">{isBn ? 'উপস্থিত' : 'Present'}</p>
+                      <p className="font-bold">
+                        {isBn
+                          ? `${fmtNum(selectedBarSnap.presentDays)} দিন`
+                          : `${selectedBarSnap.presentDays} d`}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[#374151] dark:text-slate-400">{isBn ? 'ওভারটাইম' : 'Overtime'}</p>
+                      <p className="font-bold">
+                        {isBn
+                          ? `${fmtNum(selectedBarSnap.overtimeHours)} ঘণ্টা`
+                          : `${selectedBarSnap.overtimeHours} hrs`}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[#374151] dark:text-slate-400">{isBn ? 'কর্তন' : 'Deductions'}</p>
+                      <p className="font-bold text-[#DC2626] dark:text-red-300">
+                        {formatBDT(selectedBarSnap.totalDeductions, lang)}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* Smart Month Comparison + Year-in-Review Share Card */}
+          {!isLoading && (
+            <div
+              className={
+                periodMode === 'this_month' || periodMode === 'last_month'
+                  ? 'grid grid-cols-1 lg:grid-cols-2 gap-[14px] items-stretch'
+                  : ''
+              }
+            >
+              {(periodMode === 'this_month' || periodMode === 'last_month') && (
+                <section
+                  data-testid="reports-comparison-card"
+                  className="rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_4px_20px_rgba(6,78,59,0.04)] space-y-3"
+                >
+                  <h2 className="text-[16px] font-bold text-[#064E3B] dark:text-white flex items-center gap-2">
+                    <Calendar className="w-5 h-5 text-[#059669]" aria-hidden="true" />
+                    <span>
+                      {isBn
+                        ? `আগের মাসের সাথে তুলনা (${formatMonthLabel(comparison.previousMonth, 'bn')})`
+                        : `Comparison vs ${formatMonthLabel(comparison.previousMonth, 'en')}`}
+                    </span>
+                  </h2>
+
+                  {!comparison.hasPreviousData || !comparison.hasCurrentData || !comparison.netEarned ? (
+                    <div data-testid="reports-comparison-empty" className="space-y-3 py-1">
+                      <p className="text-[14px] text-[#374151] dark:text-slate-300">
+                        {isBn
+                          ? 'তুলনা করার জন্য আগের মাসের বাস্তব তথ্য নেই।'
+                          : 'No real data from the previous month to compare yet.'}
+                      </p>
+                      {onOpenAttendance && (
+                        <button
+                          type="button"
+                          data-testid="reports-add-prev-month-btn"
+                          onClick={() => onOpenAttendance(`${comparison.previousMonth}-01`)}
+                          className="min-h-[44px] px-4 rounded-[14px] bg-[#ECFDF5] hover:bg-[#D1FAE5] dark:bg-emerald-950/60 border border-[#059669] text-[#064E3B] dark:text-emerald-200 text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+                        >
+                          <span>
+                            {isBn ? 'আগের মাসের ডেটা যোগ করুন' : 'Add previous month data'}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-[#ECFDF5] dark:divide-slate-800">
+                      <div className="py-2.5 flex items-center justify-between gap-3">
+                        <div>
+                          <p className="text-[14px] font-semibold text-[#1F2937] dark:text-white">
+                            {isBn ? 'নিট আয়' : 'Net Earned'}
+                          </p>
+                          <p className="text-[13px] text-[#374151] dark:text-slate-300 tabular-nums">
+                            {formatBDT(comparison.netEarned.previous, lang)} →{' '}
+                            {formatBDT(comparison.netEarned.current, lang)}
+                          </p>
+                        </div>
+                        {renderDeltaBadge(
+                          comparison.netEarned,
+                          formatBDT(Math.abs(comparison.netEarned.diff), lang)
+                        )}
+                      </div>
+
+                      {comparison.overtimeHours && (
+                        <div className="py-2.5 flex items-center justify-between gap-3">
+                          <div>
+                            <p className="text-[14px] font-semibold text-[#1F2937] dark:text-white">
+                              {isBn ? 'ওভারটাইম' : 'Overtime'}
+                            </p>
+                            <p className="text-[13px] text-[#374151] dark:text-slate-300 tabular-nums">
+                              {fmtNum(comparison.overtimeHours.previous)} →{' '}
+                              {fmtNum(comparison.overtimeHours.current)} {isBn ? 'ঘণ্টা' : 'hrs'}
+                            </p>
+                          </div>
+                          {renderDeltaBadge(
+                            comparison.overtimeHours,
+                            isBn
+                              ? `${fmtNum(Math.abs(comparison.overtimeHours.diff))} ঘণ্টা`
+                              : `${Math.abs(comparison.overtimeHours.diff)} hrs`
+                          )}
+                        </div>
+                      )}
+
+                      {comparison.presentDays && (
+                        <div className="py-2.5 flex items-center justify-between gap-3">
+                          <div>
+                            <p className="text-[14px] font-semibold text-[#1F2937] dark:text-white">
+                              {isBn ? 'উপস্থিত দিন' : 'Present Days'}
+                            </p>
+                            <p className="text-[13px] text-[#374151] dark:text-slate-300 tabular-nums">
+                              {fmtNum(comparison.presentDays.previous)} →{' '}
+                              {fmtNum(comparison.presentDays.current)} {isBn ? 'দিন' : 'd'}
+                            </p>
+                          </div>
+                          {renderDeltaBadge(
+                            comparison.presentDays,
+                            isBn
+                              ? `${fmtNum(Math.abs(comparison.presentDays.diff))} দিন`
+                              : `${Math.abs(comparison.presentDays.diff)} d`
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </section>
+              )}
+
+              {/* Year-in-Review + Best Performance Month Card */}
+              <section
+                data-testid="reports-year-review-section"
+                className="rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_4px_20px_rgba(6,78,59,0.04)] space-y-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-[16px] font-bold text-[#064E3B] dark:text-white flex items-center gap-2">
+                    <Sparkles className="w-5 h-5 text-[#F59E0B]" aria-hidden="true" />
+                    <span>
+                      {isBn
+                        ? `${fmtNum(activeYear)} সালের সারাংশ কার্ড`
+                        : `${activeYear} Year-in-Review Card`}
+                    </span>
+                  </h2>
+                  {bestPerformanceMonth && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-[11px] font-bold text-amber-800 dark:text-amber-300">
+                      <Award className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>
+                        {isBn ? 'সেরা: ' : 'Best: '}
+                        {formatMonthLabel(bestPerformanceMonth.monthISO, lang)}
+                      </span>
+                    </span>
+                  )}
+                </div>
+
+                {!yearSummary.hasRealData ? (
+                  <p
+                    data-testid="reports-year-review-empty"
+                    className="text-[14px] text-[#374151] dark:text-slate-300"
+                  >
+                    {isBn
+                      ? 'বছর-পর্যালোচনা কার্ড তৈরি করতে পর্যাপ্ত বাস্তব তথ্য নেই।'
+                      : 'Not enough real data yet to generate a year-in-review card.'}
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    <div
+                      data-testid="reports-year-review-card"
+                      className="rounded-[20px] p-4 bg-[#FFFBF2] dark:bg-slate-800/80 border border-[#A7F3D0] dark:border-emerald-800 grid grid-cols-2 sm:grid-cols-4 gap-3"
+                    >
+                      <div>
+                        <p className="text-[13px] text-[#374151] dark:text-slate-300">
+                          {isBn ? 'মোট আয়' : 'Total Earned'}
+                        </p>
+                        <p className="text-[15px] font-extrabold text-[#064E3B] dark:text-emerald-300 tabular-nums">
+                          {formatBDT(yearSummary.totalEarned, lang)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[13px] text-[#374151] dark:text-slate-300">
+                          {isBn ? 'মোট ওটি' : 'Total OT'}
+                        </p>
+                        <p className="text-[15px] font-extrabold text-[#1F2937] dark:text-white tabular-nums">
+                          {isBn
+                            ? `${fmtNum(yearSummary.overtimeHours)} ঘণ্টা`
+                            : `${yearSummary.overtimeHours} hrs`}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[13px] text-[#374151] dark:text-slate-300">
+                          {isBn ? 'মোট উপস্থিত' : 'Present Days'}
+                        </p>
+                        <p className="text-[15px] font-extrabold text-[#1F2937] dark:text-white tabular-nums">
+                          {isBn ? `${fmtNum(yearSummary.presentDays)} দিন` : `${yearSummary.presentDays} d`}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[13px] text-[#374151] dark:text-slate-300 flex items-center gap-1">
+                          <Award className="w-4 h-4 text-[#F59E0B] shrink-0" aria-hidden="true" />
+                          <span>{isBn ? 'সেরা মাস' : 'Best Month'}</span>
+                        </p>
+                        {yearSummary.bestMonth ? (
+                          <p className="text-[14px] font-extrabold text-[#064E3B] dark:text-emerald-300">
+                            {formatMonthLabel(yearSummary.bestMonth.month, lang)}
+                          </p>
+                        ) : (
+                          <p className="text-[13px] text-[#374151] dark:text-slate-400">
+                            {isBn ? 'অন্তত ২টি পূর্ণ মাস দরকার' : 'Needs 2+ full months'}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        disabled={exportState.busy !== null}
+                        onClick={handleShareYearReview}
+                        className="w-full sm:w-auto min-h-[46px] px-5 rounded-[14px] bg-[#064E3B] hover:bg-[#047857] disabled:opacity-60 text-white font-bold text-[14px] inline-flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        <Share2 className="w-4 h-4" aria-hidden="true" />
+                        <span>
+                          {exportState.busy === 'share'
+                            ? isBn
+                              ? 'ছবি তৈরি হচ্ছে...'
+                              : 'Preparing image...'
+                            : isBn
+                              ? 'ছবি হিসেবে শেয়ার করুন'
+                              : 'Share as Image'}
+                        </span>
+                      </button>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {isBn
+                          ? 'কোনো ইমেইল, ফোন নম্বর বা আইডি যুক্ত হয় না।'
+                          : 'No email, phone, or private ID is included.'}
+                      </p>
+                    </div>
+                  </div>
+                )}
+              </section>
             </div>
-          </div>
+          )}
+
+          {/* Restored: Salary Increment / Promotion History (real increment docs only) */}
+          <SalaryIncrementHistoryCard increments={increments} lang={lang} />
+
+          {/* Restored: Recent Activity Pie Breakdown */}
+          {!isLoading && (
+            <RecentActivityPieChartCard
+              selectedMonth={effectiveMonth}
+              lang={lang}
+              analytics={recentActivityAnalytics}
+              onSelectMonth={handleSelectAnalyticsMonth}
+              dataTestId="reports-recent-activity-pie-card"
+            />
+          )}
         </div>
       )}
 
-      {/* QUICK MARK ATTENDANCE MODAL ("হাজিরা দিন") */}
-      {isAttendanceModalOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="mark-attendance-modal-title"
-          data-testid="mark-attendance-modal"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-[2px] p-4 no-print"
-        >
-          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
-              <div>
-                <h2
-                  id="mark-attendance-modal-title"
-                  className="text-base font-bold text-slate-900 dark:text-white"
+      {/* ================================================================= */}
+      {/* TAB 2: ATTENDANCE & LEAVE (হাজিরা ও ছুটি)                         */}
+      {/* ================================================================= */}
+      {activeTab === 'attendance' && (
+        <div className="space-y-[14px]">
+          {periodMode === 'this_month' || periodMode === 'last_month' ? (
+            <AttendanceReportSection
+              report={dailyAttendanceReport}
+              lang={lang}
+              isLoading={isLoading}
+              factoryName={profile.factoryName || undefined}
+              workerName={profile.fullName || undefined}
+              onOpenAttendance={() => onOpenAttendance?.(`${effectiveMonth}-01`)}
+              leaveReportSlot={
+                <section
+                  data-testid="reports-leave-card"
+                  className="rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 space-y-4 h-full"
                 >
-                  {lang === 'bn' ? 'হাজিরা দিন' : 'Mark Attendance'}
-                </h2>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {lang === 'bn'
-                    ? 'তারিখ, ইন-টাইম এবং আউট-টাইম নির্বাচন করুন'
-                    : 'Select date, status, check-in and check-out time'}
-                </p>
-              </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#ECFDF5] dark:border-slate-800">
+                    <h2 className="text-[17px] font-bold text-[#064E3B] dark:text-emerald-300 flex items-center gap-2">
+                      <Calendar className="w-5 h-5 text-[#059669] shrink-0" aria-hidden="true" />
+                      <span>{isBn ? 'ছুটির রিপোর্ট' : 'Leave Report'}</span>
+                    </h2>
+                    <span className="text-[14px] font-medium text-[#374151] dark:text-slate-300">
+                      {formatMonthLabel(effectiveMonth, lang)}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="rounded-[16px] p-3 bg-[#FFFBEB] dark:bg-amber-950/40 border border-[#FDE68A] dark:border-amber-900 space-y-0.5">
+                      <p className="text-[13px] font-medium text-[#374151] dark:text-slate-200">
+                        {isBn ? 'অনুমোদিত ছুটি' : 'Approved Leave'}
+                      </p>
+                      <p className="text-[19px] font-bold text-[#B45309] dark:text-amber-300 tabular-nums">
+                        {isBn
+                          ? `${fmtNum(leaveReport.monthlySummary.approvedLeaveDays)} দিন`
+                          : `${leaveReport.monthlySummary.approvedLeaveDays} d`}
+                      </p>
+                    </div>
+                    <div className="rounded-[16px] p-3 bg-[#EEF2FF] dark:bg-indigo-950/40 border border-[#C7D2FE] dark:border-indigo-900 space-y-0.5">
+                      <p className="text-[13px] font-medium text-[#374151] dark:text-slate-200">
+                        {isBn ? 'সরকারি ছুটি' : 'Public Holiday'}
+                      </p>
+                      <p className="text-[19px] font-bold text-[#3730A3] dark:text-indigo-300 tabular-nums">
+                        {isBn
+                          ? `${fmtNum(leaveReport.monthlySummary.publicHolidays)} দিন`
+                          : `${leaveReport.monthlySummary.publicHolidays} d`}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Annual Statutory Balance (Bangladesh Labour Act baseline: Casual 10, Sick 14, Earned 1/18d) */}
+                  <div className="rounded-[16px] p-3.5 bg-[#FFFBF2] dark:bg-slate-800/70 border border-[#D1FAE5] dark:border-slate-700 space-y-2 text-[14px]">
+                    <p className="font-bold text-[#064E3B] dark:text-emerald-300">
+                      {isBn
+                        ? `বার্ষিক ছুটির হিসাব (${fmtNum(leaveReport.year)})`
+                        : `Annual Leave Balance (${leaveReport.year})`}
+                    </p>
+                    <div className="grid grid-cols-3 gap-2 tabular-nums">
+                      <div>
+                        <p className="text-xs text-[#374151] dark:text-slate-400">
+                          {isBn ? 'নৈমিত্তিক' : 'Casual'}
+                        </p>
+                        <p className="font-bold text-[#1F2937] dark:text-white">
+                          {fmtNum(leaveReport.annualSummary.casualRemaining)}/{fmtNum(leaveReport.annualSummary.casualEntitled)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-xs text-[#374151] dark:text-slate-400">
+                          {isBn ? 'অসুস্থতা' : 'Sick'}
+                        </p>
+                        <p className="font-bold text-[#1F2937] dark:text-white">
+                          {fmtNum(leaveReport.annualSummary.sickRemaining)}/{fmtNum(leaveReport.annualSummary.sickEntitled)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-xs text-[#374151] dark:text-slate-400">
+                          {isBn ? 'অর্জিত (আনু.)' : 'Earned (est.)'}
+                        </p>
+                        <p className="font-bold text-[#1F2937] dark:text-white">
+                          {fmtNum(leaveReport.annualSummary.earnedRemaining)}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {leaveReport.rows.length === 0 ? (
+                    <p
+                      data-testid="reports-leave-empty"
+                      className="text-sm text-[#374151] dark:text-slate-300 py-2"
+                    >
+                      {isBn
+                        ? 'এই মাসে কোনো ছুটি বা অনুপস্থিতির তথ্য নেই।'
+                        : 'No leave or absence records for this month.'}
+                    </p>
+                  ) : (
+                    <div className="max-h-48 overflow-y-auto divide-y divide-[#ECFDF5] dark:divide-slate-800 pr-1">
+                      {leaveReport.rows.slice(0, 12).map((row) => (
+                        <div
+                          key={`${row.date}-${row.status}`}
+                          className="py-2 flex items-center justify-between gap-2 text-sm"
+                        >
+                          <span className="font-semibold text-[#1F2937] dark:text-slate-100 tabular-nums">
+                            {row.dateLabel}
+                          </span>
+                          <span className="text-[#374151] dark:text-slate-300 whitespace-nowrap">
+                            {isBn ? row.categoryLabelBn || row.typeLabelBn : row.categoryLabelEn || row.typeLabelEn}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              }
+            />
+          ) : (
+            <YearOrRangeAttendanceSummaryCard
+              title={
+                periodMode === 'this_year'
+                  ? isBn
+                    ? `${fmtNum(activeYear)} সালের হাজিরা সারাংশ`
+                    : `${activeYear} Attendance Summary`
+                  : isBn
+                  ? 'নির্বাচিত সময়ের হাজিরা সারাংশ'
+                  : 'Selected Range Attendance Summary'
+              }
+              presentDays={activeHero.presentDays}
+              absentDays={activeHero.absentDays}
+              leaveDays={activeHero.leaveDays}
+              weeklyHolidays={activeHero.weeklyHolidays}
+              publicHolidays={activeHero.publicHolidays}
+              otHours={activeHero.otHours}
+              hasRealData={activeHero.hasRealData}
+              lang={lang}
+            />
+          )}
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 3: OT & CASHFLOW (ওটি ও আয়-ব্যয়)                              */}
+      {/* ================================================================= */}
+      {activeTab === 'cashflow' && (
+        <div className="space-y-[14px]">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-[14px] items-stretch">
+            <OvertimeAnalyticsPieCard
+              selectedMonth={effectiveMonth}
+              lang={lang}
+              analytics={overtimePieAnalytics}
+              onSelectMonth={handleSelectAnalyticsMonth}
+              dataTestId="reports-overtime-pie-card"
+            />
+            <ExpenseCashflowAnalyticsCard
+              selectedMonth={effectiveMonth}
+              lang={lang}
+              expenseCategorySlices={homeOverview.expenseCategorySlices}
+              salaryCollectionPct={homeOverview.kpis.salaryCollectionPct}
+              savingsProgressPct={homeOverview.kpis.savingsProgressPct}
+              latestPopulatedExpenseMonth={homeOverview.latestPopulatedExpenseMonth}
+              onSelectMonth={handleSelectAnalyticsMonth}
+              dataTestId="reports-expense-cashflow-card"
+            />
+          </div>
+
+          <ExpenseRentTrendChartCard
+            lang={lang}
+            rentTrend={expenseRentTrend}
+            dataTestId="reports-expense-rent-trend-card"
+          />
+
+          {(periodMode === 'this_month' || periodMode === 'last_month') && (
+            <SmartMonthlySalarySummaryCard report={monthlySalaryReport} lang={lang} />
+          )}
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 4: LOANS & FACTORY (ঋণ ও কারখানা)                             */}
+      {/* ================================================================= */}
+      {activeTab === 'career' && (
+        <div className="space-y-[14px]">
+          <FactoryComparisonChartsCard
+            lang={lang}
+            analytics={factoryComparisonAnalytics}
+            anonymousComparison={anonymousComparisonData}
+            dataTestId="reports-factory-comparison-card"
+          />
+          <LoanPortfolioChartsCard
+            lang={lang}
+            portfolio={loanPortfolioAnalytics}
+            dataTestId="reports-loan-portfolio-card"
+          />
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 5: EXPORTS, BUNDLE & PAYMENTS (এক্সপোর্ট ও বান্ডেল)            */}
+      {/* ================================================================= */}
+      {activeTab === 'export' && (
+        <div className="space-y-[14px]">
+          {/* Export & Share Hub */}
+          <section className="rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_4px_20px_rgba(6,78,59,0.04)] space-y-3">
+            <h2 className="text-[16px] font-bold text-[#064E3B] dark:text-white">
+              {isBn ? 'এক্সপোর্ট ও শেয়ার' : 'Export & Share'}
+            </h2>
+
+            <div className="grid grid-cols-3 gap-2.5">
               <button
                 type="button"
-                aria-label={lang === 'bn' ? 'বন্ধ করুন' : 'Close'}
-                onClick={() => setIsAttendanceModalOpen(false)}
-                className="w-8 h-8 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400 flex items-center justify-center cursor-pointer"
+                data-testid="reports-print-pdf-btn"
+                disabled={exportState.busy !== null || !activeHero.hasRealData}
+                onClick={handleExportPdfReal}
+                className="min-h-[48px] px-3 rounded-[16px] border border-[#059669] bg-[#ECFDF5] dark:bg-emerald-950/50 text-[#064E3B] dark:text-emerald-200 font-bold text-[14px] inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
               >
-                <X className="w-4 h-4" />
+                <Printer className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>{exportState.busy === 'pdf' ? '...' : 'PDF'}</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="reports-export-csv-btn"
+                disabled={exportState.busy !== null || !activeHero.hasRealData}
+                onClick={handleExportCsvReal}
+                className="min-h-[48px] px-3 rounded-[16px] border border-[#059669] bg-[#ECFDF5] dark:bg-emerald-950/50 text-[#064E3B] dark:text-emerald-200 font-bold text-[14px] inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>{exportState.busy === 'csv' ? '...' : 'CSV'}</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="reports-share-btn"
+                disabled={exportState.busy !== null || !yearSummary.hasRealData}
+                onClick={handleShareYearReview}
+                className="min-h-[48px] px-3 rounded-[16px] bg-[#064E3B] hover:bg-[#047857] text-white font-bold text-[14px] inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
+              >
+                <Share2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>{exportState.busy === 'share' ? '...' : isBn ? 'শেয়ার' : 'Share'}</span>
               </button>
             </div>
 
-            <form onSubmit={handleSaveAttendanceFromModal} className="p-5 space-y-4">
-              <div className="p-3 rounded-xl bg-sky-50/90 dark:bg-sky-950/40 border border-sky-200/80 dark:border-sky-800/70 flex items-start gap-2.5 text-xs text-sky-900 dark:text-sky-200 leading-relaxed">
-                <Info className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
-                <span>
-                  {lang === 'bn'
-                    ? 'সঠিক হাজিরা দেওয়ার জন্য তারিখ এবং সময় নির্বাচন করুন। ইন-টাইম এবং আউট-টাইম সঠিকভাবে দিন।'
-                    : 'Select accurate date and check-in / check-out times so your monthly attendance report stays up to date.'}
-                </span>
-              </div>
+            {!activeHero.hasRealData && (
+              <p
+                data-testid="reports-export-disabled-note"
+                className="text-sm text-[#374151] dark:text-slate-300 bg-[#FFFBF2] dark:bg-slate-800/70 border border-[#D1FAE5] dark:border-slate-700 rounded-[14px] px-3.5 py-2.5"
+              >
+                {isBn
+                  ? 'এই সময়কালে কোনো সংরক্ষিত তথ্য না থাকায় PDF, CSV ও শেয়ার বন্ধ রাখা হয়েছে।'
+                  : 'PDF, CSV, and Share are disabled because there are no saved records for this period.'}
+              </p>
+            )}
+          </section>
 
-              {isReadOnlyDemo && (
-                <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/80 text-[11px] font-semibold text-amber-900 dark:text-amber-200 flex items-center gap-2">
-                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+          {/* Payslip Bundle Generator */}
+          {!isLoading && (
+            <section
+              data-testid="reports-bundle-section"
+              className="rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_4px_20px_rgba(6,78,59,0.04)] space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-[16px] font-bold text-[#064E3B] dark:text-white flex items-center gap-2">
+                  <FileText className="w-5 h-5 text-[#059669]" aria-hidden="true" />
                   <span>
-                    {lang === 'bn'
-                      ? 'ডেমো মোডে পরিবর্তন সংরক্ষণ করা যাবে না।'
-                      : 'Changes are not saved in Demo Mode.'}
+                    {isBn
+                      ? `পে-স্লিপ বান্ডেল (${fmtNum(activeYear)})`
+                      : `Payslip Bundle (${activeYear})`}
                   </span>
+                </h2>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setBundleSelection(
+                        yearSummary.months.filter((m) => m.hasRealData).map((m) => m.month)
+                      )
+                    }
+                    className="min-h-[40px] px-3 rounded-xl border border-[#D1FAE5] dark:border-slate-700 text-[13px] font-bold text-[#064E3B] dark:text-emerald-300 cursor-pointer"
+                  >
+                    {isBn ? 'তথ্যযুক্ত মাস' : 'Recorded'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBundleSelection([])}
+                    className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-[13px] font-bold text-[#374151] dark:text-slate-300 cursor-pointer"
+                  >
+                    {isBn ? 'মুছুন' : 'Clear'}
+                  </button>
                 </div>
-              )}
-
-              {modalError && (
-                <div
-                  role="alert"
-                  className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-300"
-                >
-                  {modalError}
-                </div>
-              )}
-
-              <div>
-                <label
-                  htmlFor="report-modal-date"
-                  className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5"
-                >
-                  {lang === 'bn' ? 'তারিখ নির্বাচন করুন' : 'Select Date'} ({formatDateReadable(modalDate, lang)})
-                </label>
-                <DateInputDMY
-                  id="report-modal-date"
-                  value={modalDate}
-                  max={todayISO}
-                  onChange={(val) => setModalDate(val)}
-                  lang={lang}
-                  className="w-full"
-                />
               </div>
 
-              <div>
-                <span className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                  {lang === 'bn' ? 'উপস্থিতির ধরন' : 'Attendance Status'}
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                {yearSummary.months.map((m) => {
+                  const checked = bundleSelection.includes(m.month);
+                  return (
+                    <button
+                      key={m.month}
+                      type="button"
+                      onClick={() => toggleBundleMonth(m.month)}
+                      aria-pressed={checked}
+                      className={`min-h-[48px] px-2 py-1.5 rounded-[14px] border text-[14px] font-semibold flex flex-col items-center justify-center leading-tight transition-colors cursor-pointer ${
+                        checked
+                          ? 'bg-[#064E3B] border-[#064E3B] text-white dark:bg-emerald-600 dark:border-emerald-600'
+                          : 'bg-[#FFFBF2] border-[#D1FAE5] text-[#374151] dark:bg-slate-800 dark:border-slate-700 dark:text-slate-200'
+                      }`}
+                    >
+                      <span>{getShortMonthLabel(m.month, lang)}</span>
+                      {!m.hasRealData && (
+                        <span
+                          className={`text-[11px] font-normal ${
+                            checked ? 'text-emerald-100' : 'text-[#374151] dark:text-slate-400'
+                          }`}
+                        >
+                          {isBn ? 'তথ্য নেই' : 'No data'}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                disabled={exportState.busy !== null || bundleSelection.length === 0}
+                onClick={handleGenerateBundlePdf}
+                className="w-full sm:w-auto min-h-[48px] px-5 rounded-[16px] bg-[#064E3B] hover:bg-[#047857] disabled:opacity-60 text-white font-bold text-[14px] inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Download className="w-4 h-4" aria-hidden="true" />
+                <span>
+                  {exportState.busy === 'bundle'
+                    ? isBn
+                      ? 'বান্ডেল তৈরি হচ্ছে...'
+                      : 'Building bundle...'
+                    : isBn
+                      ? `${fmtNum(bundleSelection.length)} মাসের PDF বান্ডেল তৈরি করুন`
+                      : `Generate PDF Bundle (${bundleSelection.length})`}
                 </span>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {QUICK_STATUS_OPTIONS.map((st) => {
-                    const active = modalStatus === st.id;
-                    return (
-                      <button
-                        key={st.id}
-                        type="button"
-                        data-testid={`modal-status-${st.id}`}
-                        onClick={() => setModalStatus(st.id)}
-                        className={`min-h-[36px] px-2 py-1.5 rounded-xl text-[11px] font-bold border transition-colors cursor-pointer ${
-                          active
-                            ? 'bg-emerald-700 text-white border-emerald-700'
-                            : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
-                        }`}
-                      >
-                        {lang === 'bn' ? st.bn : st.en}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+              </button>
+            </section>
+          )}
 
-              {modalStatus === 'approved_leave' && (
-                <div>
-                  <label
-                    htmlFor="report-modal-leave-cat"
-                    className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5"
-                  >
-                    {lang === 'bn' ? 'ছুটির ধরন' : 'Leave Category'}
-                  </label>
-                  <select
-                    id="report-modal-leave-cat"
-                    value={modalLeaveCat}
-                    onChange={(e) => setModalLeaveCat(e.target.value as LeaveCategory)}
-                    className="w-full h-[42px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white"
-                  >
-                    {LEAVE_CAT_OPTIONS.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {lang === 'bn' ? c.bn : c.en}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
-              {(modalStatus === 'present' || modalStatus === 'late') && (
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label
-                      htmlFor="report-modal-in-time"
-                      className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1"
-                    >
-                      {lang === 'bn' ? 'সিলেক্ট ইন-টাইম' : 'Check-in Time'}
-                    </label>
-                    <input
-                      id="report-modal-in-time"
-                      type="time"
-                      value={modalInTime}
-                      onChange={(e) => setModalInTime(e.target.value)}
-                      className="w-full h-[42px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white"
-                    />
-                    <span className="text-[10px] text-slate-400 mt-0.5 block tabular-nums">
-                      {formatTime12h(modalInTime)}
-                    </span>
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="report-modal-out-time"
-                      className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1"
-                    >
-                      {lang === 'bn' ? 'সিলেক্ট আউট-টাইম' : 'Check-out Time'}
-                    </label>
-                    <input
-                      id="report-modal-out-time"
-                      type="time"
-                      value={modalOutTime}
-                      onChange={(e) => setModalOutTime(e.target.value)}
-                      className="w-full h-[42px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white"
-                    />
-                    <span className="text-[10px] text-slate-400 mt-0.5 block tabular-nums">
-                      {formatTime12h(modalOutTime)}
-                    </span>
-                  </div>
-                </div>
-              )}
-
-              <div>
-                <label
-                  htmlFor="report-modal-notes"
-                  className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1"
-                >
-                  {lang === 'bn' ? 'নোট (ঐচ্ছিক)' : 'Notes (Optional)'}
-                </label>
-                <input
-                  id="report-modal-notes"
-                  type="text"
-                  value={modalNotes}
-                  onChange={(e) => setModalNotes(e.target.value)}
-                  placeholder={lang === 'bn' ? 'যেমন: নিয়মিত ডিউটি বা ছুটির কারণ...' : 'Optional note...'}
-                  className="w-full h-[42px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
-                />
-              </div>
-
-              <div className="space-y-2 pt-1">
-                <button
-                  type="submit"
-                  disabled={modalSaving}
-                  data-testid="modal-submit-attendance-btn"
-                  className="w-full min-h-[44px] rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-sm font-bold transition-colors cursor-pointer"
-                >
-                  {modalSaving
-                    ? lang === 'bn'
-                      ? 'সংরক্ষণ হচ্ছে...'
-                      : 'Saving...'
-                    : lang === 'bn'
-                    ? 'হাজিরা দিন'
-                    : 'Save Attendance'}
-                </button>
-                <button
-                  type="button"
-                  data-testid="modal-cancel-attendance-btn"
-                  onClick={() => setIsAttendanceModalOpen(false)}
-                  className="w-full min-h-[42px] rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold transition-colors cursor-pointer"
-                >
-                  {lang === 'bn' ? 'বাতিল করুন' : 'Cancel'}
-                </button>
-              </div>
-            </form>
-          </div>
+          {/* Recorded Payments Ledger for Active Period */}
+          <PeriodPaymentsLedgerCard
+            payments={activePeriodPayments}
+            periodLabel={activeHero.label}
+            lang={lang}
+          />
         </div>
       )}
-    </section>
+    </div>
   );
 };

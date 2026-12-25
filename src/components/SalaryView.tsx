@@ -964,10 +964,15 @@ export const SalaryView: React.FC = () => {
               </p>
             </div>
 
-            {/* Month Selector Pill */}
+            {/* Read-only active month label on desktop (controlled from single top header selector) */}
+            <span className="hidden lg:inline-flex items-center px-3.5 py-1.5 rounded-full bg-white/15 border border-white/25 text-xs font-bold text-white whitespace-nowrap">
+              {formatMonthLabel(selectedMonth, lang)}
+            </span>
+
+            {/* Month Selector Pill (mobile/tablet only) */}
             <div
               data-testid="salary-month-pill"
-              className="inline-flex items-center rounded-full bg-white/15 border border-white/25 p-1 backdrop-blur-xs"
+              className="lg:hidden inline-flex items-center rounded-full bg-white/15 border border-white/25 p-1 backdrop-blur-xs"
             >
               <button
                 type="button"
@@ -1058,6 +1063,8 @@ export const SalaryView: React.FC = () => {
         </div>
       </section>
 
+      {/* Row 1 Desktop: Breakdown + Received */}
+      <div className="ss-split-main">
       {/* 2. Breakdown Card (ONCE — Locked until Edit, never triggers cloud sync while typing) */}
       <section
         data-testid="salary-breakdown-card"
@@ -1842,7 +1849,10 @@ export const SalaryView: React.FC = () => {
           </>
         )}
       </section>
+      </div>
 
+      {/* Row 2 Desktop: Payslip Checker + Increment Tracker */}
+      <div className="ss-split-even">
       {/* 4. Payslip Checker (Collapsible, Collapsed by Default — Manual Entry Only) */}
       <section
         data-testid="salary-payslip-checker-card"
@@ -1929,9 +1939,9 @@ export const SalaryView: React.FC = () => {
             </div>
 
             {/* Live Line-by-Line Comparison Table */}
-            <div className="rounded-2xl border border-[#D1FAE5] dark:border-slate-800 overflow-hidden">
+            <div className="rounded-2xl border border-[#D1FAE5] dark:border-slate-800 overflow-auto max-h-[420px]">
               <table className="w-full text-left text-sm">
-                <thead className="bg-[#FFFBF2] dark:bg-slate-800 text-slate-900 dark:text-white font-extrabold border-b border-[#D1FAE5] dark:border-slate-700">
+                <thead className="sticky top-0 z-10 bg-[#FFFBF2] dark:bg-slate-800 text-slate-900 dark:text-white font-extrabold border-b border-[#D1FAE5] dark:border-slate-700">
                   <tr>
                     <th className="p-3">{lang === 'bn' ? 'খাত' : 'Item'}</th>
                     <th className="p-3 text-right">{lang === 'bn' ? 'পে-স্লিপ' : 'Slip'}</th>
@@ -2274,7 +2284,10 @@ export const SalaryView: React.FC = () => {
           </div>
         )}
       </section>
+      </div>
 
+      {/* Row 3 Desktop: Year Summary + Payslip & Reports */}
+      <div className="ss-split-main">
       {/* 6. Year Summary (Collapsible, Collapsed by Default — Real Data Only) */}
       <section
         data-testid="salary-year-summary-card"
@@ -2380,9 +2393,9 @@ export const SalaryView: React.FC = () => {
             )}
 
             {/* 12-Month Table (Real Data Only, Empty -> "ডেটা নেই") */}
-            <div className="rounded-2xl border border-[#D1FAE5] dark:border-slate-800 overflow-hidden">
+            <div className="rounded-2xl border border-[#D1FAE5] dark:border-slate-800 overflow-auto max-h-[420px]">
               <table className="w-full text-left text-sm">
-                <thead className="bg-[#FFFBF2] dark:bg-slate-800 text-slate-900 dark:text-white font-extrabold border-b border-[#D1FAE5] dark:border-slate-700">
+                <thead className="sticky top-0 z-10 bg-[#FFFBF2] dark:bg-slate-800 text-slate-900 dark:text-white font-extrabold border-b border-[#D1FAE5] dark:border-slate-700">
                   <tr>
                     <th className="p-3">{lang === 'bn' ? 'মাস' : 'Month'}</th>
                     <th className="p-3 text-right">{lang === 'bn' ? 'অর্জিত' : 'Earned'}</th>
@@ -2421,172 +2434,63 @@ export const SalaryView: React.FC = () => {
         )}
       </section>
 
-      {/* 7. Reports & Analytics (Collapsible, Collapsed by Default) */}
+      {/* 7. Payslip Print, Family Share & Past Month Entry (full analytics live once in আরও > রিপোর্টসমূহ) */}
       <section
         data-testid="salary-reports-card"
         style={{ animationDelay: '360ms' }}
         className="wow-fade-rise rounded-[24px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_6px_24px_-10px_rgba(6,78,59,0.08)] overflow-hidden no-print"
       >
-        <button
-          type="button"
-          data-testid="reports-analytics-toggle"
-          aria-expanded={isReportsOpen}
-          onClick={() => setIsReportsOpen((v) => !v)}
-          className="w-full min-h-[60px] p-[18px] flex items-center justify-between gap-3 text-left hover:bg-[#FFFBF2] dark:hover:bg-slate-800/50 transition-colors cursor-pointer"
-        >
+        <div className="p-[18px] space-y-3">
           <div className="flex items-center gap-3 min-w-0">
             <span className="w-10 h-10 rounded-2xl bg-[#D1FAE5]/70 dark:bg-emerald-950/70 text-[#064E3B] dark:text-emerald-400 flex items-center justify-center shrink-0">
-              <BarChart3 className="w-5 h-5" />
+              <Printer className="w-5 h-5" />
             </span>
             <div className="min-w-0">
               <h2 className="text-base font-extrabold text-slate-900 dark:text-white truncate">
-                {lang === 'bn' ? 'রিপোর্ট ও বিশ্লেষণ' : 'Reports & Analytics'}
+                {lang === 'bn' ? 'পে-স্লিপ ও শেয়ার' : 'Payslip & Share'}
               </h2>
-              <p className="text-sm font-medium text-slate-700 dark:text-slate-300 truncate">
+              <p className="text-sm font-medium text-slate-600 dark:text-slate-300 truncate">
                 {lang === 'bn'
-                  ? 'পে-স্লিপ প্রিন্ট, শেয়ার, পূর্বের মাস ও ট্রেন্ড গ্রাফ'
-                  : 'Printable payslip, share summary, past month & trend chart'}
+                  ? 'পে-স্লিপ প্রিন্ট, পরিবারে শেয়ার ও পূর্বের মাস যোগ করুন'
+                  : 'Print payslip, share summary & add past month entry'}
               </p>
             </div>
           </div>
-          <ChevronDown
-            className={`w-5 h-5 text-slate-600 dark:text-slate-300 shrink-0 transition-transform duration-200 ${
-              isReportsOpen ? 'rotate-180' : ''
-            }`}
-          />
-        </button>
 
-        {isReportsOpen && (
-          <div
-            data-testid="reports-analytics-body"
-            className="px-[18px] pb-[18px] pt-2 border-t border-slate-100 dark:border-slate-800 space-y-4"
-          >
-            {/* Quick Report Actions */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <button
-                type="button"
-                data-testid="open-payslip-report-btn"
-                onClick={() => setShowPayslipReportModal(true)}
-                className="min-h-[48px] px-4 rounded-2xl bg-gradient-to-r from-[#064E3B] to-[#059669] text-white text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <Printer className="w-4 h-4 shrink-0" />
-                <span>{lang === 'bn' ? 'পে-স্লিপ প্রিন্ট / PDF' : 'Print / PDF Payslip'}</span>
-              </button>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <button
+              type="button"
+              data-testid="open-payslip-report-btn"
+              onClick={() => setShowPayslipReportModal(true)}
+              className="min-h-[48px] px-4 rounded-2xl bg-gradient-to-r from-[#064E3B] to-[#059669] text-white text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+            >
+              <Printer className="w-4 h-4 shrink-0" />
+              <span>{lang === 'bn' ? 'পে-স্লিপ প্রিন্ট / PDF' : 'Print / PDF Payslip'}</span>
+            </button>
 
-              <button
-                type="button"
-                data-testid="salary-family-share-btn"
-                onClick={() => setShowFamilyShareModal(true)}
-                className="min-h-[48px] px-4 rounded-2xl border border-[#D1FAE5] dark:border-slate-700 bg-[#FFFBF2] dark:bg-slate-800 text-sm font-bold text-[#064E3B] dark:text-emerald-300 inline-flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <Share2 className="w-4 h-4 shrink-0" />
-                <span>{lang === 'bn' ? 'পরিবারে শেয়ার' : 'Family Share'}</span>
-              </button>
+            <button
+              type="button"
+              data-testid="salary-family-share-btn"
+              onClick={() => setShowFamilyShareModal(true)}
+              className="min-h-[48px] px-4 rounded-2xl border border-[#D1FAE5] dark:border-slate-700 bg-[#FFFBF2] dark:bg-slate-800 text-sm font-bold text-[#064E3B] dark:text-emerald-300 inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+            >
+              <Share2 className="w-4 h-4 shrink-0" />
+              <span>{lang === 'bn' ? 'পরিবারে শেয়ার' : 'Family Share'}</span>
+            </button>
 
-              <button
-                type="button"
-                data-testid="header-add-past-salary-btn"
-                onClick={() => handleOpenPastMonthModal()}
-                className="min-h-[48px] px-4 rounded-2xl border border-[#D1FAE5] dark:border-slate-700 bg-[#FFFBF2] dark:bg-slate-800 text-sm font-bold text-[#064E3B] dark:text-emerald-300 inline-flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <Plus className="w-4 h-4 shrink-0" />
-                <span>{lang === 'bn' ? 'পূর্বের মাস যোগ' : 'Past Month Entry'}</span>
-              </button>
-            </div>
-
-            {/* Period Toggle & Single Trend Line Chart */}
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                  {lang === 'bn' ? 'বেতন ও ওভারটাইম ট্রেন্ড' : 'Salary & Overtime Trend'}
-                </h3>
-                <div className="inline-flex items-center gap-1 rounded-2xl bg-[#FFFBF2] dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 p-1">
-                  {([3, 6, 12] as const).map((period) => (
-                    <button
-                      key={period}
-                      type="button"
-                      onClick={() => setHistoryPeriodCount(period)}
-                      className={`min-h-[40px] px-3 rounded-xl text-sm font-bold cursor-pointer transition-colors ${
-                        historyPeriodCount === period
-                          ? 'bg-[#064E3B] text-white'
-                          : 'text-slate-700 dark:text-slate-300'
-                      }`}
-                    >
-                      {lang === 'bn' ? `${toBengaliDigits(period)} মাস` : `${period}M`}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="w-full h-60 pt-1">
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={reportTrendData} margin={{ top: 8, right: 12, left: -12, bottom: 4 }}>
-                    <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                    <XAxis dataKey="monthLabel" tick={{ fontSize: 12, fill: '#475569' }} />
-                    <YAxis tick={{ fontSize: 12, fill: '#475569' }} />
-                    <Tooltip
-                      formatter={(value, name) => {
-                        const raw = Array.isArray(value) ? value[0] : value;
-                        return [
-                          formatBDT(Number(raw) || 0, lang),
-                          name === 'netPayable'
-                            ? lang === 'bn'
-                              ? 'নিট প্রাপ্য'
-                              : 'Net Payable'
-                            : name === 'overtimeEarnings'
-                            ? lang === 'bn'
-                              ? 'ওভারটাইম'
-                              : 'Overtime'
-                            : lang === 'bn'
-                            ? 'প্রাপ্ত বেতন'
-                            : 'Received',
-                        ];
-                      }}
-                    />
-                    <Legend
-                      formatter={(val) =>
-                        val === 'netPayable'
-                          ? lang === 'bn'
-                            ? 'নিট প্রাপ্য'
-                            : 'Net Payable'
-                          : val === 'overtimeEarnings'
-                          ? lang === 'bn'
-                            ? 'ওভারটাইম'
-                            : 'Overtime'
-                          : lang === 'bn'
-                          ? 'প্রাপ্ত'
-                          : 'Received'
-                      }
-                    />
-                    <Line
-                      type="monotone"
-                      dataKey="netPayable"
-                      stroke="#059669"
-                      strokeWidth={2.5}
-                      dot={{ r: 3.5, fill: '#059669' }}
-                    />
-                    <Line
-                      type="monotone"
-                      dataKey="overtimeEarnings"
-                      stroke="#F59E0B"
-                      strokeWidth={2}
-                      dot={{ r: 3, fill: '#F59E0B' }}
-                    />
-                    <Line
-                      type="monotone"
-                      dataKey="received"
-                      stroke="#0D9488"
-                      strokeWidth={2}
-                      strokeDasharray="4 4"
-                      dot={{ r: 3, fill: '#0D9488' }}
-                    />
-                  </LineChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
+            <button
+              type="button"
+              data-testid="header-add-past-salary-btn"
+              onClick={() => handleOpenPastMonthModal()}
+              className="min-h-[48px] px-4 rounded-2xl border border-[#D1FAE5] dark:border-slate-700 bg-[#FFFBF2] dark:bg-slate-800 text-sm font-bold text-[#064E3B] dark:text-emerald-300 inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4 shrink-0" />
+              <span>{lang === 'bn' ? 'পূর্বের মাস যোগ' : 'Past Month Entry'}</span>
+            </button>
           </div>
-        )}
+        </div>
       </section>
+      </div>
 
       {/* Printable Payslip Report Modal */}
       {showPayslipReportModal && (
@@ -2696,12 +2600,14 @@ export const SalaryView: React.FC = () => {
                   <span>{lang === 'bn' ? 'অন্যান্য যোগ' : 'Other Additions'}</span>
                   <strong className="tabular-nums">{formatBDT(draftComputed.otherAdditions, lang)}</strong>
                 </div>
-                <div className="p-3 flex justify-between">
-                  <span>{lang === 'bn' ? 'মোট কর্তন' : 'Deductions'}</span>
-                  <strong className="tabular-nums text-[#DC2626]">
-                    - {formatBDT(draftComputed.totalDeductions, lang)}
-                  </strong>
-                </div>
+                {draftComputed.totalDeductions > 0 && (
+                  <div className="p-3 flex justify-between">
+                    <span>{lang === 'bn' ? 'মোট কর্তন' : 'Deductions'}</span>
+                    <strong className="tabular-nums text-[#DC2626]">
+                      - {formatBDT(draftComputed.totalDeductions, lang)}
+                    </strong>
+                  </div>
+                )}
                 <div className="p-3 flex justify-between bg-[#FFFBF2] dark:bg-slate-800/60 font-black text-base">
                   <span>{lang === 'bn' ? 'নিট প্রাপ্য বেতন' : 'Net Payable'}</span>
                   <span className="text-[#064E3B] dark:text-emerald-400 tabular-nums">

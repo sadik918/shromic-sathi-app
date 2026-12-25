@@ -7,6 +7,7 @@ import {
   formatEnvironmentDocumentTitle,
   resolveFirebaseEnvironmentName,
 } from './utils/firebaseEnvironment';
+import { isAdminPortalPathname } from './utils/authSecurityLogic';
 import './index.css';
 
 if (typeof document !== 'undefined') {
@@ -22,14 +23,30 @@ function isResetPasswordPathname(): boolean {
 }
 
 const initialIsResetRoute = isResetPasswordPathname();
+const initialIsAdminRoute =
+  typeof window !== 'undefined' && isAdminPortalPathname(window.location.pathname);
+
 // Start loading the main App module immediately on normal routes (no waterfall),
-// while keeping /reset-password completely isolated from DataProvider & Firebase.
-const prefetchedAppPromise = initialIsResetRoute ? null : import('./App.tsx');
+// while keeping /reset-password and /admin-login isolated.
+const prefetchedAppPromise =
+  initialIsResetRoute || initialIsAdminRoute ? null : import('./App.tsx');
 
 const LazyApp = lazy(() => prefetchedAppPromise ?? import('./App.tsx'));
 const LazyResetPasswordView = lazy(() =>
   import('./components/ResetPasswordView').then((m) => ({
     default: m.ResetPasswordView,
+  }))
+);
+const LazyAdminPortal = lazy(() =>
+  Promise.all([
+    import('./context/DataContext'),
+    import('./components/AdminLoginGateView'),
+  ]).then(([ctxMod, gateMod]) => ({
+    default: ({ onReturnToUserApp }: { onReturnToUserApp: () => void }) => (
+      <ctxMod.DataProvider>
+        <gateMod.AdminLoginGateView onReturnToUserApp={onReturnToUserApp} />
+      </ctxMod.DataProvider>
+    ),
   }))
 );
 
@@ -76,12 +93,16 @@ if (typeof window !== 'undefined') {
 
 const RootRouter: React.FC = () => {
   const [isResetRoute, setIsResetRoute] = useState<boolean>(() => initialIsResetRoute);
+  const [isAdminRoute, setIsAdminRoute] = useState<boolean>(() => initialIsAdminRoute);
   const [openForgotPasswordOnAuth, setOpenForgotPasswordOnAuth] = useState(false);
   const [signOutAfterReset, setSignOutAfterReset] = useState(false);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const handlePopState = () => setIsResetRoute(isResetPasswordPathname());
+    const handlePopState = () => {
+      setIsResetRoute(isResetPasswordPathname());
+      setIsAdminRoute(isAdminPortalPathname(window.location.pathname));
+    };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
@@ -97,6 +118,18 @@ const RootRouter: React.FC = () => {
     setOpenForgotPasswordOnAuth(openForgotPassword);
     setSignOutAfterReset(true);
     setIsResetRoute(false);
+    setIsAdminRoute(false);
+  }, []);
+
+  const leaveAdminRoute = useCallback(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        window.history.replaceState(null, '', '/');
+      } catch {
+        // Ignore history errors
+      }
+    }
+    setIsAdminRoute(false);
   }, []);
 
   const handleGoToLogin = useCallback(() => leaveResetRoute(false), [leaveResetRoute]);
@@ -120,6 +153,19 @@ const RootRouter: React.FC = () => {
               onGoToLogin={handleGoToLogin}
               onGoToForgotPassword={handleGoToForgotPassword}
             />
+          </Suspense>
+        </ErrorBoundary>
+      </>
+    );
+  }
+
+  if (isAdminRoute) {
+    return (
+      <>
+        <TestModeBanner />
+        <ErrorBoundary>
+          <Suspense fallback={<div className="min-h-screen bg-[#FFFBF2] dark:bg-slate-950 flex items-center justify-center"><div className="w-6 h-6 rounded-full border-2 border-[#059669] border-t-transparent animate-spin" /></div>}>
+            <LazyAdminPortal onReturnToUserApp={leaveAdminRoute} />
           </Suspense>
         </ErrorBoundary>
       </>

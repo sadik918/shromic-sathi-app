@@ -7,7 +7,7 @@ import { toBengaliDigits } from './calculations';
 
 export type AnnouncementStatus = PlatformAnnouncement['status'];
 
-export type AdminSettingsSubTab = 'notices' | 'features' | 'policy' | 'social' | 'security' | 'demo';
+export type AdminSettingsSubTab = 'notices' | 'features' | 'policy' | 'integrations' | 'social' | 'security' | 'demo';
 
 export interface NoticeTemplate {
   id: string;
@@ -370,123 +370,133 @@ function attachAdminPiePercents(
   const positive = raw.filter((item) => item.value > 0);
   const total = positive.reduce((sum, item) => sum + item.value, 0);
   if (total <= 0) return [];
-  return positive.map((item) => ({
-    ...item,
-    percent: Math.max(1, Math.round((item.value / total) * 100)),
+  const exact = positive.map((item, idx) => {
+    const rawPct = (item.value / total) * 100;
+    const floorPct = Math.floor(rawPct);
+    return { idx, item, floorPct, rem: rawPct - floorPct };
+  });
+  let remaining = 100 - exact.reduce((sum, e) => sum + e.floorPct, 0);
+  const sortedByRem = [...exact].sort((a, b) => b.rem - a.rem || a.idx - b.idx);
+  for (let i = 0; i < remaining && i < sortedByRem.length; i++) {
+    sortedByRem[i].floorPct += 1;
+  }
+  return exact.map((e) => ({
+    ...e.item,
+    percent: e.floorPct,
   }));
 }
 
 export function buildAdminDashboardChartsData(params: {
   store: import('./adminLogic').AdminStoreState;
   roleFeatureCounts?: Record<string, number>;
+  todayISO?: string;
 }): AdminDashboardChartsData {
-  const { store, roleFeatureCounts } = params;
+  const { store, roleFeatureCounts, todayISO } = params;
 
-  // 1. Overview Charts
+  // 1. Overview Charts (strictly computed from real user directory, tickets & notices — never fabricated)
+  const bnUsersCount = store.users.filter((u) => u.language !== 'en').length;
+  const enUsersCount = store.users.filter((u) => u.language === 'en').length;
+  const verifiedOverviewCount = store.users.filter((u) => u.emailVerified).length;
+  const unverifiedOverviewCount = store.users.length - verifiedOverviewCount;
+
   const wageBreakdownPie = attachAdminPiePercents([
     {
-      key: 'basic',
-      nameBn: 'মূল বেতন (Basic)',
-      nameEn: 'Basic Wage',
-      subLabelBn: '৳১,২৫,০০,০০০',
-      subLabelEn: '৳12,500,000',
-      value: 60,
-      color: '#059669',
+      key: 'active_google',
+      nameBn: 'সক্রিয় (গুগল লগইন)',
+      nameEn: 'Active (Google)',
+      value: store.users.filter(
+        (u) => u.accountStatus === 'active' && u.authProvider === 'google.com'
+      ).length,
+      color: '#047857',
     },
     {
-      key: 'overtime',
-      nameBn: 'ওভারটাইম আয়',
-      nameEn: 'Overtime Pay',
-      subLabelBn: '৳৫৮,৫০,০০০',
-      subLabelEn: '৳5,850,000',
-      value: 28,
-      color: '#0EA5E9',
+      key: 'active_password',
+      nameBn: 'সক্রিয় (ইমেইল ও পাসওয়ার্ড)',
+      nameEn: 'Active (Password)',
+      value: store.users.filter(
+        (u) => u.accountStatus === 'active' && u.authProvider !== 'google.com'
+      ).length,
+      color: '#0D9488',
     },
     {
-      key: 'bonus',
-      nameBn: 'হাজিরা ও ঈদ বোনাস',
-      nameEn: 'Bonus Allowances',
-      subLabelBn: '৳১৬,৭০,০০০',
-      subLabelEn: '৳1,670,000',
-      value: 8,
-      color: '#D97706',
-    },
-    {
-      key: 'allowance',
-      nameBn: 'যাতায়াত ও অন্যান্য ভাতা',
-      nameEn: 'Transport & Other',
-      subLabelBn: '৳৮,৪০,০০০',
-      subLabelEn: '৳840,000',
-      value: 4,
-      color: '#7C3AED',
+      key: 'suspended',
+      nameBn: 'স্থগিত অ্যাকাউন্ট',
+      nameEn: 'Suspended',
+      value: store.users.filter((u) => u.accountStatus === 'suspended').length,
+      color: '#DC2626',
     },
   ]);
 
   const industrialZonePie = attachAdminPiePercents([
     {
-      key: 'gazipur',
-      nameBn: 'গাজীপুর শিল্প এলাকা',
-      nameEn: 'Gazipur Industrial Zone',
-      value: 38,
+      key: 'verified_email',
+      nameBn: 'ভেরিফাইড অ্যাকাউন্ট',
+      nameEn: 'Verified Accounts',
+      value: verifiedOverviewCount,
       color: '#059669',
     },
     {
-      key: 'ashulia',
-      nameBn: 'আশুলিয়া ও সাভার বেল্ট',
-      nameEn: 'Ashulia & Savar Belt',
-      value: 26,
-      color: '#0D9488',
-    },
-    {
-      key: 'narayanganj',
-      nameBn: 'নারায়ণগঞ্জ শিল্পাঞ্চল',
-      nameEn: 'Narayanganj Zone',
-      value: 18,
-      color: '#2563EB',
-    },
-    {
-      key: 'chittagong',
-      nameBn: 'চট্টগ্রাম ইপিজেড অঞ্চল',
-      nameEn: 'Chittagong EPZ Zone',
-      value: 12,
+      key: 'unverified_email',
+      nameBn: 'আনভেরিফাইড অ্যাকাউন্ট',
+      nameEn: 'Unverified Accounts',
+      value: unverifiedOverviewCount,
       color: '#D97706',
-    },
-    {
-      key: 'dhaka',
-      nameBn: 'ঢাকা মিরপুর ও তেজগাঁও',
-      nameEn: 'Dhaka & Mirpur Zone',
-      value: 6,
-      color: '#7C3AED',
     },
   ]);
 
+  const openTicketsCount = store.tickets.filter(
+    (t) => t.status === 'new' || t.status === 'in_progress' || t.status === 'waiting_for_user'
+  ).length;
+  const resolvedTicketsCount = store.tickets.filter(
+    (t) => t.status === 'resolved' || t.status === 'closed'
+  ).length;
+  const otherTicketsCount = Math.max(
+    0,
+    store.tickets.length - openTicketsCount - resolvedTicketsCount
+  );
+  const publishedNoticesCount = store.announcements.filter(
+    (a) => a.status === 'published'
+  ).length;
+  const draftArchivedNoticesCount = Math.max(
+    0,
+    store.announcements.length - publishedNoticesCount
+  );
+
   const shiftDistributionPie = attachAdminPiePercents([
     {
-      key: 'day',
-      nameBn: 'ডে শিফট (সকাল ৮টা)',
-      nameEn: 'Day Shift',
-      subLabelBn: 'হাজিরা বোনাস যোগ্য ৯২%',
-      subLabelEn: '92% bonus eligible',
-      value: 68,
+      key: 'open_tickets',
+      nameBn: 'খোলা / চলমান সাপোর্ট টিকিট',
+      nameEn: 'Open / Active Tickets',
+      value: openTicketsCount,
+      color: '#D97706',
+    },
+    {
+      key: 'resolved_tickets',
+      nameBn: 'সমাধানকৃত টিকিট',
+      nameEn: 'Resolved Tickets',
+      value: resolvedTicketsCount,
       color: '#059669',
     },
     {
-      key: 'night',
-      nameBn: 'নাইট শিফট (রাত ৮টা)',
-      nameEn: 'Night Shift',
-      subLabelBn: 'হাজিরা বোনাস যোগ্য ৮৯%',
-      subLabelEn: '89% bonus eligible',
-      value: 22,
-      color: '#4F46E5',
+      key: 'other_tickets',
+      nameBn: 'অন্যান্য টিকিট',
+      nameEn: 'Other Tickets',
+      value: otherTicketsCount,
+      color: '#0D9488',
     },
     {
-      key: 'roster',
-      nameBn: 'সাপ্তাহিক রোটেশন রোস্টার',
-      nameEn: 'Weekly Roster',
-      subLabelBn: 'হাজিরা বোনাস যোগ্য ৯১%',
-      subLabelEn: '91% bonus eligible',
-      value: 10,
-      color: '#0EA5E9',
+      key: 'published_notices',
+      nameBn: 'প্রকাশিত নোটিশ',
+      nameEn: 'Published Notices',
+      value: publishedNoticesCount,
+      color: '#10B981',
+    },
+    {
+      key: 'draft_archived_notices',
+      nameBn: 'খসড়া ও আর্কাইভ নোটিশ',
+      nameEn: 'Draft & Archived Notices',
+      value: draftArchivedNoticesCount,
+      color: '#64748B',
     },
   ]);
 
@@ -497,109 +507,167 @@ export function buildAdminDashboardChartsData(params: {
       nameEn: 'Starter Free',
       subLabelBn: 'বিনামূল্যে মৌলিক সুবিধা',
       subLabelEn: 'Core worker tools',
-      value: 82,
+      value: store.users.length,
       color: '#64748B',
     },
     {
       key: 'pro',
       nameBn: 'প্রো প্ল্যান (Pro)',
       nameEn: 'Pro Plan',
-      subLabelBn: '৳১,৮৫,০০০ মাসিক আয়',
-      subLabelEn: '৳185,000 MRR',
-      value: 14,
+      subLabelBn: 'তথ্য নেই',
+      subLabelEn: 'No live data',
+      value: 0,
       color: '#059669',
     },
     {
       key: 'vip',
       nameBn: 'প্রো ভিআইপি (VIP)',
       nameEn: 'Pro VIP Tier',
-      subLabelBn: '৳২,৯০,০০০ মাসিক আয়',
-      subLabelEn: '৳290,000 MRR',
-      value: 4,
+      subLabelBn: 'তথ্য নেই',
+      subLabelEn: 'No live data',
+      value: 0,
       color: '#D97706',
     },
   ]);
 
-  const monthlyGrowthTrend: AdminTrendPoint[] = [
-    {
-      monthKey: '2026-06',
-      labelBn: 'জুন',
-      labelEn: 'Jun',
-      activeWorkers: 620,
-      newRegistrations: 95,
-      revenueThousandBdt: 290,
-    },
-    {
-      monthKey: '2026-07',
-      labelBn: 'জুলাই',
-      labelEn: 'Jul',
-      activeWorkers: 740,
-      newRegistrations: 120,
-      revenueThousandBdt: 330,
-    },
-    {
-      monthKey: '2026-08',
-      labelBn: 'আগস্ট',
-      labelEn: 'Aug',
-      activeWorkers: 860,
-      newRegistrations: 145,
-      revenueThousandBdt: 375,
-    },
-    {
-      monthKey: '2026-09',
-      labelBn: 'সেপ্টেঃ',
-      labelEn: 'Sep',
-      activeWorkers: 980,
-      newRegistrations: 168,
-      revenueThousandBdt: 415,
-    },
-    {
-      monthKey: '2026-10',
-      labelBn: 'অক্টোঃ',
-      labelEn: 'Oct',
-      activeWorkers: 1120,
-      newRegistrations: 192,
-      revenueThousandBdt: 448,
-    },
-    {
-      monthKey: '2026-11',
-      labelBn: 'নভেঃ',
-      labelEn: 'Nov',
-      activeWorkers: 1245,
-      newRegistrations: 215,
-      revenueThousandBdt: 475,
-    },
+  const SHORT_BN_MONTHS = [
+    'জানু',
+    'ফেব্রু',
+    'মার্চ',
+    'এপ্রিল',
+    'মে',
+    'জুন',
+    'জুলাই',
+    'আগস্ট',
+    'সেপ্টেঃ',
+    'অক্টোঃ',
+    'নভেঃ',
+    'ডিসেঃ',
+  ];
+  const FULL_BN_MONTHS = [
+    'জানুয়ারি',
+    'ফেব্রুয়ারি',
+    'মার্চ',
+    'এপ্রিল',
+    'মে',
+    'জুন',
+    'জুলাই',
+    'আগস্ট',
+    'সেপ্টেম্বর',
+    'অক্টোবর',
+    'নভেম্বর',
+    'ডিসেম্বর',
+  ];
+  const SHORT_EN_MONTHS = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
   ];
 
-  const octCount = store.users.filter((u) => u.registeredAt.startsWith('2026-10')).length;
-  const sepCount = store.users.filter((u) => u.registeredAt.startsWith('2026-09')).length;
+  const anchorMonthISO = (() => {
+    if (todayISO && /^\d{4}-\d{2}/.test(todayISO)) {
+      return todayISO.slice(0, 7);
+    }
+    try {
+      return new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Dhaka',
+        year: 'numeric',
+        month: '2-digit',
+      })
+        .format(new Date())
+        .slice(0, 7);
+    } catch {
+      const now = new Date();
+      return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    }
+  })();
+
+  const [anchorY, anchorM] = anchorMonthISO.split('-').map(Number);
+  const shiftMonth = (offset: number) => {
+    const d = new Date(Date.UTC(anchorY, anchorM - 1 + offset, 1));
+    const y = d.getUTCFullYear();
+    const mIdx = d.getUTCMonth();
+    return {
+      monthKey: `${y}-${String(mIdx + 1).padStart(2, '0')}`,
+      year: y,
+      mIdx,
+      labelBn: SHORT_BN_MONTHS[mIdx],
+      labelEn: SHORT_EN_MONTHS[mIdx],
+      fullLabelBn: `${FULL_BN_MONTHS[mIdx]} ${toBengaliDigits(y)}`,
+      fullLabelEn: `${SHORT_EN_MONTHS[mIdx]} ${y}`,
+    };
+  };
+
+  const trendMonthSpecs = [-5, -4, -3, -2, -1, 0].map(shiftMonth);
+
+  const monthlyGrowthTrend: AdminTrendPoint[] = trendMonthSpecs.map((spec) => {
+    const newRegistrations = store.users.filter((u) =>
+      (u.registeredAt || '').startsWith(spec.monthKey)
+    ).length;
+    const activeWorkers = store.users.filter(
+      (u) =>
+        u.accountStatus === 'active' &&
+        (u.registeredAt || '') !== '' &&
+        (u.registeredAt || '').slice(0, 7) <= spec.monthKey
+    ).length;
+    return {
+      monthKey: spec.monthKey,
+      labelBn: spec.labelBn,
+      labelEn: spec.labelEn,
+      activeWorkers,
+      newRegistrations,
+      revenueThousandBdt: 0,
+    };
+  });
+
+  const latestCohort = shiftMonth(0);
+  const prevCohort = shiftMonth(-1);
+  const olderCohort = shiftMonth(-2);
+
+  const latestCount = store.users.filter((u) =>
+    (u.registeredAt || '').startsWith(latestCohort.monthKey)
+  ).length;
+  const prevCount = store.users.filter((u) =>
+    (u.registeredAt || '').startsWith(prevCohort.monthKey)
+  ).length;
   const earlierCount = store.users.filter(
-    (u) => !u.registeredAt.startsWith('2026-10') && !u.registeredAt.startsWith('2026-09')
+    (u) =>
+      !(u.registeredAt || '').startsWith(latestCohort.monthKey) &&
+      !(u.registeredAt || '').startsWith(prevCohort.monthKey)
   ).length;
 
   const cohortRegistrationBar: AdminBarPoint[] = [
     {
-      key: 'oct_2026',
-      labelBn: 'অক্টোবর ২০২৬',
-      labelEn: 'Oct 2026',
-      primaryValue: octCount,
+      key: `cohort_${latestCohort.monthKey}`,
+      labelBn: latestCohort.fullLabelBn,
+      labelEn: latestCohort.fullLabelEn,
+      primaryValue: latestCount,
       color: '#059669',
       unitBn: 'জন',
       unitEn: 'users',
     },
     {
-      key: 'sep_2026',
-      labelBn: 'সেপ্টেম্বর ২০২৬',
-      labelEn: 'Sep 2026',
-      primaryValue: sepCount,
+      key: `cohort_${prevCohort.monthKey}`,
+      labelBn: prevCohort.fullLabelBn,
+      labelEn: prevCohort.fullLabelEn,
+      primaryValue: prevCount,
       color: '#0EA5E9',
       unitBn: 'জন',
       unitEn: 'users',
     },
     {
-      key: 'aug_earlier',
-      labelBn: 'আগস্ট ও পূর্ববর্তী',
-      labelEn: 'Aug & Earlier',
+      key: `cohort_earlier_${olderCohort.monthKey}`,
+      labelBn: `${FULL_BN_MONTHS[olderCohort.mIdx]} ও পূর্ববর্তী`,
+      labelEn: `${SHORT_EN_MONTHS[olderCohort.mIdx]} & Earlier`,
       primaryValue: earlierCount,
       color: '#6366F1',
       unitBn: 'জন',
@@ -629,14 +697,14 @@ export function buildAdminDashboardChartsData(params: {
       nameBn: 'সক্রিয় (ইমেইল/পাসওয়ার্ড)',
       nameEn: 'Active (Password)',
       value: activePassword,
-      color: '#0EA5E9',
+      color: '#0D9488',
     },
     {
       key: 'suspended',
       nameBn: 'স্থগিত অ্যাকাউন্ট',
       nameEn: 'Suspended',
       value: suspendedUsers,
-      color: '#E11D48',
+      color: '#DC2626',
     },
   ]);
 
@@ -664,7 +732,7 @@ export function buildAdminDashboardChartsData(params: {
       nameBn: 'সিঙ্ক ত্রুটি',
       nameEn: 'Sync Error',
       value: errorSyncUsers,
-      color: '#E11D48',
+      color: '#DC2626',
     },
   ]);
 
@@ -684,7 +752,7 @@ export function buildAdminDashboardChartsData(params: {
       labelBn: 'ইমেইল লগইন',
       labelEn: 'Email Auth',
       primaryValue: activePassword,
-      color: '#0EA5E9',
+      color: '#0D9488',
       unitBn: 'জন',
       unitEn: 'users',
     },
@@ -693,7 +761,7 @@ export function buildAdminDashboardChartsData(params: {
       labelBn: 'ভেরিফাইড ইউজার',
       labelEn: 'Verified',
       primaryValue: verifiedEmailCount,
-      color: '#4F46E5',
+      color: '#10B981',
       unitBn: 'জন',
       unitEn: 'users',
     },
@@ -728,7 +796,7 @@ export function buildAdminDashboardChartsData(params: {
       nameBn: 'সুপার অ্যাডমিন',
       nameEn: 'Super Admin',
       value: superAdminCount,
-      color: '#4F46E5',
+      color: '#047857',
     },
     {
       key: 'admin',
@@ -742,7 +810,7 @@ export function buildAdminDashboardChartsData(params: {
       nameBn: 'সাপোর্ট মডারেটর',
       nameEn: 'Support Moderator',
       value: modCount,
-      color: '#0EA5E9',
+      color: '#0D9488',
     },
   ]);
 
@@ -751,8 +819,8 @@ export function buildAdminDashboardChartsData(params: {
       key: 'super_admin',
       labelBn: 'সুপার অ্যাডমিন',
       labelEn: 'Super Admin',
-      primaryValue: roleFeatureCounts?.super_admin ?? 35,
-      color: '#4F46E5',
+      primaryValue: roleFeatureCounts?.super_admin ?? 37,
+      color: '#047857',
       unitBn: 'টি ফিচার',
       unitEn: 'features',
     },
@@ -760,7 +828,7 @@ export function buildAdminDashboardChartsData(params: {
       key: 'admin',
       labelBn: 'অ্যাডমিন',
       labelEn: 'Admin',
-      primaryValue: roleFeatureCounts?.admin ?? 31,
+      primaryValue: roleFeatureCounts?.admin ?? 36,
       color: '#059669',
       unitBn: 'টি ফিচার',
       unitEn: 'features',
@@ -769,8 +837,8 @@ export function buildAdminDashboardChartsData(params: {
       key: 'support_moderator',
       labelBn: 'মডারেটর',
       labelEn: 'Moderator',
-      primaryValue: roleFeatureCounts?.support_moderator ?? 22,
-      color: '#0EA5E9',
+      primaryValue: roleFeatureCounts?.support_moderator ?? 32,
+      color: '#0D9488',
       unitBn: 'টি ফিচার',
       unitEn: 'features',
     },
@@ -778,42 +846,42 @@ export function buildAdminDashboardChartsData(params: {
       key: 'user',
       labelBn: 'সাধারণ ইউজার',
       labelEn: 'Worker User',
-      primaryValue: roleFeatureCounts?.user ?? 19,
-      color: '#0D9488',
+      primaryValue: roleFeatureCounts?.user ?? 30,
+      color: '#34D399',
       unitBn: 'টি ফিচার',
       unitEn: 'features',
     },
   ];
 
-  // 4. Subscriptions Section Charts
+  // 4. Subscriptions Section Charts (honest user distribution by plan tier)
   const planSharePie = subscriptionTierPie;
   const planRevenueBar: AdminBarPoint[] = [
     {
-      key: 'pro_vip',
-      labelBn: 'প্রো ভিআইপি প্ল্যান',
-      labelEn: 'Pro VIP Plan',
-      primaryValue: 290,
-      color: '#D97706',
-      unitBn: 'হাজার ৳',
-      unitEn: 'k BDT',
+      key: 'free_plan',
+      labelBn: 'ফ্রি স্টার্টার',
+      labelEn: 'Starter Free',
+      primaryValue: store.users.length,
+      color: '#059669',
+      unitBn: 'জন ইউজার',
+      unitEn: 'users',
     },
     {
       key: 'pro_plan',
       labelBn: 'প্রো প্ল্যান',
       labelEn: 'Pro Plan',
-      primaryValue: 185,
-      color: '#059669',
-      unitBn: 'হাজার ৳',
-      unitEn: 'k BDT',
+      primaryValue: 0,
+      color: '#0D9488',
+      unitBn: 'জন ইউজার',
+      unitEn: 'users',
     },
     {
-      key: 'free_plan',
-      labelBn: 'ফ্রি স্টার্টার (৮২%)',
-      labelEn: 'Free Starter (82%)',
-      primaryValue: 82,
-      color: '#64748B',
-      unitBn: '% ইউজার',
-      unitEn: '% users',
+      key: 'pro_vip',
+      labelBn: 'প্রো ভিআইপি',
+      labelEn: 'Pro VIP Plan',
+      primaryValue: 0,
+      color: '#D97706',
+      unitBn: 'জন ইউজার',
+      unitEn: 'users',
     },
   ];
 
@@ -839,14 +907,14 @@ export function buildAdminDashboardChartsData(params: {
       nameBn: 'চলমান (প্রক্রিয়াধীন)',
       nameEn: 'In Progress',
       value: statusBuckets.in_progress,
-      color: '#0EA5E9',
+      color: '#0D9488',
     },
     {
       key: 'waiting_for_user',
       nameBn: 'ব্যবহারকারীর উত্তরের অপেক্ষায়',
       nameEn: 'Waiting for User',
       value: statusBuckets.waiting_for_user,
-      color: '#7C3AED',
+      color: '#34D399',
     },
     {
       key: 'resolved',
@@ -880,19 +948,19 @@ export function buildAdminDashboardChartsData(params: {
       key: 'overtime_attendance',
       labelBn: 'ওটি ও হাজিরা',
       labelEn: 'OT & Attendance',
-      color: '#0EA5E9',
+      color: '#0D9488',
     },
     {
       key: 'bug_report',
       labelBn: 'বাগ রিপোর্ট',
       labelEn: 'Bug Report',
-      color: '#E11D48',
+      color: '#DC2626',
     },
     {
       key: 'login_registration',
       labelBn: 'লগইন সহায়তা',
       labelEn: 'Login & Auth',
-      color: '#4F46E5',
+      color: '#047857',
     },
     {
       key: 'feature_request',
@@ -904,7 +972,7 @@ export function buildAdminDashboardChartsData(params: {
       key: 'offline_sync',
       labelBn: 'অফলাইন সিঙ্ক',
       labelEn: 'Offline Sync',
-      color: '#0D9488',
+      color: '#10B981',
     },
     {
       key: 'other',
@@ -971,7 +1039,7 @@ export function buildAdminDashboardChartsData(params: {
       labelBn: 'প্রকাশিত নোটিশ',
       labelEn: 'Live Notices',
       primaryValue: annCounts.published,
-      color: '#0EA5E9',
+      color: '#0D9488',
       unitBn: 'টি',
       unitEn: 'notices',
     },
@@ -980,7 +1048,7 @@ export function buildAdminDashboardChartsData(params: {
       labelBn: 'খসড়া ও টেমপ্লেট',
       labelEn: 'Drafts & Templates',
       primaryValue: annCounts.draft + ADMIN_NOTICE_TEMPLATES.length,
-      color: '#4F46E5',
+      color: '#34D399',
       unitBn: 'টি',
       unitEn: 'items',
     },
@@ -1013,40 +1081,40 @@ export function buildAdminDashboardChartsData(params: {
 
   const moduleHealthBar: AdminBarPoint[] = [
     {
-      key: 'auth',
-      labelBn: 'লগইন ও নিরাপত্তা',
-      labelEn: 'Auth Security',
-      primaryValue: 99,
+      key: 'resolved_errors',
+      labelBn: 'সমাধানকৃত সতর্কতা',
+      labelEn: 'Resolved Alerts',
+      primaryValue: resolvedErrCount,
       color: '#059669',
-      unitBn: '% সচল',
-      unitEn: '% healthy',
+      unitBn: 'টি',
+      unitEn: 'alerts',
     },
     {
-      key: 'firestore_sync',
-      labelBn: 'ক্লাউড সিঙ্ক ইঞ্জিন',
-      labelEn: 'Cloud Sync',
-      primaryValue: 98,
-      color: '#0EA5E9',
-      unitBn: '% সচল',
-      unitEn: '% healthy',
+      key: 'open_errors',
+      labelBn: 'অমীমাংসিত সতর্কতা',
+      labelEn: 'Open Alerts',
+      primaryValue: unresolvedErrCount,
+      color: '#D97706',
+      unitBn: 'টি',
+      unitEn: 'alerts',
     },
     {
-      key: 'offline_queue',
-      labelBn: 'অফলাইন ক্যাশ ও কিউ',
-      labelEn: 'Offline Queue',
-      primaryValue: 96,
+      key: 'pending_sync',
+      labelBn: 'অপেক্ষমাণ সিঙ্ক',
+      labelEn: 'Pending Sync',
+      primaryValue: pendingUsers,
       color: '#0D9488',
-      unitBn: '% সচল',
-      unitEn: '% healthy',
+      unitBn: 'জন',
+      unitEn: 'users',
     },
     {
-      key: 'pwa_storage',
-      labelBn: 'লোকাল মেমোরি সুরক্ষা',
-      labelEn: 'Device Storage',
-      primaryValue: 100,
-      color: '#4F46E5',
-      unitBn: '% সচল',
-      unitEn: '% healthy',
+      key: 'verified_backups',
+      labelBn: 'ব্যাকআপ স্ন্যাপশট',
+      labelEn: 'Backup Snapshots',
+      primaryValue: store.backups.length,
+      color: '#34D399',
+      unitBn: 'টি',
+      unitEn: 'backups',
     },
   ];
 
@@ -1060,29 +1128,29 @@ export function buildAdminDashboardChartsData(params: {
   const supportAudits = store.auditLogs.filter(
     (l) => l.actionType === 'ticket_assigned' || l.actionType === 'ticket_status_updated'
   ).length;
-  const configAudits = store.auditLogs.length - roleAudits - userAudits - supportAudits;
+  const configAudits = Math.max(0, store.auditLogs.length - roleAudits - userAudits - supportAudits);
 
   const auditActionPie = attachAdminPiePercents([
     {
       key: 'role_actions',
       nameBn: 'রোল ও পারমিশন অডিট',
       nameEn: 'Role & Access Audits',
-      value: Math.max(1, roleAudits),
-      color: '#4F46E5',
+      value: roleAudits,
+      color: '#047857',
     },
     {
       key: 'support_actions',
       nameBn: 'সাপোর্ট টিকিট সমাধান',
       nameEn: 'Support Ticket Audits',
-      value: Math.max(1, supportAudits),
+      value: supportAudits,
       color: '#059669',
     },
     {
       key: 'config_actions',
       nameBn: 'নোটিশ, পলিসি ও ব্যাকআপ',
       nameEn: 'Policy, Notice & Backup',
-      value: Math.max(1, configAudits),
-      color: '#0EA5E9',
+      value: configAudits,
+      color: '#0D9488',
     },
     ...(userAudits > 0
       ? [
@@ -1112,7 +1180,7 @@ export function buildAdminDashboardChartsData(params: {
       labelBn: 'যাচাইকৃত ব্যাকআপ স্ন্যাপশট',
       labelEn: 'Verified Backups',
       primaryValue: store.backups.length,
-      color: '#0EA5E9',
+      color: '#0D9488',
       unitBn: 'টি',
       unitEn: 'snapshots',
     },
@@ -1120,8 +1188,8 @@ export function buildAdminDashboardChartsData(params: {
       key: 'covered_collections',
       labelBn: 'সুরক্ষিত ডেটা কালেকশন',
       labelEn: 'Protected Collections',
-      primaryValue: store.backups[0]?.collectionsCovered ?? 14,
-      color: '#4F46E5',
+      primaryValue: store.backups[0]?.collectionsCovered ?? 0,
+      color: '#34D399',
       unitBn: 'টি',
       unitEn: 'collections',
     },

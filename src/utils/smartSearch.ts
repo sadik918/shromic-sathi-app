@@ -60,6 +60,7 @@ export interface SmartSearchItem {
   ctaLabelEn?: string;
   targetTab: NavTab;
   targetSubView?: MoreSubView;
+  targetSubTab?: 'calculators' | 'law' | 'alarm' | 'reminders' | 'contacts' | 'factory';
   focusDate?: string;
   targetMonth?: string;
   recordDate?: string;
@@ -333,6 +334,7 @@ export function buildFeatureSearchItems(isAdminUser: boolean): SmartSearchItem[]
     metaEn: string;
     targetTab: NavTab;
     targetSubView?: MoreSubView;
+    targetSubTab?: 'calculators' | 'law' | 'alarm' | 'reminders' | 'contacts' | 'factory';
     actionType?: 'navigate' | 'open_voice';
     keywords: string;
     priority: number;
@@ -396,14 +398,28 @@ export function buildFeatureSearchItems(isAdminUser: boolean): SmartSearchItem[]
     {
       id: 'feat-calculator',
       icon: 'calculator',
-      titleBn: 'বেতন ও সুবিধা ক্যালকুলেটর',
-      titleEn: 'Salary & Benefits Calculator',
-      metaBn: 'ঈদ বোনাস, গ্র্যাচুইটি ও শ্রম আইন',
-      metaEn: 'Eid bonus, gratuity & benefits',
+      titleBn: 'ক্যালকুলেটর ও শ্রম আইন',
+      titleEn: 'Calculators & Labour Law',
+      metaBn: '২১টি ক্যালকুলেটর, বেতন যাচাই ও শ্রম আইন',
+      metaEn: '21 calculators, salary check & labour law',
       targetTab: 'more',
       targetSubView: 'calculator',
+      targetSubTab: 'calculators',
       keywords: 'calculator calc eid gratuity maternity increment ক্যালকুলেটর হিসাব ঈদ বোনাস গ্র্যাচুইটি মাতৃত্বকালীন ইনক্রিমেন্ট',
       priority: 92,
+    },
+    {
+      id: 'feat-labour-law',
+      icon: 'loans',
+      titleBn: 'শ্রম আইন ও প্রশ্নোত্তর',
+      titleEn: 'Labour Law & Q&A',
+      metaBn: 'বাংলাদেশ শ্রম আইন ২০০৬ ধারা ও সাধারণ প্রশ্নোত্তর',
+      metaEn: 'Bangladesh Labour Act 2006 sections & Q&A',
+      targetTab: 'more',
+      targetSubView: 'calculator',
+      targetSubTab: 'law',
+      keywords: 'law labour bla 2006 section 108 123 helpline rights প্রশ্নোত্তর শ্রম আইন ২০০৬ ধারা হেল্পলাইন অধিকার',
+      priority: 91.5,
     },
     {
       id: 'feat-loans',
@@ -420,25 +436,27 @@ export function buildFeatureSearchItems(isAdminUser: boolean): SmartSearchItem[]
     {
       id: 'feat-alarm',
       icon: 'alarm',
-      titleBn: 'অ্যালার্ম',
-      titleEn: 'Duty Alarm',
-      metaBn: 'শিফট ও ডিউটি অ্যালার্ম',
-      metaEn: 'Shift & wake alarms',
+      titleBn: 'অ্যালার্ম ও রিমাইন্ডার',
+      titleEn: 'Alarms & Reminders',
+      metaBn: 'শিফট অ্যালার্ম, বেতন তারিখ ও রিমাইন্ডার',
+      metaEn: 'Shift alarms, payday & reminders',
       targetTab: 'more',
       targetSubView: 'alarm',
-      keywords: 'alarm wake siren bell duty shift অ্যালার্ম সময় ঘুম ডিউটি সাইরেন',
+      targetSubTab: 'alarm',
+      keywords: 'alarm wake siren bell duty shift reminder অ্যালার্ম সময় ঘুম ডিউটি সাইরেন রিমাইন্ডার',
       priority: 90,
     },
     {
       id: 'feat-contacts',
       icon: 'contacts',
-      titleBn: 'গার্মেন্টস ও কন্ট্যাক্ট বুক',
-      titleEn: 'Garment & Contacts',
-      metaBn: 'সুপারভাইজার, লাইন চিফ ও জরুরি নম্বর',
-      metaEn: 'Supervisors & emergency contacts',
+      titleBn: 'যোগাযোগ ও কারখানা',
+      titleEn: 'Contacts & Factory',
+      metaBn: 'জরুরি নম্বর, SOS ও সুপারভাইজার',
+      metaEn: 'Emergency numbers, SOS & contacts',
       targetTab: 'more',
       targetSubView: 'contacts',
-      keywords: 'contact phone number supervisor line chief hr কন্ট্যাক্ট ফোন নম্বর সুপারভাইজার লাইন চিফ জরুরি',
+      targetSubTab: 'contacts',
+      keywords: 'contact phone number supervisor line chief hr sos কন্ট্যাক্ট যোগাযোগ ফোন নম্বর সুপারভাইজার লাইন চিফ জরুরি',
       priority: 89,
     },
     {
@@ -446,11 +464,12 @@ export function buildFeatureSearchItems(isAdminUser: boolean): SmartSearchItem[]
       icon: 'factory',
       titleBn: 'কারখানা ও শিফট',
       titleEn: 'Factory & Shift',
-      metaBn: 'কারখানা তথ্য ও শিফট রোটেশন',
-      metaEn: 'Workplace & shift schedule',
+      metaBn: 'কারখানা তথ্য, বেতন-বোনাস ও ছুটির দিন',
+      metaEn: 'Workplace, shift, salary & holidays',
       targetTab: 'more',
-      targetSubView: 'factory',
-      keywords: 'factory garment workplace shift day night rotation কারখানা গার্মেন্টস শিফট ডে নাইট লাইন পদবী চাকরি',
+      targetSubView: 'contacts',
+      targetSubTab: 'factory',
+      keywords: 'factory garment workplace shift day night rotation bonus কারখানা গার্মেন্টস শিফট ডে নাইট লাইন পদবী চাকরি বোনাস',
       priority: 88,
     },
     {
@@ -492,13 +511,14 @@ export function buildFeatureSearchItems(isAdminUser: boolean): SmartSearchItem[]
     {
       id: 'feat-reminders',
       icon: 'reminders',
-      titleBn: 'রিমাইন্ডার ও শ্রম আইন',
-      titleEn: 'Reminders & Labor Law',
-      metaBn: 'বেতনের তারিখ, বিল ও শ্রম আইন',
-      metaEn: 'Due dates & labor law guide',
+      titleBn: 'রিমাইন্ডার',
+      titleEn: 'Reminders',
+      metaBn: 'বেতনের তারিখ, বিল ও কাগজপত্রের মেয়াদ',
+      metaEn: 'Payday, bills & document expiry',
       targetTab: 'more',
-      targetSubView: 'reminders',
-      keywords: 'reminder law labor rule bill রিমাইন্ডার মনে করিয়ে শ্রম আইন ২০০৬ বিল',
+      targetSubView: 'alarm',
+      targetSubTab: 'reminders',
+      keywords: 'reminder bill salary date alert রিমাইন্ডার মনে করিয়ে বিল বেতন তারিখ মেয়াদ',
       priority: 84,
     },
     {
@@ -565,6 +585,7 @@ export function buildFeatureSearchItems(isAdminUser: boolean): SmartSearchItem[]
     sectionLabelEn: 'Feature',
     targetTab: f.targetTab,
     targetSubView: f.targetSubView,
+    targetSubTab: f.targetSubTab,
     actionType: f.actionType || 'navigate',
     priority: f.priority,
     searchIndex: normalizeSearchText(`${f.titleBn} ${f.titleEn} ${f.metaBn} ${f.metaEn} ${f.keywords}`),
@@ -919,6 +940,7 @@ export function buildAllSmartSearchItems(dataset: SmartSearchDataset): SmartSear
       sectionLabelEn: 'Contact',
       targetTab: 'more',
       targetSubView: 'contacts',
+      targetSubTab: 'contacts',
       priority: 77,
       searchIndex: normalizeSearchText(
         `contact phone number কন্ট্যাক্ট ফোন নম্বর ${c.fullName} ${c.phone} ${c.designation || ''} ${c.department || ''} ${c.lineNumber || ''} ${c.category || ''} ${c.customCategory || ''} ${c.notes || ''}`
@@ -939,7 +961,8 @@ export function buildAllSmartSearchItems(dataset: SmartSearchDataset): SmartSear
       sectionLabelBn: 'কারখানা',
       sectionLabelEn: 'Factory',
       targetTab: 'more',
-      targetSubView: 'factory',
+      targetSubView: 'contacts',
+      targetSubTab: 'factory',
       priority: 74,
       searchIndex: normalizeSearchText(
         `factory garment workplace কারখানা গার্মেন্টস ${wp.factoryName} ${wp.factoryArea} ${wp.factoryAddress} ${wp.department} ${wp.designation} ${wp.lineNumber} ${wp.supervisorName || ''} ${wp.notes || ''}`
@@ -962,7 +985,8 @@ export function buildAllSmartSearchItems(dataset: SmartSearchDataset): SmartSear
       sectionLabelBn: 'রিমাইন্ডার',
       sectionLabelEn: 'Reminder',
       targetTab: 'more',
-      targetSubView: 'reminders',
+      targetSubView: 'alarm',
+      targetSubTab: 'reminders',
       recordDate: rem.dueDate,
       priority: 70,
       searchIndex: normalizeSearchText(

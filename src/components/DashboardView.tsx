@@ -5,9 +5,12 @@ import {
   ArrowRight,
   ArrowUp,
   Award,
+  Banknote,
+  Calendar,
   CalendarCheck2,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Clock,
   Gift,
@@ -24,6 +27,7 @@ import {
   computeMonthlySalarySummary,
   formatBDT,
   formatNumber,
+  getDefaultDateForMonth,
   getPreviousMonth,
   summarizeAttendanceForMonth,
   summarizeMonthlyPayments,
@@ -38,6 +42,49 @@ import {
   computeSalaryDayCountdown,
   computeTodayLiveEarning,
 } from '../utils/homeDashboardV2';
+import {
+  buildAttendanceCalendarGrid,
+  type AttendanceCalendarCell,
+} from '../utils/attendanceV2';
+import {
+  getCalendarCellBadgeMeta,
+  getRemindersForCalendarMonth,
+  stepMonthISO,
+} from '../utils/calendarReminders';
+import { CalendarDateReminderSection } from './CalendarDateReminderSection';
+import { MissingRecordsSection } from './MissingRecordsSection';
+
+const HOME_WEEKDAY_HEADERS: Array<{ bn: string; en: string; isFriday?: boolean }> = [
+  { bn: 'শনি', en: 'Sat' },
+  { bn: 'রবি', en: 'Sun' },
+  { bn: 'সোম', en: 'Mon' },
+  { bn: 'মঙ্গল', en: 'Tue' },
+  { bn: 'বুধ', en: 'Wed' },
+  { bn: 'বৃহঃ', en: 'Thu' },
+  { bn: 'শুক্র', en: 'Fri', isFriday: true },
+];
+
+function getHomeCalendarCellStyle(cell: AttendanceCalendarCell): string {
+  switch (cell.visualStatus) {
+    case 'present':
+      return 'bg-[#059669] border-[#059669] text-white shadow-2xs';
+    case 'late':
+      return 'bg-amber-50 dark:bg-amber-950/60 border-[#F59E0B] text-amber-950 dark:text-amber-200';
+    case 'absent':
+      return 'bg-rose-50 dark:bg-rose-950/60 border-[#DC2626]/70 text-[#DC2626] dark:text-rose-200';
+    case 'approved_leave':
+    case 'public_holiday':
+    case 'default_public_holiday':
+      return 'bg-amber-100/80 dark:bg-amber-950/50 border-[#F59E0B]/70 text-amber-950 dark:text-amber-200';
+    case 'weekly_holiday':
+    case 'default_weekly_holiday':
+      return 'bg-emerald-50/80 dark:bg-slate-800/90 border-[#D1FAE5] dark:border-slate-700 text-slate-700 dark:text-slate-300';
+    case 'planned_leave':
+      return 'border-2 border-dashed border-[#F59E0B] bg-amber-50/70 dark:bg-amber-950/35 text-amber-900 dark:text-amber-200';
+    default:
+      return 'bg-[#FFFBF2] dark:bg-slate-900/70 border-[#D1FAE5] dark:border-slate-800 text-slate-800 dark:text-slate-200';
+  }
+}
 
 interface DashboardViewProps {
   onNavigateTab: (tab: NavTab, sub?: MoreSubView, targetDateISO?: string) => void;
@@ -147,6 +194,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     salaryRecords,
     payments,
     attendance,
+    leaveApplications,
+    reminders,
     expenses,
     cloudDataLoaded,
     isDemoMode,
@@ -155,6 +204,45 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   } = useData();
 
   const [isEidPlannerOpen, setIsEidPlannerOpen] = useState(false);
+  const [homeCalendarDate, setHomeCalendarDate] = useState<string>(() =>
+    getDefaultDateForMonth(selectedMonth, todayISO)
+  );
+
+  useEffect(() => {
+    if (!homeCalendarDate || !homeCalendarDate.startsWith(selectedMonth)) {
+      setHomeCalendarDate(getDefaultDateForMonth(selectedMonth, todayISO));
+    }
+  }, [selectedMonth, todayISO, homeCalendarDate]);
+
+  const homeCalendarGrid = useMemo(
+    () =>
+      buildAttendanceCalendarGrid({
+        month: selectedMonth,
+        todayISO,
+        lang,
+        attendance,
+        overtime,
+        leaveApplications,
+        weeklyHolidayDay: profile.weeklyHolidayDay || 'friday',
+      }),
+    [selectedMonth, todayISO, lang, attendance, overtime, leaveApplications, profile.weeklyHolidayDay]
+  );
+
+  const homeReminderByDateMap = useMemo(() => {
+    const entries = getRemindersForCalendarMonth(reminders, selectedMonth);
+    const map = new Map<string, typeof reminders>();
+    for (const { item, effectiveDate } of entries) {
+      const list = map.get(effectiveDate) || [];
+      list.push(item);
+      map.set(effectiveDate, list);
+    }
+    return map;
+  }, [reminders, selectedMonth]);
+
+  const selectedHomeCell = useMemo(
+    () => homeCalendarGrid.cells.find((c) => c.dateISO === homeCalendarDate) || null,
+    [homeCalendarGrid.cells, homeCalendarDate]
+  );
 
   const monthAttendance = useMemo(
     () => attendance.filter((a) => a.month === selectedMonth),
@@ -510,11 +598,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </section>
       )}
 
+      {/* Row 1 Desktop: Hero + Today's Earning (stacks smoothly below 1120px) */}
+      <div className="ss-split-stretch">
       {/* 2. Emerald Gradient Hero Card: ONE big number + 1 info line + Salary-day countdown ring */}
       <section
         data-testid="home-earned-salary-hero-card"
         style={{ animationDelay: '0ms' }}
-        className="wow-fade-rise relative overflow-hidden rounded-[24px] p-[18px] sm:p-6 bg-gradient-to-br from-[#064E3B] via-[#047857] to-[#059669] text-white shadow-[0_14px_34px_-12px_rgba(6,78,59,0.55)]"
+        className="wow-fade-rise relative overflow-hidden rounded-[24px] p-[18px] sm:p-6 bg-gradient-to-br from-[#064E3B] via-[#047857] to-[#059669] text-white shadow-[0_14px_34px_-12px_rgba(6,78,59,0.55)] flex flex-col justify-center"
       >
         {/* Soft Mint Glow */}
         <div
@@ -526,7 +616,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           className="pointer-events-none absolute -bottom-16 -left-10 w-36 h-36 rounded-full bg-emerald-300/15 blur-2xl"
         />
 
-        <div className="relative flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="relative ss-fluid-hero">
           <div
             role="button"
             tabIndex={0}
@@ -538,12 +628,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               }
             }}
             aria-label={heroTitle}
-            className="min-w-0 flex-1 space-y-2 cursor-pointer focus-visible:outline-2 focus-visible:outline-white rounded-2xl"
+            className="min-w-[min(100%,210px)] flex-1 space-y-2 cursor-pointer focus-visible:outline-2 focus-visible:outline-white rounded-2xl"
           >
             <p className="text-sm font-semibold text-emerald-100/95">{heroTitle}</p>
             <p
               data-testid="home-earned-salary-amount"
-              className="text-4xl sm:text-5xl font-black tracking-tight text-white tabular-nums leading-none"
+              className="ss-hero-figure font-black tracking-tight text-white"
             >
               {formatBDT(animatedEarnedSalary, lang)}
             </p>
@@ -563,6 +653,48 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   : `${formatNumber(effectiveOvertimeHours, 'en', 1)} hrs overtime`}
               </span>
             </p>
+          </div>
+
+          {/* Fluid middle KPI strip so hero stays balanced on wide screens and wraps cleanly on smaller ones */}
+          <div
+            data-testid="home-hero-desktop-kpis"
+            className="hidden sm:grid ss-hero-kpis"
+          >
+            <div className="rounded-2xl bg-white/10 border border-white/15 px-3 py-2">
+              <p className="text-[11px] font-semibold text-emerald-100/90 truncate">
+                {lang === 'bn' ? 'মূল অর্জিত' : 'Base Earned'}
+              </p>
+              <p className="text-sm font-extrabold text-white tabular-nums mt-0.5 truncate">
+                {formatBDT(Math.round(earnedSalaryBreakdown.earnedBaseSalary), lang)}
+              </p>
+            </div>
+            <div className="rounded-2xl bg-white/10 border border-white/15 px-3 py-2">
+              <p className="text-[11px] font-semibold text-emerald-100/90 truncate">
+                {lang === 'bn' ? 'ওভারটাইম আয়' : 'OT Pay'}
+              </p>
+              <p className="text-sm font-extrabold text-emerald-100 tabular-nums mt-0.5 truncate">
+                {formatBDT(Math.round(earnedSalaryBreakdown.overtimeEarnings), lang)}
+              </p>
+            </div>
+            <div className="rounded-2xl bg-white/10 border border-white/15 px-3 py-2">
+              <p className="text-[11px] font-semibold text-emerald-100/90 truncate">
+                {paymentSummary.totalReceived > 0
+                  ? lang === 'bn'
+                    ? 'বাকি আছে'
+                    : 'Balance Due'
+                  : lang === 'bn'
+                  ? 'হাতে পেয়েছেন'
+                  : 'Received'}
+              </p>
+              <p className="text-sm font-extrabold text-amber-200 tabular-nums mt-0.5 truncate">
+                {formatBDT(
+                  paymentSummary.totalReceived > 0
+                    ? earnedOutstandingBalance
+                    : Math.round(paymentSummary.totalReceived),
+                  lang
+                )}
+              </p>
+            </div>
           </div>
 
           {/* Right Side: Salary-day countdown ring OR clean set-date prompt */}
@@ -642,7 +774,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       <section
         data-testid="home-today-earning-card"
         style={{ animationDelay: '60ms' }}
-        className="wow-fade-rise rounded-[24px] p-[18px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_6px_24px_-10px_rgba(6,78,59,0.08)] space-y-3"
+        className="wow-fade-rise rounded-[24px] p-[18px] sm:p-5 bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_6px_24px_-10px_rgba(6,78,59,0.08)] flex flex-col justify-between space-y-3"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
@@ -742,6 +874,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         )}
       </section>
+      </div>
+
+      {/* Missing Past Records Quick-Fill Card (restored on Home) */}
+      <MissingRecordsSection
+        onSelectDate={(d) => onNavigateTab('attendance', undefined, d)}
+      />
 
       {/* 4. Bonus Risk Meter Card (Single source of truth) */}
       <section
@@ -887,16 +1025,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         data-testid="home-quick-actions"
         style={{ animationDelay: '180ms' }}
         aria-label={lang === 'bn' ? 'দ্রুত কাজ' : 'Quick Actions'}
-        className="wow-fade-rise grid grid-cols-2 sm:grid-cols-4 gap-[14px]"
+        className="wow-fade-rise ss-kpi-grid"
       >
         <button
           type="button"
-          data-testid="quick-action-attendance"
-          onClick={() => onNavigateTab('attendance', undefined, todayISO)}
-          className="min-h-[52px] px-3.5 py-3 rounded-[20px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_4px_16px_-8px_rgba(6,78,59,0.08)] hover:border-[#059669] text-sm font-bold text-[#064E3B] dark:text-emerald-300 flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer"
+          data-testid="quick-action-salary"
+          onClick={() => onNavigateTab('salary')}
+          className="min-h-[52px] px-3.5 py-3 rounded-[20px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_4px_16px_-8px_rgba(6,78,59,0.08)] hover:border-[#059669] text-sm font-bold text-[#064E3B] dark:text-emerald-300 flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
         >
-          <CalendarCheck2 className="w-5 h-5 text-[#059669] shrink-0" />
-          <span className="truncate">{lang === 'bn' ? 'হাজিরা দিন' : 'Attendance'}</span>
+          <Banknote className="w-5 h-5 text-[#059669] shrink-0" />
+          <span className="truncate">{lang === 'bn' ? 'বেতন দেখুন' : 'Salary'}</span>
         </button>
 
         <button
@@ -928,6 +1066,236 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <Mic className="w-5 h-5 shrink-0" />
           <span className="truncate">{lang === 'bn' ? 'ভয়েস এন্ট্রি' : 'Voice Entry'}</span>
         </button>
+      </section>
+
+      {/* Row 2 Desktop: Calendar + Monthly Breakdown (stacks smoothly below 1120px) */}
+      <div className="ss-split-main">
+      {/* 5B. Home Calendar Card (restored matching current emerald & warm-ivory UI) */}
+      <section
+        data-testid="home-calendar-card"
+        style={{ animationDelay: '210ms' }}
+        className="wow-fade-rise rounded-[24px] p-4 sm:p-[18px] bg-white dark:bg-slate-900 border border-[#D1FAE5] dark:border-slate-800 shadow-[0_6px_24px_-10px_rgba(6,78,59,0.08)] space-y-3.5 overflow-hidden"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-10 h-10 rounded-2xl bg-emerald-50 dark:bg-emerald-950/70 border border-[#D1FAE5] dark:border-emerald-800/70 text-[#064E3B] dark:text-emerald-300 flex items-center justify-center shrink-0">
+              <Calendar className="w-5 h-5" />
+            </span>
+            <div className="min-w-0">
+              <h2 className="text-base font-extrabold text-slate-900 dark:text-white leading-tight truncate">
+                {lang === 'bn' ? 'মাসিক ক্যালেন্ডার' : 'Monthly Calendar'}
+              </h2>
+              <p className="text-xs font-semibold text-[#059669] dark:text-emerald-400 truncate">
+                {formatMonthLabel(selectedMonth, lang)}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              data-testid="home-cal-prev-month-btn"
+              onClick={() => setSelectedMonth(stepMonthISO(selectedMonth, -1))}
+              aria-label={lang === 'bn' ? 'আগের মাস' : 'Previous month'}
+              className="lg:hidden min-w-[40px] min-h-[40px] rounded-xl bg-[#FFFBF2] dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 text-[#064E3B] dark:text-emerald-300 hover:border-[#059669] flex items-center justify-center cursor-pointer active:scale-[0.96] transition"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              data-testid="home-cal-next-month-btn"
+              onClick={() => setSelectedMonth(stepMonthISO(selectedMonth, 1))}
+              aria-label={lang === 'bn' ? 'পরের মাস' : 'Next month'}
+              className="lg:hidden min-w-[40px] min-h-[40px] rounded-xl bg-[#FFFBF2] dark:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 text-[#064E3B] dark:text-emerald-300 hover:border-[#059669] flex items-center justify-center cursor-pointer active:scale-[0.96] transition"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              data-testid="home-cal-manage-btn"
+              onClick={() => onNavigateTab('attendance', undefined, homeCalendarDate)}
+              className="min-h-[40px] px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 border border-[#A7F3D0] dark:border-emerald-800 text-xs font-extrabold text-[#064E3B] dark:text-emerald-300 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <span>{lang === 'bn' ? 'ম্যানেজ' : 'Manage'}</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Saturday-first Weekday Header */}
+        <div className="grid grid-cols-7 gap-1 sm:gap-1.5">
+          {HOME_WEEKDAY_HEADERS.map((h) => (
+            <div
+              key={h.en}
+              className={`py-1.5 text-center text-[11px] sm:text-xs font-extrabold rounded-xl ${
+                h.isFriday
+                  ? 'text-[#F59E0B] dark:text-amber-400 bg-amber-50/70 dark:bg-amber-950/30'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              {lang === 'bn' ? h.bn : h.en}
+            </div>
+          ))}
+        </div>
+
+        {/* Calendar Grid */}
+        <div className="grid grid-cols-7 gap-1 sm:gap-1.5" data-testid="home-calendar-grid">
+          {Array.from({ length: homeCalendarGrid.leadingEmptyDays }).map((_, idx) => (
+            <div key={`home-empty-${idx}`} aria-hidden="true" className="min-h-[46px] sm:min-h-[54px]" />
+          ))}
+
+          {homeCalendarGrid.cells.map((cell) => {
+            const isSelected = homeCalendarDate === cell.dateISO;
+            const cellReminders = homeReminderByDateMap.get(cell.dateISO) || [];
+            const cellRemMeta =
+              cellReminders.length > 0 ? getCalendarCellBadgeMeta(cellReminders) : null;
+            return (
+              <button
+                key={cell.dateISO}
+                type="button"
+                data-testid={`home-cal-day-${cell.dateISO}`}
+                aria-label={cell.weekdayDateLabel}
+                onClick={() => setHomeCalendarDate(cell.dateISO)}
+                className={`relative min-h-[46px] sm:min-h-[54px] rounded-xl sm:rounded-2xl border p-1 flex flex-col items-center justify-between transition-all cursor-pointer active:scale-[0.96] ${getHomeCalendarCellStyle(
+                  cell
+                )} ${
+                  cell.isToday
+                    ? 'ring-2 ring-[#064E3B] dark:ring-emerald-400 ring-offset-1 dark:ring-offset-slate-900'
+                    : ''
+                } ${isSelected ? 'ring-2 ring-[#F59E0B]' : ''}`}
+              >
+                <span className="text-xs sm:text-sm font-extrabold tabular-nums leading-none mt-0.5">
+                  {lang === 'bn' ? toBengaliDigits(cell.day) : cell.day}
+                </span>
+
+                <div className="w-full flex items-center justify-center gap-0.5 min-h-[12px]">
+                  {cell.otHours > 0 ? (
+                    <span
+                      className={`px-1 rounded text-[9px] sm:text-[10px] font-extrabold leading-tight tabular-nums truncate ${
+                        cell.visualStatus === 'present'
+                          ? 'bg-white/20 text-white'
+                          : 'bg-emerald-100 text-[#064E3B] dark:bg-emerald-950 dark:text-emerald-300'
+                      }`}
+                    >
+                      +{formatNumber(cell.otHours, lang, 1)}
+                    </span>
+                  ) : null}
+                  {cellRemMeta && (
+                    <span
+                      data-testid={`home-cal-reminder-dot-${cell.dateISO}`}
+                      className={`w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full shrink-0 ring-1 ring-white/80 dark:ring-slate-900/80 ${cellRemMeta.cellBadgeColor}`}
+                    />
+                  )}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Compact Legend */}
+        <div className="pt-2 border-t border-[#D1FAE5] dark:border-slate-800 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+          <span className="inline-flex items-center gap-1">
+            <span className="w-2.5 h-2.5 rounded-full bg-[#059669]" />
+            <span>{lang === 'bn' ? 'উপস্থিত' : 'Present'}</span>
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="w-2.5 h-2.5 rounded-full bg-rose-200 border border-[#DC2626]" />
+            <span>{lang === 'bn' ? 'অনুপস্থিত' : 'Absent'}</span>
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="w-2.5 h-2.5 rounded-full bg-amber-200 border border-[#F59E0B]" />
+            <span>{lang === 'bn' ? 'ছুটি / দেরি' : 'Leave / Late'}</span>
+          </span>
+          {homeReminderByDateMap.size > 0 && (
+            <>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-amber-600" />
+                <span>{lang === 'bn' ? 'টাস্ক' : 'Task'}</span>
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-teal-600" />
+                <span>{lang === 'bn' ? 'ইভেন্ট' : 'Event'}</span>
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-pink-600" />
+                <span>{lang === 'bn' ? 'জন্মদিন' : 'Birthday'}</span>
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-emerald-600" />
+                <span>{lang === 'bn' ? 'নোট' : 'Note'}</span>
+              </span>
+            </>
+          )}
+        </div>
+
+        {/* Selected Date Attendance Quick Summary */}
+        {selectedHomeCell && (
+          <div className="rounded-2xl bg-[#FFFBF2] dark:bg-slate-800/60 border border-[#D1FAE5] dark:border-slate-700 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="min-w-0 space-y-0.5">
+              <p className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                {formatDateWithWeekday(selectedHomeCell.dateISO, lang)}
+              </p>
+              <p className="text-xs font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+                {selectedHomeCell.savedRecord
+                  ? `${
+                      lang === 'bn'
+                        ? HOME_STATUS_LABELS[selectedHomeCell.savedRecord.status].bn
+                        : HOME_STATUS_LABELS[selectedHomeCell.savedRecord.status].en
+                    }${
+                      selectedHomeCell.otHours > 0
+                        ? lang === 'bn'
+                          ? ` • ওভারটাইম ${formatNumber(selectedHomeCell.otHours, 'bn', 1)} ঘণ্টা`
+                          : ` • OT ${formatNumber(selectedHomeCell.otHours, 'en', 1)} hrs`
+                        : ''
+                    }`
+                  : selectedHomeCell.visualStatus === 'default_weekly_holiday'
+                  ? lang === 'bn'
+                    ? 'সাপ্তাহিক ছুটি (শুক্রবার)'
+                    : 'Weekly Holiday (Friday)'
+                  : selectedHomeCell.visualStatus === 'default_public_holiday'
+                  ? lang === 'bn'
+                    ? 'সরকারি ছুটি'
+                    : 'Public Holiday'
+                  : lang === 'bn'
+                  ? 'হাজিরা রেকর্ড নেই'
+                  : 'No attendance marked'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('attendance', undefined, selectedHomeCell.dateISO)}
+              className="min-h-[40px] px-3.5 rounded-xl bg-gradient-to-r from-[#064E3B] to-[#059669] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 cursor-pointer active:scale-[0.98] transition"
+            >
+              <CalendarCheck2 className="w-3.5 h-3.5" />
+              <span>
+                {selectedHomeCell.savedRecord
+                  ? lang === 'bn'
+                    ? 'বিস্তারিত / এডিট'
+                    : 'View / Edit'
+                  : lang === 'bn'
+                  ? 'হাজিরা দিন'
+                  : 'Mark Duty'}
+              </span>
+            </button>
+          </div>
+        )}
+
+        {/* Read-only Calendar Date Reminders / Events / Birthdays / Notes */}
+        <CalendarDateReminderSection
+          selectedDate={homeCalendarDate}
+          selectedMonth={selectedMonth}
+          onSelectDate={(d) => {
+            if (d && /^\d{4}-\d{2}-\d{2}$/.test(d)) {
+              const m = d.slice(0, 7);
+              if (m !== selectedMonth) {
+                setSelectedMonth(m);
+              }
+              setHomeCalendarDate(d);
+            }
+          }}
+          testIdPrefix="home-cal"
+          readOnly
+        />
       </section>
 
       {/* 6. This-Month Summary Card (One breakdown + AT MOST ONE small animated donut) */}
@@ -1067,7 +1435,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         )}
       </section>
+      </div>
 
+      {/* Row 3 Desktop: Smart Comparison + Recent Transactions */}
+      <div className="ss-split-even">
       {/* 7. Smart Comparison Card */}
       <section
         data-testid="home-smart-comparison-card"
@@ -1255,6 +1626,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </ul>
         )}
       </section>
+      </div>
 
       {/* 9. Eid Bonus Planner Card (Collapsible, below the fold, no fabricated Eid date) */}
       <section

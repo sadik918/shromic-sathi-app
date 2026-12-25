@@ -6,6 +6,7 @@ import {
   canUnlinkProvider,
   classifyMfaAvailabilityError,
   classifyTotpVerificationError,
+  evaluatePasswordStrength,
   extractProviderIds,
   isValidTotpCode,
   resolveLoginMethodsState,
@@ -15,6 +16,37 @@ import {
   validateSetPasswordInput,
 } from './authSecurityLogic';
 import { PRIMARY_SUPER_ADMIN_EMAIL } from './cloudSyncHelpers';
+
+test('authSecurityLogic: evaluatePasswordStrength scores empty, weak, medium, and strong passwords', () => {
+  assert.equal(evaluatePasswordStrength('').level, 'empty');
+  assert.equal(evaluatePasswordStrength('12345').level, 'weak');
+  assert.equal(evaluatePasswordStrength('abcdef').level, 'weak');
+  assert.equal(evaluatePasswordStrength('abc12345').level, 'medium');
+  assert.equal(evaluatePasswordStrength('Strong@Pass2026').level, 'strong');
+});
+
+test('authSecurityLogic: resolveLoginMethodsState surfaces true googleEmail when linked', () => {
+  const linked = resolveLoginMethodsState({
+    uid: 'uid_g',
+    email: 'new@gmail.com',
+    emailVerified: true,
+    providerData: [
+      { providerId: 'password', email: 'new@gmail.com' },
+      { providerId: 'google.com', email: 'linked-google@gmail.com' },
+    ],
+    enrolledFactors: [],
+  });
+  assert.equal(linked.googleEmail, 'linked-google@gmail.com');
+
+  const unlinked = resolveLoginMethodsState({
+    uid: 'uid_p',
+    email: 'onlypass@gmail.com',
+    emailVerified: true,
+    providerData: [{ providerId: 'password', email: 'onlypass@gmail.com' }],
+    enrolledFactors: [],
+  });
+  assert.equal(unlinked.googleEmail, '');
+});
 
 test('authSecurityLogic: extractProviderIds and resolveLoginMethodsState accurately reflect connected methods', () => {
   assert.deepEqual(extractProviderIds(null), []);

@@ -109,9 +109,9 @@ export const PRIMARY_CALENDAR_CATEGORIES: PrimaryCategoryConfig[] = [
     shortBn: 'ইভেন্ট',
     shortEn: 'Event',
     badgeColor:
-      'bg-sky-100 text-sky-900 dark:bg-sky-950/80 dark:text-sky-300 border-sky-300 dark:border-sky-800',
-    cellBadgeColor: 'bg-sky-600 text-white',
-    cardBorderColor: 'border-sky-200/90 dark:border-sky-800/70',
+      'bg-teal-100 text-teal-900 dark:bg-teal-950/80 dark:text-teal-300 border-teal-300 dark:border-teal-800',
+    cellBadgeColor: 'bg-teal-600 text-white',
+    cardBorderColor: 'border-teal-200/90 dark:border-teal-800/70',
     addHeaderBn: 'ইভেন্ট যোগ করুন',
     addHeaderEn: 'Add Event',
     editHeaderBn: 'ইভেন্ট এডিট করুন',
