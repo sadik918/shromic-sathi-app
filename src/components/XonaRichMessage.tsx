@@ -235,6 +235,14 @@ const CHART_TONE_BAR: Record<NonNullable<Extract<XonaRichBlock, { type: 'mini_ch
   rose: 'bg-rose-500',
 };
 
+const CHART_TONE_HEX: Record<NonNullable<Extract<XonaRichBlock, { type: 'mini_chart' }>['items'][number]['tone']>, string> = {
+  emerald: '#059669',
+  teal: '#14b8a6',
+  amber: '#f59e0b',
+  sky: '#0ea5e9',
+  rose: '#f43f5e',
+};
+
 const StructuredBlockView: React.FC<{ block: XonaRichBlock; index: number }> = ({ block, index }) => {
   if (block.type === 'table') {
     return (
@@ -326,6 +334,108 @@ const StructuredBlockView: React.FC<{ block: XonaRichBlock; index: number }> = (
     );
   }
 
+  if (block.variant === 'donut') {
+    const totalVal = Math.max(
+      1,
+      block.items.reduce((acc, it) => acc + Math.max(0, Number(it.value) || 0), 0)
+    );
+    const radius = 33;
+    const circumference = 2 * Math.PI * radius;
+    let accumOffset = 0;
+
+    return (
+      <div
+        data-testid="xona-rich-chart"
+        className="mt-2.5 p-3 rounded-2xl border border-slate-200 dark:border-slate-700 bg-[#FFFBF2] dark:bg-slate-900/70 space-y-2.5"
+      >
+        <div className="text-[12.5px] font-extrabold text-[#064E3B] dark:text-emerald-300">
+          {block.title}
+        </div>
+        <div className="flex items-center gap-3">
+          <div className="relative w-[84px] h-[84px] shrink-0 flex items-center justify-center">
+            <svg
+              data-testid="xona-rich-donut-svg"
+              viewBox="0 0 88 88"
+              className="w-full h-full -rotate-90"
+              aria-hidden="true"
+            >
+              <circle
+                cx="44"
+                cy="44"
+                r={radius}
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="12"
+                className="text-slate-200/80 dark:text-slate-700"
+              />
+              {block.items.map((item, ii) => {
+                const share = Math.max(0, Number(item.value) || 0) / totalVal;
+                const arcLen = Math.max(share * circumference, share > 0 ? 3 : 0);
+                const offset = -accumOffset;
+                accumOffset += share * circumference;
+                const strokeHex = CHART_TONE_HEX[item.tone || 'emerald'];
+                return (
+                  <circle
+                    key={`dn-${index}-${ii}`}
+                    cx="44"
+                    cy="44"
+                    r={radius}
+                    fill="none"
+                    stroke={strokeHex}
+                    strokeWidth="12"
+                    strokeDasharray={`${arcLen} ${circumference}`}
+                    strokeDashoffset={offset}
+                    strokeLinecap="butt"
+                  />
+                );
+              })}
+            </svg>
+            {(block.centerValue || block.centerLabel) && (
+              <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-1 pointer-events-none">
+                {block.centerLabel && (
+                  <span className="text-[9.5px] font-bold text-slate-500 dark:text-slate-400 leading-none">
+                    {block.centerLabel}
+                  </span>
+                )}
+                {block.centerValue && (
+                  <span className="text-[11px] font-extrabold text-[#064E3B] dark:text-emerald-300 tabular-nums leading-tight mt-0.5 truncate max-w-[54px]">
+                    {block.centerValue}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="flex-1 min-w-0 space-y-1.5">
+            {block.items.map((item, ii) => {
+              const pct = Math.max(4, Math.min(100, Math.round(item.percent)));
+              const barClass = CHART_TONE_BAR[item.tone || 'emerald'];
+              return (
+                <div key={`dl-${index}-${ii}`} className="space-y-0.5">
+                  <div className="flex items-center justify-between gap-2 text-[12px]">
+                    <span className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-200 font-semibold min-w-0 truncate">
+                      <span className={`w-2 h-2 rounded-full shrink-0 ${barClass}`} />
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    <span className="text-slate-900 dark:text-white font-bold tabular-nums shrink-0">
+                      {item.valueLabel}
+                    </span>
+                  </div>
+                  <div className="w-full h-1.5 rounded-full bg-slate-200/75 dark:bg-slate-700/90 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full ${barClass}`}
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       data-testid="xona-rich-chart"
@@ -334,26 +444,29 @@ const StructuredBlockView: React.FC<{ block: XonaRichBlock; index: number }> = (
       <div className="text-[12.5px] font-extrabold text-[#064E3B] dark:text-emerald-300">
         {block.title}
       </div>
-      <div className="space-y-2">
-        {block.items.map((item, ii) => {
-          const pct = Math.max(4, Math.min(100, Math.round(item.percent)));
+      {/* Compact vertical column mini bar chart */}
+      <div
+        data-testid="xona-rich-bar-chart"
+        className="grid gap-2 pt-2 px-1 items-end"
+        style={{ gridTemplateColumns: `repeat(${Math.max(1, Math.min(block.items.length, 5))}, minmax(0, 1fr))` }}
+      >
+        {block.items.slice(0, 5).map((item, ii) => {
+          const pct = Math.max(8, Math.min(100, Math.round(item.percent)));
           const barClass = CHART_TONE_BAR[item.tone || 'emerald'];
           return (
-            <div key={`mc-${index}-${ii}`} className="space-y-1">
-              <div className="flex items-center justify-between gap-2 text-[12.5px]">
-                <span className="text-slate-700 dark:text-slate-200 font-semibold truncate">
-                  {item.label}
-                </span>
-                <span className="text-slate-900 dark:text-white font-bold tabular-nums shrink-0">
-                  {item.valueLabel}
-                </span>
-              </div>
-              <div className="w-full h-2 rounded-full bg-slate-200/75 dark:bg-slate-700/90 overflow-hidden">
+            <div key={`bc-${index}-${ii}`} className="flex flex-col items-center min-w-0">
+              <span className="text-[10.5px] font-extrabold text-slate-800 dark:text-slate-100 tabular-nums truncate max-w-full mb-1">
+                {item.valueLabel}
+              </span>
+              <div className="w-full max-w-[36px] h-[64px] rounded-xl bg-slate-200/70 dark:bg-slate-800 flex items-end justify-center p-1 overflow-hidden">
                 <div
-                  className={`h-full rounded-full transition-all duration-500 ${barClass}`}
-                  style={{ width: `${pct}%` }}
+                  className={`w-full rounded-lg transition-all duration-500 ${barClass}`}
+                  style={{ height: `${pct}%` }}
                 />
               </div>
+              <span className="mt-1 text-[11px] font-bold text-slate-600 dark:text-slate-300 truncate max-w-full text-center">
+                {item.label}
+              </span>
             </div>
           );
         })}

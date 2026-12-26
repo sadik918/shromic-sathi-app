@@ -5,6 +5,14 @@
  * Safe for both client and server imports.
  */
 import type { MoreSubView, NavTab } from '../types';
+import {
+  XONA_KNOWLEDGE_VERSION,
+  answerFromXonaKnowledgePack,
+  buildXonaKnowledgeSummaryForPrompt,
+  normalizeXonaAdminKnowledgeNote,
+} from './xonaKnowledgePack.ts';
+
+export { XONA_KNOWLEDGE_VERSION, normalizeXonaAdminKnowledgeNote };
 
 export type XonaVoiceProfileId =
   | 'soft_female_bn'
@@ -31,6 +39,9 @@ export type XonaRichBlock =
   | {
       type: 'mini_chart';
       title: string;
+      variant?: 'donut' | 'bar';
+      centerLabel?: string;
+      centerValue?: string;
       items: Array<{
         label: string;
         value: number;
@@ -109,6 +120,12 @@ export const XONA_WORKER_MODELS = [XONA_PRIMARY_MODEL, XONA_FALLBACK_MODEL] as c
 export const XONA_DEFAULT_MAX_RETRIES = 2;
 export const XONA_DEFAULT_RETRY_DELAYS_MS = [450, 900] as const;
 
+// Prompt 79 fast-chat runtime tuning (no slow retry loops during live chat)
+export const XONA_MAX_HISTORY_TURNS = 6;
+export const XONA_FAST_CHAT_TIMEOUT_MS = 8000;
+export const XONA_WORKER_FAST_TIMEOUT_MS = 3500;
+export const XONA_FAST_MAX_RETRIES = 0;
+
 export const XONA_DAILY_LIMIT_REPLY_BN =
   'আজকের জন্য আপনার জোনা প্রশ্ন সীমা (২৫টি) শেষ হয়েছে। আগামীকাল আবার নতুন প্রশ্ন করতে পারবেন। তবে অ্যাপের কুইক গাইড ও হিসাব-সংরক্ষণের কমান্ড এখনো ব্যবহার করতে পারবেন!';
 export const XONA_DAILY_LIMIT_REPLY_EN =
@@ -120,6 +137,8 @@ export interface XonaPublicConfig {
   voiceProfile: XonaVoiceProfileId;
   hasExternalAi: boolean;
   workerUrl?: string;
+  knowledgeNote?: string;
+  knowledgeVersion?: string;
   updatedAt: string | null;
 }
 
@@ -130,6 +149,8 @@ export interface XonaAdminStatus {
   apiBaseUrl: string;
   hasConnectionKey: boolean;
   connectionKeyMasked: string;
+  knowledgeNote?: string;
+  knowledgeVersion?: string;
   lastTestStatus: 'untested' | 'ok' | 'failed';
   lastTestMessageBn: string;
   lastTestMessageEn: string;
@@ -644,8 +665,9 @@ export function answerXonaFromInAppGuide(params: {
   activeTab: NavTab | string;
   moreSubView?: MoreSubView | string;
   lang: 'bn' | 'en';
+  adminNote?: string;
 }): { reply: string; matchedTabId: string | null; isUnknown: boolean } {
-  const { question, activeTab, moreSubView, lang } = params;
+  const { question, activeTab, moreSubView, lang, adminNote } = params;
   const q = normalizeBanglishForIntent(String(question || '').trim()).toLowerCase();
   const detailed = isXonaDetailedRequest(question);
   const activeGuide = resolveActiveXonaGuide(activeTab, moreSubView);
@@ -760,6 +782,21 @@ export function answerXonaFromInAppGuide(params: {
       reply: lang === 'bn' ? XONA_UNKNOWN_REPLY_BN : XONA_UNKNOWN_REPLY_EN,
       matchedTabId: null,
       isUnknown: true,
+    };
+  }
+
+  // Match full grounded knowledge pack (rules, formulas, Friday, helplines, reports, subscription, security, admin note)
+  const packMatch = answerFromXonaKnowledgePack({
+    question: q,
+    lang,
+    detailed,
+    adminNote,
+  });
+  if (packMatch) {
+    return {
+      reply: packMatch.reply,
+      matchedTabId: packMatch.matchedTabId,
+      isUnknown: false,
     };
   }
 
@@ -2083,6 +2120,55 @@ export const XONA_NO_BN_VOICE_NOTE_BN =
 export const XONA_NO_BN_VOICE_NOTE_EN =
   'No Bangla voice on this device and the voice server is unavailable right now — showing the full reply in clear text below.';
 
+/** Formats an honest, specific Bangla/English voice failure note instead of blindly blaming the server. */
+export function buildXonaTtsFailureNote(
+  reason: string | undefined,
+  lang: 'bn' | 'en' = 'bn'
+): string {
+  const r = String(reason || '').trim().toLowerCase();
+  const isBn = lang === 'bn';
+
+  if (r === 'offline') {
+    return isBn
+      ? 'ইন্টারনেট সংযোগ নেই ও ডিভাইসে বাংলা ভয়েস নেই — তাই উত্তরটি নিচে পরিষ্কার লেখায় দেখানো হচ্ছে।'
+      : 'You are offline and this device has no Bangla voice — showing the reply in text below.';
+  }
+  if (r === 'playback_blocked') {
+    return isBn
+      ? 'ব্রাউজার স্বয়ংক্রিয় অডিও আটকে দিয়েছে — শুনতে উত্তরটির নিচে "শুনুন" বাটনে চাপ দিন।'
+      : 'Browser blocked audio playback — tap Listen below the reply to play.';
+  }
+  if (r === 'playback_error' || r === 'decode_error') {
+    return isBn
+      ? 'অডিওটি এই ডিভাইসে চালানো বা ডিকোড করা যায়নি — উত্তরটি নিচে পরিষ্কার লেখায় দেখানো হচ্ছে।'
+      : 'Could not decode or play the audio on this device — showing the reply in text below.';
+  }
+  if (r === 'timeout' || r === 'worker_timeout') {
+    return isBn
+      ? 'ভয়েস সার্ভার থেকে সাড়া আসতে দেরি হচ্ছে (টাইমআউট) — একটু পরে আবার "শুনুন" চাপুন।'
+      : 'Voice server took too long to respond (timeout) — please tap Listen again in a moment.';
+  }
+  if (r.startsWith('http_') || r.startsWith('worker_http_')) {
+    const code = r.replace(/^(?:worker_)?http_/, '').toUpperCase();
+    return isBn
+      ? `ভয়েস সার্ভারে সাময়িক ত্রুটি (${code}) হয়েছে — তাই উত্তরটি লেখায় দেখানো হচ্ছে।`
+      : `Voice server returned an error (${code}) — showing the reply in text below.`;
+  }
+  if (r === 'invalid_audio_payload') {
+    return isBn
+      ? 'ভয়েস সার্ভার থেকে সঠিক অডিও ডেটা পাওয়া যায়নি — তাই উত্তরটি লেখায় দেখানো হচ্ছে।'
+      : 'Voice server returned an unreadable audio payload — showing the reply in text below.';
+  }
+  if (r === 'network_or_cors' || r === 'worker_unreachable') {
+    return isBn
+      ? 'ভয়েস সার্ভারে সংযোগ করা যায়নি (নেটওয়ার্ক সমস্যা) — তাই উত্তরটি লেখায় দেখানো হচ্ছে।'
+      : 'Could not reach the voice server right now — showing the reply in text below.';
+  }
+  return isBn
+    ? 'এই মুহূর্তে বাংলা অডিও চালানো যায়নি — উত্তরটি নিচে পরিষ্কার লেখায় দেখানো হচ্ছে।'
+    : 'Could not play Bangla audio right now — showing the full reply in clear text below.';
+}
+
 export interface XonaUserVoicePrefs {
   enabled: boolean;
   rate: number;
@@ -2593,7 +2679,8 @@ export function coerceShortXonaReply(reply: string, detailed = false): string {
 
 /**
  * Guaranteed warm, short Bangla conversational safety-net when an external AI model
- * repeatedly replies in English to a Bangla user. Never leaks raw English.
+ * is slow, temporarily unavailable, or replies in English to a Bangla user.
+ * Never invents legal rates/numbers and never shows a dead "server down" retry loop.
  */
 export function buildXonaBanglaFallback(
   question: string,
@@ -2601,11 +2688,27 @@ export function buildXonaBanglaFallback(
   moreSubView?: string
 ): string {
   const guide = resolveActiveXonaGuide(moreSubView || activeTab);
-  const q = String(question || '').trim();
+  const q = String(question || '').trim().toLowerCase();
+
+  if (/(ছুটির\s*দিন|শুক্রবার|সাপ্তাহিক\s*ছুটি|holiday|friday)/.test(q)) {
+    return 'ছুটির দিনে কাজ করলে আপনার কারখানার নীতি ও শ্রম আইন অনুযায়ী সাধারণত বিকল্প ছুটি বা দ্বিগুণ মজুরি প্রযোজ্য হয় — নিশ্চিত হতে আপনার নিয়োগপত্র বা এইচআর থেকে জেনে নিন। অ্যাপে "ওভারটাইম" ও "হাজিরা" ট্যাবে দিনটির কাজ সহজে লিখে রাখতে পারবেন।';
+  }
+  if (/(ওভারটাইম|ওটি|overtime|\bot\b)/.test(q)) {
+    return 'ওভারটাইম হিসাব করতে আপনার প্রোফাইলের মূল বেতন ও ঘণ্টা অনুযায়ী অ্যাপ নিজেই আনুমানিক আয় দেখায়। "আজ ২ ঘণ্টা ওভারটাইম করেছি" লিখলে আমি সরাসরি কার্ড তৈরি করে দেবো!';
+  }
+  if (/(বেতন|বোনাস|ইনক্রিমেন্ট|মজুরি|salary|bonus)/.test(q)) {
+    return 'বেতন, ভাতা বা বোনাসের হিসাব আপনার সংরক্ষিত তথ্য দিয়েই অ্যাপ হিসাব করে। "এই মাসের বেতন কত?" লিখলে এখনই চার্ট ও টেবিলসহ দেখিয়ে দেবো!';
+  }
+  if (/(খরচ|বাজার|হিসাব|টাকা|expense|bazar)/.test(q)) {
+    return 'খরচ বা বাজারের হিসাব লিখতে শুধু বলুন যেমন: "আজ ৫০০ টাকা বাজার করছি" — আমি সঠিক তারিখে সেভ করে হিসাবের পাতায় দেখিয়ে দেবো।';
+  }
+  if (/(হাজিরা|উপস্থিত|অনুপস্থিত|দেরি|attendance|present|absent)/.test(q)) {
+    return 'হাজিরা দিতে "আজকে উপস্থিত" বা "গতকাল ছুটি ছিল" লিখলেই আমি নিশ্চিত করার কার্ড দেখাবো — হ্যাঁ চাপলেই সেভ হয়ে যাবে।';
+  }
   if (/(কীভাবে|কিভাবে|কাজ|ব্যবহার|শেখাও|বুঝাও)/.test(q)) {
     return `${guide.labelBn} পাতায় ${guide.whatIsBn}\nআরও ধাপ জানতে "বিস্তারিত বলো" লিখুন।`;
   }
-  return 'হ্যাঁ, শুনছি! একটু সহজ করে আবার বলবেন — আমি সাহায্য করছি।';
+  return 'হ্যাঁ, শুনছি! এখন একটু ব্যস্ত থাকায় বিস্তারিত উত্তর আসতে দেরি হচ্ছে — প্রশ্নটি আরেকবার ছোট করে লিখলে অথবা হাজিরা, ওভারটাইম, বেতন বা বাজারের হিসাব জানতে চাইলে এখনই সাহায্য করতে পারবো।';
 }
 
 /**
@@ -2617,11 +2720,16 @@ export function buildXonaWorkerSystemPrompt(params: {
   moreSubView?: string;
   userSummary?: string;
   detailed?: boolean;
+  adminNote?: string;
 }): string {
   const guide = resolveActiveXonaGuide(params.moreSubView || params.activeTab);
   const summaryLine = params.userSummary?.trim()
     ? `Saved summary: ${params.userSummary.trim()}`
     : '';
+  const knowledgeDigest = buildXonaKnowledgeSummaryForPrompt({
+    lang: params.lang,
+    adminNote: params.adminNote,
+  });
 
   const languageRule =
     params.lang === 'bn'
@@ -2641,8 +2749,9 @@ export function buildXonaWorkerSystemPrompt(params: {
     languageRule,
     lengthRule,
     `Background screen context (ONLY mention or explain tabs if user asks "কীভাবে" / how-to): "${guide.labelBn}" (${guide.whatIsBn}) | Steps: ${stepSnippet}`,
+    knowledgeDigest,
     summaryLine,
-    'Rules: 1) Remember prior chat turns & NEVER repeat yourself. 2) NEVER give unsolicited tab lectures or push attendance/overtime/expense in greetings or casual chat — converse naturally first. 3) Voice-friendly plain text ONLY — avoid /, *, #, markdown clutter, or URLs. 4) Handle typos/Banglish naturally; if truly unintelligible ask ONCE: "দুঃখিত, ঠিক বুঝতে পারিনি — আরেকবার বলবেন?". 5) NEVER invent salary rates, law numbers, or unconfirmed entries.',
+    'Rules: 1) Remember prior chat turns & NEVER repeat yourself. 2) NEVER give unsolicited tab lectures or push attendance/overtime/expense in greetings or casual chat — converse naturally first. 3) Voice-friendly plain text ONLY — avoid /, *, #, markdown clutter, or URLs. 4) Handle typos/Banglish naturally; if truly unintelligible ask ONCE: "দুঃখিত, ঠিক বুঝতে পারিনি — আরেকবার বলবেন?". 5) Answer strictly from the App Knowledge Pack + real saved data; NEVER invent salary rates, law numbers, or unconfirmed entries.',
   ]
     .filter(Boolean)
     .join('\n');

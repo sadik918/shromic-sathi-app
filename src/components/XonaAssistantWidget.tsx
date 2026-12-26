@@ -37,18 +37,15 @@ import {
   XONA_DAILY_LIMIT_REPLY_BN,
   XONA_DAILY_LIMIT_REPLY_EN,
   XONA_DAILY_WORKER_LIMIT,
-  XONA_DEFAULT_MAX_RETRIES,
-  XONA_DEFAULT_RETRY_DELAYS_MS,
   XONA_DEFAULT_VOICE,
   XONA_DEFAULT_WORKER_URL,
   XONA_FALLBACK_MODEL,
-  XONA_NO_BN_VOICE_NOTE_BN,
-  XONA_NO_BN_VOICE_NOTE_EN,
+  XONA_FAST_CHAT_TIMEOUT_MS,
+  XONA_FAST_MAX_RETRIES,
+  XONA_MAX_HISTORY_TURNS,
   XONA_OFFLINE_QUEUED_BN,
   XONA_OFFLINE_QUEUED_EN,
   XONA_QUEUE_EVENT,
-  XONA_RETRYING_BN,
-  XONA_RETRYING_EN,
   XONA_RETRY_BUTTON_BN,
   XONA_RETRY_BUTTON_EN,
   XONA_VISIBILITY_EVENT,
@@ -57,6 +54,7 @@ import {
   XONA_WORKER_DETAILED_MAX_TOKENS,
   XONA_WORKER_DOWN_REPLY_BN,
   XONA_WORKER_DOWN_REPLY_EN,
+  XONA_WORKER_FAST_TIMEOUT_MS,
   XONA_WORKER_MAX_TOKENS,
   answerXonaFromInAppGuide,
   buildXonaBanglaFallback,
@@ -66,6 +64,7 @@ import {
   buildXonaPoliteUnknownReply,
   buildXonaSavedReply,
   buildXonaTabContext,
+  buildXonaTtsFailureNote,
   buildXonaWorkerSystemPrompt,
   clearXonaQueue,
   coerceShortXonaReply,
@@ -101,6 +100,10 @@ import {
   type XonaPublicConfig,
   type XonaRichBlock,
 } from '../utils/xonaGuide';
+import {
+  XONA_KNOWLEDGE_VERSION,
+  readCachedXonaKnowledgeNote,
+} from '../utils/xonaKnowledgePack';
 import { playXonaSpeechWithFallback, prefetchXonaTtsAudio } from '../utils/xonaTts';
 import { isSafeHttpsGatewayUrl } from '../utils/payverify';
 import {
@@ -172,6 +175,16 @@ function writeXonaGuideCache(cacheKey: string, reply: string): void {
   } catch {
     // ignore storage quota errors
   }
+}
+
+let lastXonaKeepWarmAt = 0;
+
+function pingXonaKeepWarmHealth(): void {
+  if (typeof window === 'undefined' || typeof fetch !== 'function') return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  if (Date.now() - lastXonaKeepWarmAt < 45_000) return;
+  lastXonaKeepWarmAt = Date.now();
+  void fetch('/api/xona/health?warm=1', { method: 'GET' }).catch(() => {});
 }
 
 function getDailyWorkerCountKey(uid: string): string {
@@ -379,6 +392,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   const [isListening, setIsListening] = useState(false);
   const [voiceError, setVoiceError] = useState('');
   const [showBnVoiceNote, setShowBnVoiceNote] = useState(false);
+  const [bnVoiceNoteReason, setBnVoiceNoteReason] = useState<string | undefined>(undefined);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [activeTour, setActiveTour] = useState<{
     tour: XonaTourDefinition;
@@ -714,7 +728,9 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     }
   }, []);
 
-  const triggerBnVoiceNoteOnce = useCallback(() => {
+  const triggerBnVoiceNoteOnce = useCallback((reason?: string) => {
+    // Allow explicit playback failures (like autoplay block or transient HTTP error) to show
+    // honest diagnostics without spamming repeated identical notices.
     const alreadySeenNote =
       bnVoiceNoteShownRef.current ||
       (typeof sessionStorage !== 'undefined' &&
@@ -726,6 +742,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     } catch {
       // ignore
     }
+    setBnVoiceNoteReason(reason);
     setShowBnVoiceNote(true);
   }, []);
 
@@ -868,9 +885,11 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         workerUrl: publicConfig.workerUrl,
         voices: availableVoices,
         signal: controller.signal,
+        bypassWorkerCooldown: true,
         onAudioStart: () => {
           if (ttsSessionRef.current === sessionToken) {
             setSpeakingMsgId(msgId);
+            setShowBnVoiceNote(false);
           }
         },
         onMissingBnVoiceTextOnly: triggerBnVoiceNoteOnce,
@@ -1187,6 +1206,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         workerUrl: publicConfig.workerUrl,
         voices: availableVoices,
         signal: q.controller.signal,
+        onAudioStart: () => setShowBnVoiceNote(false),
         onMissingBnVoiceTextOnly: triggerBnVoiceNoteOnce,
       }).finally(() => {
         if (q.cancelled || q.controller.signal.aborted || ttsQueueRef.current !== q) return;
@@ -1376,6 +1396,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     setConfirmClearOpen(false);
     setViewMode(initialMode);
     setIsOpen(true);
+    pingXonaKeepWarmHealth();
     setMessages((prev) => {
       if (prev.length > 0) return prev;
       const introText = buildXonaGreeting({
@@ -2088,10 +2109,10 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       setInputText('');
       setRetryStatus('');
 
-      // Snapshot prior conversation history BEFORE appending the current turn
+      // Snapshot prior conversation history (last 6 turns only for fast replies)
       const sessionHistory: XonaConversationTurn[] = messagesRef.current
         .filter((m) => !m.isStreaming && !m.retryPromptText && m.text.trim().length > 0)
-        .slice(-12)
+        .slice(-XONA_MAX_HISTORY_TURNS)
         .map((m) => ({
           role: m.role,
           text: m.text.trim().slice(0, 500),
@@ -2141,16 +2162,20 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         setPendingClarification(null);
         setPendingProposal(null);
         pendingProposalRef.current = null;
+        const effectiveAdminNote =
+          publicConfig.knowledgeNote || readCachedXonaKnowledgeNote();
         const guideAns = answerXonaFromInAppGuide({
           question,
           activeTab,
           moreSubView,
           lang: replyLang,
+          adminNote: effectiveAdminNote,
         });
         const guideNavTarget = !guideAns.isUnknown
           ? resolveGuideNavTarget(guideAns.matchedTabId)
           : undefined;
-        const guideCacheKey = `${replyLang}::${currentGuide.id}::${normalizeCacheQuestion(question)}`;
+        const noteSig = effectiveAdminNote ? `n${effectiveAdminNote.length}_${effectiveAdminNote.slice(0, 16)}` : 'n0';
+        const guideCacheKey = `${replyLang}::${publicConfig.knowledgeVersion || XONA_KNOWLEDGE_VERSION}::${noteSig}::${currentGuide.id}::${normalizeCacheQuestion(question)}`;
         const cachedGuide = readXonaGuideCache(guideCacheKey);
 
         if (cachedGuide) {
@@ -2397,10 +2422,29 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         }
       }
 
-      // 3. Clear any pending clarification before unknown / worker turn (no unsolicited tab lectures!)
+      // 3. Clear any pending clarification before cache / worker turn (no unsolicited tab lectures!)
       setPendingClarification(null);
       const optionalNavTarget = undefined;
       const cacheKey = `${replyLang}::${currentGuide.id}::${normalizeCacheQuestion(question)}`;
+
+      // Instant local cache hit for repeated common free-chat questions
+      const cachedFreeReply = readXonaGuideCache(cacheKey);
+      if (cachedFreeReply && !isXonaNavStubReply(cachedFreeReply)) {
+        void logXonaUsageEventClient({
+          inputType,
+          actionCategory: 'guide',
+          activeTab: currentGuide.id,
+          result: 'success',
+          isDemoMode: data.isDemoMode,
+        });
+        streamAssistantReply({
+          id: `xona_cache_${Date.now()}`,
+          fullText: cachedFreeReply,
+          replyLang,
+          fromCall,
+        });
+        return;
+      }
 
       // 3.5 Truly unintelligible noise/gibberish -> polite ask ONCE with chips (never guess, never repeat-annoy)
       if (isXonaUnintelligibleInput(question)) {
@@ -2531,6 +2575,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         moreSubView,
         userSummary,
         detailed,
+        adminNote: publicConfig.knowledgeNote || readCachedXonaKnowledgeNote(),
       });
 
       const ensureBanglaReply = async (rawCandidate: string): Promise<string> => {
@@ -2573,12 +2618,6 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           out = regenerated || buildXonaBanglaFallback(question, activeTab, moreSubView);
         }
         return coerceShortXonaReply(out, detailed);
-      };
-
-      const onRetryNotice = () => {
-        if (!streamStoppedRef.current) {
-          setRetryStatus(isReplyBn ? XONA_RETRYING_BN : XONA_RETRYING_EN);
-        }
       };
 
       const tryConsumeLiveStream = async (resp: Response): Promise<string | null> => {
@@ -2718,10 +2757,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                 fallbackModel: XONA_FALLBACK_MODEL,
               }),
             signal: controller.signal,
-            maxRetries: XONA_DEFAULT_MAX_RETRIES,
-            retryDelaysMs: XONA_DEFAULT_RETRY_DELAYS_MS,
-            timeoutMs: 12000,
-            onRetry: onRetryNotice,
+            maxRetries: XONA_FAST_MAX_RETRIES,
+            timeoutMs: XONA_FAST_CHAT_TIMEOUT_MS,
           });
           const resp = proxyResult.response;
           if (resp) {
@@ -2818,10 +2855,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                   fallbackModel: XONA_FALLBACK_MODEL,
                 }),
               signal: controller.signal,
-              maxRetries: XONA_DEFAULT_MAX_RETRIES,
-              retryDelaysMs: XONA_DEFAULT_RETRY_DELAYS_MS,
-              timeoutMs: 9000,
-              onRetry: onRetryNotice,
+              maxRetries: XONA_FAST_MAX_RETRIES,
+              timeoutMs: XONA_WORKER_FAST_TIMEOUT_MS,
             });
             const workerResp = workerRes.response;
             if (workerResp) {
@@ -2882,15 +2917,27 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         }
 
         if (!workerAnswered) {
+          if (isReplyBn) {
+            replyText = buildXonaBanglaFallback(question, activeTab, moreSubView);
+            isUnknown = false;
+            outcome = 'success';
+          } else {
+            replyText = sanitizeXonaErrorForUser('', replyLang);
+            isUnknown = true;
+            outcome = 'failed';
+          }
+        }
+      } catch {
+        if (controller.signal.aborted || streamStoppedRef.current) return;
+        if (isReplyBn) {
+          replyText = buildXonaBanglaFallback(question, activeTab, moreSubView);
+          isUnknown = false;
+          outcome = 'success';
+        } else {
           replyText = sanitizeXonaErrorForUser('', replyLang);
           isUnknown = true;
           outcome = 'failed';
         }
-      } catch {
-        if (controller.signal.aborted || streamStoppedRef.current) return;
-        replyText = sanitizeXonaErrorForUser('', replyLang);
-        isUnknown = true;
-        outcome = 'failed';
       } finally {
         if (streamAbortRef.current === controller) {
           streamAbortRef.current = null;
@@ -3965,7 +4012,10 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                     className="px-3.5 py-1.5 bg-slate-50 dark:bg-slate-800/90 border-t border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-[11.5px] flex items-center justify-between gap-2 shrink-0"
                   >
                     <span className="min-w-0 leading-snug">
-                      {isReplySessionBn ? XONA_NO_BN_VOICE_NOTE_BN : XONA_NO_BN_VOICE_NOTE_EN}
+                      {buildXonaTtsFailureNote(
+                        bnVoiceNoteReason,
+                        isReplySessionBn ? 'bn' : 'en'
+                      )}
                     </span>
                     <button
                       type="button"

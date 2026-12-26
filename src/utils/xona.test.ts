@@ -9,10 +9,15 @@ import {
   XONA_UNKNOWN_REPLY_BN,
   XONA_VOICE_OPTIONS,
   XONA_FALLBACK_MODEL,
+  XONA_FAST_CHAT_TIMEOUT_MS,
+  XONA_FAST_MAX_RETRIES,
+  XONA_KNOWLEDGE_VERSION,
+  XONA_MAX_HISTORY_TURNS,
   XONA_PRIMARY_MODEL,
   XONA_RETRYING_BN,
   XONA_WORKER_DETAILED_MAX_TOKENS,
   XONA_WORKER_DOWN_REPLY_BN,
+  XONA_WORKER_FAST_TIMEOUT_MS,
   XONA_WORKER_MAX_TOKENS,
   XONA_POLITE_UNKNOWN_BN,
   answerXonaFromInAppGuide,
@@ -23,6 +28,7 @@ import {
   buildXonaPoliteUnknownReply,
   buildXonaSavedReply,
   buildXonaTabContext,
+  buildXonaTtsFailureNote,
   buildXonaWorkerSystemPrompt,
   clampXonaVoiceRate,
   clearXonaQueue,
@@ -86,7 +92,11 @@ import {
 } from './xonaServer.ts';
 import {
   clearXonaTtsCaches,
+  decodeTtsAudioResponse,
   fetchXonaTtsAudio,
+  hasRiffWavHeader,
+  normalizePlayableAudioPayload,
+  parseMimeSampleRate,
   playXonaSpeechWithFallback,
 } from './xonaTts.ts';
 import { buildXonaUserDataSummary, parseXonaIntent } from './xonaActions.ts';
@@ -933,7 +943,14 @@ test('Prompt 67: 5-turn Bangla conversation maintains context, handles empathy/s
     assert.equal((capturedBody as any).activeTab, 'expenses');
     assert.equal((capturedBody as any).userSummary, summary);
     assert.equal((capturedBody as any).systemPrompt, sysPrompt);
-    assert.equal((capturedBody as any).history.length, history.length);
+    assert.equal(
+      (capturedBody as any).history.length,
+      Math.min(history.length, XONA_MAX_HISTORY_TURNS)
+    );
+    assert.equal(
+      (capturedBody as any).history.at(-1).text,
+      history.at(-1)!.text
+    );
   } finally {
     globalThis.fetch = origFetch;
   }
@@ -1830,6 +1847,297 @@ test('Prompt 77: xonaSourceTag marker lifecycle, display/edit stripping, determi
   }
   assert.ok(XONA_SOURCE_BADGE_BN.includes('জোনা'));
 });
+
+test('Prompt 78: Worker POST /xona/tts {audio, mime: L16 PCM} wraps into playable WAV at exact rate and distinguishes real failure reasons', async () => {
+  clearXonaTtsCaches();
+  clearXonaServerTtsCache();
+
+  // 1. Simulate live Worker v4 response: JSON { audio, mime: 'audio/L16;codec=pcm;rate=24000' } with headerless raw 16-bit LE PCM
+  const pcmBytes = new Uint8Array(480); // 10ms of 24kHz mono 16-bit PCM
+  for (let i = 0; i < pcmBytes.length; i += 2) {
+    pcmBytes[i] = (i * 3) & 0xff;
+    pcmBytes[i + 1] = 0x05;
+  }
+  const pcmBase64 = Buffer.from(pcmBytes).toString('base64');
+  // Also test URL-safe / whitespace base64 cleaning
+  const urlSafeB64 = pcmBase64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+  const parsedRate = parseMimeSampleRate('audio/L16;codec=pcm;rate=24000');
+  assert.equal(parsedRate, 24000);
+
+  const workerPcmResponse = new Response(
+    JSON.stringify({
+      audio: urlSafeB64,
+      mime: 'audio/L16;codec=pcm;rate=24000',
+      model: 'gemini-2.5-flash-preview-tts',
+    }),
+    {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    }
+  );
+  const decoded = await decodeTtsAudioResponse(workerPcmResponse);
+  assert.ok(decoded, 'Should decode Worker {audio, mime} response');
+  assert.equal(decoded!.mimeType, 'audio/wav');
+  assert.ok(hasRiffWavHeader(decoded!.bytes), 'Raw PCM must be wrapped in 44-byte RIFF/WAV header');
+  assert.equal(decoded!.bytes.byteLength, 44 + pcmBytes.byteLength);
+
+  // Check exact 24000 Hz sampleRate in WAV header bytes 24..27 (little-endian)
+  const wavView = new DataView(decoded!.bytes.buffer, decoded!.bytes.byteOffset, decoded!.bytes.byteLength);
+  assert.equal(wavView.getUint32(24, true), 24000);
+  assert.equal(wavView.getUint16(22, true), 1); // mono
+  assert.equal(wavView.getUint16(34, true), 16); // 16-bit
+
+  // 2. Existing WAV header keeps intact without double-wrapping, strips `;rate=` params from MIME
+  const doubleCheck = normalizePlayableAudioPayload(decoded!.bytes, 'audio/wav;rate=24000');
+  assert.equal(doubleCheck.mimeType, 'audio/wav');
+  assert.equal(doubleCheck.bytes.byteLength, decoded!.bytes.byteLength);
+
+  // 3. playXonaSpeechWithFallback succeeds via Worker v4 {audio, mime} with ZERO false "server বন্ধ" error
+  clearXonaTtsCaches();
+  let gotPlayedWav = false;
+  let falseNoteCalled = 0;
+  const workerFetch: typeof fetch = (async () =>
+    new Response(
+      JSON.stringify({ audio: pcmBase64, mime: 'audio/L16;codec=pcm;rate=24000' }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )) as typeof fetch;
+
+  const resOk = await playXonaSpeechWithFallback({
+    text: 'হ্যালো, আমি জোনা।',
+    lang: 'bn',
+    voices: [],
+    bypassWorkerCooldown: true,
+    fetchImpl: workerFetch,
+    playAudioBytesImpl: async ({ bytes, mimeType }) => {
+      assert.equal(mimeType, 'audio/wav');
+      assert.ok(hasRiffWavHeader(bytes));
+      gotPlayedWav = true;
+      return true;
+    },
+    onMissingBnVoiceTextOnly: () => {
+      falseNoteCalled += 1;
+    },
+  });
+  assert.equal(resOk.ok, true);
+  assert.equal(resOk.used, 'worker');
+  assert.equal(gotPlayedWav, true);
+  assert.equal(falseNoteCalled, 0);
+
+  // 4. Real server HTTP failure vs offline vs playback error produce accurate honest diagnostic reasons
+  clearXonaTtsCaches();
+  let capturedReason: string | undefined;
+  const fail502Fetch: typeof fetch = (async () => new Response('Bad Gateway', { status: 502 })) as typeof fetch;
+  await playXonaSpeechWithFallback({
+    text: 'টেস্ট বার্তা',
+    lang: 'bn',
+    voices: [],
+    bypassWorkerCooldown: true,
+    fetchImpl: fail502Fetch,
+    onMissingBnVoiceTextOnly: (reason) => {
+      capturedReason = reason;
+    },
+  });
+  assert.ok(capturedReason?.includes('502'));
+  const note502 = buildXonaTtsFailureNote(capturedReason, 'bn');
+  assert.ok(note502.includes('502') && !note502.includes('সার্ভার এই মুহূর্তে বন্ধ'));
+
+  const noteOffline = buildXonaTtsFailureNote('offline', 'bn');
+  assert.ok(noteOffline.includes('ইন্টারনেট'));
+  assert.ok(!noteOffline.includes('সার্ভার এই মুহূর্তে বন্ধ'));
+
+  const noteBlocked = buildXonaTtsFailureNote('playback_blocked', 'bn');
+  assert.ok(noteBlocked.includes('শুনুন') && !noteBlocked.includes('সার্ভার এই মুহূর্তে বন্ধ'));
+
+  // 5. Server synthesizeXonaSpeech forwards Worker {audio, mime} wrapped as valid WAV
+  const origFetch = globalThis.fetch;
+  try {
+    clearXonaServerTtsCache();
+    globalThis.fetch = workerFetch;
+    const state = createXonaRuntimeState();
+    const srv = await synthesizeXonaSpeech(state, {
+      text: 'শুভ সকাল',
+      lang: 'bn',
+      bypassCooldown: true,
+    });
+    assert.equal(srv.ok, true);
+    if (srv.ok) {
+      assert.equal(srv.source, 'worker');
+      assert.equal(srv.mimeType, 'audio/wav');
+      assert.ok(hasRiffWavHeader(new Uint8Array(srv.audioBuffer)));
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // 6. XonaRichMessage includes real SVG donut & vertical bar chart renderers
+  const richSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/XonaRichMessage.tsx'), 'utf8');
+  assert.ok(richSrc.includes('data-testid="xona-rich-donut-svg"'));
+  assert.ok(richSrc.includes('data-testid="xona-rich-bar-chart"'));
+});
+
+test('Prompt 79: fast reply constants, 6-turn history cap, zero retry loop, cache-first lookup, keep-warm health, and warm Bangla fallback', async () => {
+  // 1. Constants enforce fast budget (<= 8s total, 0-retry proxy failover, 6-turn history)
+  assert.equal(XONA_MAX_HISTORY_TURNS, 6);
+  assert.equal(XONA_FAST_CHAT_TIMEOUT_MS, 8000);
+  assert.equal(XONA_WORKER_FAST_TIMEOUT_MS, 3500);
+  assert.equal(XONA_FAST_MAX_RETRIES, 0);
+
+  // 2. Instant local greeting works with zero network wait
+  const hiStart = performance.now();
+  const hi = buildXonaNaturalConversationReply({
+    message: 'হাই',
+    history: [],
+    activeTab: 'dashboard',
+    replyLang: 'bn',
+    seed: 1,
+  });
+  const hiMs = performance.now() - hiStart;
+  assert.equal(hi?.handled, true);
+  assert.ok(hiMs < 50, `Greeting should be instant (<50ms), got ${hiMs}ms`);
+
+  // 3. generateXonaReply sends ONLY last 6 turns and respects maxRetries: 0
+  const origFetch = globalThis.fetch;
+  try {
+    let fetchHits = 0;
+    let capturedHistoryLen = -1;
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      fetchHits += 1;
+      const body = JSON.parse(String(init?.body || '{}'));
+      capturedHistoryLen = Array.isArray(body.history) ? body.history.length : 0;
+      return new Response('slow', { status: 504 });
+    }) as typeof fetch;
+
+    const longHistory: XonaConversationTurn[] = Array.from({ length: 12 }, (_, idx) => ({
+      role: idx % 2 === 0 ? 'user' : 'assistant',
+      text: `বার্তা ${idx + 1}`,
+    }));
+    const state = createXonaRuntimeState();
+    const res = await generateXonaReply(state, {
+      question: 'গার্মেন্টসে ছুটির দিনে কাজ করলে কীভাবে হিসাব হয়?',
+      activeTab: 'attendance',
+      lang: 'bn',
+      skipLocalGuide: true,
+      maxRetries: 0,
+      timeoutMs: 1000,
+      history: longHistory,
+      userId: 'u_p79',
+    });
+    assert.equal(fetchHits, 1, 'maxRetries:0 must not loop retrying slow Worker');
+    assert.equal(capturedHistoryLen, 6, 'Worker must receive only last 6 turns');
+    assert.equal(res.source, 'worker_error');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // 4. Slow/down server Bangla fallback gives helpful natural answer without dead retry error
+  for (const [q, expectedRe] of [
+    ['গার্মেন্টসে ছুটির দিনে কাজ করলে কীভাবে হিসাব হয়?', /ছুটির দিনে/],
+    ['ওভারটাইম হিসাব কীভাবে করবো?', /ওভারটাইম/],
+    ['আজ বাজারের খরচ কীভাবে রাখবো?', /বাজার/],
+    ['সাধারণ একটি প্রশ্ন করছি', /শুনছি/],
+  ] as const) {
+    const fb = buildXonaBanglaFallback(q, 'dashboard');
+    assert.match(fb, expectedRe);
+    assert.ok(!/সার্ভার সাড়া দিচ্ছে না|আবার চেষ্টা করুন/.test(fb));
+  }
+
+  // 5. Widget & server wiring: cache-first lookup, keep-warm ping, 6-turn history, SSE streaming, no retry banner
+  const widgetSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/XonaAssistantWidget.tsx'), 'utf8');
+  const serverSrc = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8');
+  assert.ok(widgetSrc.includes('pingXonaKeepWarmHealth()'));
+  assert.ok(widgetSrc.includes('const cachedFreeReply = readXonaGuideCache(cacheKey);'));
+  assert.ok(widgetSrc.includes('.slice(-XONA_MAX_HISTORY_TURNS)'));
+  assert.ok(widgetSrc.includes('maxRetries: XONA_FAST_MAX_RETRIES'));
+  assert.ok(!widgetSrc.includes('onRetry: onRetryNotice'));
+  assert.ok(serverSrc.includes("req.query.warm"));
+  assert.ok(serverSrc.includes('text/event-stream'));
+  assert.ok(serverSrc.includes('XONA_FAST_MAX_RETRIES'));
+});
+
+test('Prompt 80: full app knowledge pack answers 12 Bangla questions accurately, refuses unknowns honestly, and supports admin-editable note + version', () => {
+  assert.ok(XONA_KNOWLEDGE_VERSION && XONA_KNOWLEDGE_VERSION.length >= 6);
+
+  const cases: Array<{ q: string; expectTab: string; expectRe: RegExp }> = [
+    { q: 'বেতনের নিয়ম কী?', expectTab: 'salary', expectRe: /মূল বেতন|ভাতা/ },
+    { q: 'ওভারটাইম সূত্র বলো', expectTab: 'overtime', expectRe: /২০৮|ধারা ১০৮/ },
+    { q: 'ঈদ বোনাসের নিয়ম কী?', expectTab: 'salary', expectRe: /বিধি ১১১|২টি উৎসব বোনাস/ },
+    { q: 'হাজিরা বোনাস কত?', expectTab: 'attendance', expectRe: /কারখানাভেদে|অনুমান করে না/ },
+    { q: 'বছরে কত ছুটি পাওয়া যায়? অর্জিত ছুটি নিয়ম', expectTab: 'attendance', expectRe: /ধারা ১১৭|১৮ কর্মদিবসে/ },
+    { q: 'মাতৃত্বকালীন ছুটির নিয়ম কী?', expectTab: 'calculator', expectRe: /১৬ সপ্তাহ|১১২ দিন/ },
+    { q: 'অনুপস্থিতি কর্তন কীভাবে হয়?', expectTab: 'calculator', expectRe: /Basic ÷ ৩০|ধারা ১২৫/ },
+    { q: 'শুক্রবার কাজ করলে কী হয়?', expectTab: 'attendance', expectRe: /সাপ্তাহিক ছুটি|ব্লক করা হয় না/ },
+    { q: 'ক্যালকুলেটরের সব সূত্র বলো', expectTab: 'calculator', expectRe: /২০৮.*১৮|মূল বেতন ÷ ১৮|কর্মদিবস ÷ ১৮/s },
+    { q: 'হেল্পলাইন নম্বর কী?', expectTab: 'support', expectRe: /১৬৩৫৭.*৯৯৯/ },
+    { q: 'রিপোর্টে কী দেখায়? রিপোর্টের অর্থ কী?', expectTab: 'reports', expectRe: /সংক্ষিপ্তসার|আয়-ব্যয়|এক্সপোর্ট/ },
+    { q: 'সাবস্ক্রিপশন নিয়ম কী? ফ্রি না পেইড?', expectTab: 'subscriptions', expectRe: /ফ্রি|TrxID/ },
+    { q: 'অ্যাপে আমার ডেটা নিরাপত্তা ও অফলাইন সিঙ্ক কীভাবে কাজ করে?', expectTab: 'profile', expectRe: /অ্যাকাউন্টেই সুরক্ষিত|অফলাইন|সিঙ্ক/ },
+    { q: 'সাপোর্টে কীভাবে অ্যাডমিনকে মেসেজ পাঠাবো?', expectTab: 'support', expectRe: /সাপোর্ট ও ফিডব্যাক/ },
+  ];
+
+  for (const tc of cases) {
+    const res = answerXonaFromInAppGuide({
+      question: tc.q,
+      activeTab: 'dashboard',
+      lang: 'bn',
+    });
+    assert.equal(res.isUnknown, false, `Expected known answer for: ${tc.q}`);
+    assert.equal(res.matchedTabId, tc.expectTab, `Wrong tab for: ${tc.q}`);
+    assert.match(res.reply, tc.expectRe, `Unexpected reply for: ${tc.q} -> ${res.reply}`);
+  }
+
+  // Honest unknown refusal — never invent out-of-scope numbers
+  const unknown = answerXonaFromInAppGuide({
+    question: 'আমার কারখানায় ন্যূনতম মজুরি কত টাকা?',
+    activeTab: 'dashboard',
+    lang: 'bn',
+  });
+  assert.equal(unknown.isUnknown, true);
+  assert.equal(unknown.reply, XONA_UNKNOWN_REPLY_BN);
+
+  // Admin editable knowledge note + version flow through server state, guide answers, and systemPrompt
+  const state = createXonaRuntimeState();
+  const saved = updateXonaAdminConfig(state, 'super_admin_1', {
+    knowledgeNote: 'সাপোর্ট সময় প্রতিদিন সকাল ৯টা থেকে রাত ৯টা পর্যন্ত।',
+  });
+  assert.equal(saved.ok, true);
+  if (saved.ok) {
+    assert.equal(saved.status.knowledgeVersion, XONA_KNOWLEDGE_VERSION);
+    assert.equal(saved.status.knowledgeNote, 'সাপোর্ট সময় প্রতিদিন সকাল ৯টা থেকে রাত ৯টা পর্যন্ত।');
+  }
+  const pub = buildXonaPublicConfig(state);
+  assert.equal(pub.knowledgeVersion, XONA_KNOWLEDGE_VERSION);
+  assert.equal(pub.knowledgeNote, 'সাপোর্ট সময় প্রতিদিন সকাল ৯টা থেকে রাত ৯টা পর্যন্ত।');
+
+  const noteAns = answerXonaFromInAppGuide({
+    question: 'অ্যাডমিন নোট কী আছে?',
+    activeTab: 'dashboard',
+    lang: 'bn',
+    adminNote: pub.knowledgeNote,
+  });
+  assert.equal(noteAns.isUnknown, false);
+  assert.ok(noteAns.reply.includes('সকাল ৯টা থেকে রাত ৯টা'));
+  assert.ok(noteAns.reply.includes(XONA_KNOWLEDGE_VERSION));
+
+  const prompt = buildXonaWorkerSystemPrompt({
+    lang: 'bn',
+    activeTab: 'dashboard',
+    adminNote: pub.knowledgeNote,
+  });
+  assert.ok(prompt.includes(XONA_KNOWLEDGE_VERSION));
+  assert.ok(prompt.includes('সকাল ৯টা থেকে রাত ৯টা'));
+  assert.ok(prompt.includes('১৬৩৫৭'));
+  assert.ok(prompt.length <= 2800, `System prompt must fit 2800 char limit, got ${prompt.length}`);
+
+  // UI & Firestore rule wiring
+  const adminUiSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/AdminXonaIntegrationTab.tsx'), 'utf8');
+  const rulesSrc = fs.readFileSync(path.join(process.cwd(), 'firestore.rules'), 'utf8');
+  assert.ok(adminUiSrc.includes('data-testid="xona-knowledge-version"'));
+  assert.ok(adminUiSrc.includes('data-testid="xona-knowledge-note-input"'));
+  assert.ok(rulesSrc.includes("'knowledgeNote', 'knowledgeVersion'"));
+});
+
+
 
 
 

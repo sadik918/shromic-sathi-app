@@ -36,11 +36,14 @@ import {
   XONA_ASSISTANT_NAME_BN,
   XONA_DEFAULT_VOICE,
   XONA_DEFAULT_WORKER_URL,
+  XONA_KNOWLEDGE_VERSION,
   XONA_VOICE_OPTIONS,
+  normalizeXonaAdminKnowledgeNote,
   type XonaAdminStatus,
   type XonaPublicConfig,
   type XonaVoiceProfileId,
 } from './xonaGuide';
+import { writeCachedXonaKnowledgeNote } from './xonaKnowledgePack';
 import {
   REAL_INTEGRATION_CATALOG,
   resolveIntegrationBadge,
@@ -637,6 +640,8 @@ function mapPrivateDocToXonaStatus(data: Record<string, any> | null): XonaAdminS
     apiBaseUrl: workerUrl,
     hasConnectionKey: Boolean(workerUrl && isSafeHttpsGatewayUrl(workerUrl)),
     connectionKeyMasked: '',
+    knowledgeNote: normalizeXonaAdminKnowledgeNote(data?.knowledgeNote),
+    knowledgeVersion: String(data?.knowledgeVersion || XONA_KNOWLEDGE_VERSION),
     lastTestStatus: statusVal,
     lastTestMessageBn: String(data?.lastTestMessageBn || 'এখনো সংযোগ পরীক্ষা করা হয়নি।'),
     lastTestMessageEn: String(data?.lastTestMessageEn || 'Connection has not been tested yet.'),
@@ -737,6 +742,8 @@ export async function fetchXonaAdminClient(params: {
       apiBaseUrl: workerUrl,
       hasConnectionKey: Boolean(workerUrl),
       connectionKeyMasked: '',
+      knowledgeNote: normalizeXonaAdminKnowledgeNote(pub?.knowledgeNote),
+      knowledgeVersion: String(pub?.knowledgeVersion || XONA_KNOWLEDGE_VERSION),
       lastTestStatus:
         pub?.lastTestStatus === 'ok' || pub?.lastTestStatus === 'failed'
           ? pub.lastTestStatus
@@ -791,6 +798,7 @@ export async function saveXonaAdminClient(params: {
     voiceProfile?: XonaVoiceProfileId;
     apiBaseUrl?: string;
     connectionKey?: string;
+    knowledgeNote?: string;
   };
   recordAudit?: IntegrationAuditRecorder;
 }): Promise<XonaAdminStatus> {
@@ -827,6 +835,11 @@ export async function saveXonaAdminClient(params: {
       typeof params.payload.enabled === 'boolean'
         ? params.payload.enabled
         : Boolean(existingPrivate?.enabled);
+    const finalKnowledgeNote =
+      params.payload.knowledgeNote !== undefined
+        ? normalizeXonaAdminKnowledgeNote(params.payload.knowledgeNote)
+        : normalizeXonaAdminKnowledgeNote(existingPrivate?.knowledgeNote);
+    const finalKnowledgeVersion = XONA_KNOWLEDGE_VERSION;
 
     const lastTestStatus: IntegrationTestBadge =
       params.payload.apiBaseUrl !== undefined && cleanUrl && cleanUrl !== prevUrl
@@ -844,6 +857,8 @@ export async function saveXonaAdminClient(params: {
         apiKey: '',
         assistantNameBn: XONA_ASSISTANT_NAME_BN,
         voiceProfile: finalVoice,
+        knowledgeNote: finalKnowledgeNote,
+        knowledgeVersion: finalKnowledgeVersion,
         lastTestStatus,
         lastTestMessageBn: truncateStr(
           lastTestStatus === 'untested'
@@ -866,8 +881,11 @@ export async function saveXonaAdminClient(params: {
         workerUrl: truncateStr(finalUrl, 200),
         assistantNameBn: XONA_ASSISTANT_NAME_BN,
         voiceProfile: finalVoice,
+        knowledgeNote: finalKnowledgeNote,
+        knowledgeVersion: finalKnowledgeVersion,
       },
     });
+    writeCachedXonaKnowledgeNote(finalKnowledgeNote);
 
     // Best-effort Express sync (never hides Firestore permission failure, which runs above)
     await tryExpressJson('/api/admin/xona/config', {
@@ -877,6 +895,7 @@ export async function saveXonaAdminClient(params: {
         enabled: finalEnabled,
         voiceProfile: finalVoice,
         apiBaseUrl: finalUrl,
+        knowledgeNote: finalKnowledgeNote,
       }),
     });
 
@@ -1028,12 +1047,17 @@ export async function fetchXonaPublicClient(): Promise<XonaPublicConfig | null> 
         typeof pub.workerUrl === 'string' && isSafeHttpsGatewayUrl(pub.workerUrl)
           ? pub.workerUrl
           : XONA_DEFAULT_WORKER_URL;
+      const knowledgeNote = normalizeXonaAdminKnowledgeNote(pub.knowledgeNote);
+      const knowledgeVersion = String(pub.knowledgeVersion || XONA_KNOWLEDGE_VERSION);
+      writeCachedXonaKnowledgeNote(knowledgeNote);
       return {
         enabled: Boolean(pub.enabled),
         assistantNameBn: XONA_ASSISTANT_NAME_BN,
         voiceProfile,
         hasExternalAi: Boolean(workerUrl),
         workerUrl,
+        knowledgeNote,
+        knowledgeVersion,
         updatedAt: formatIsoFromFirestore(pub.updatedAt),
       };
     }
@@ -1042,8 +1066,14 @@ export async function fetchXonaPublicClient(): Promise<XonaPublicConfig | null> 
   }
   const exp = await tryExpressJson<{ config?: XonaPublicConfig }>('/api/xona/public-config');
   if (exp.kind === 'ok' && exp.data.config) {
+    const knowledgeNote = normalizeXonaAdminKnowledgeNote(exp.data.config.knowledgeNote);
+    if (knowledgeNote) {
+      writeCachedXonaKnowledgeNote(knowledgeNote);
+    }
     return {
       ...exp.data.config,
+      knowledgeNote,
+      knowledgeVersion: exp.data.config.knowledgeVersion || XONA_KNOWLEDGE_VERSION,
       workerUrl: exp.data.config.workerUrl || XONA_DEFAULT_WORKER_URL,
     };
   }

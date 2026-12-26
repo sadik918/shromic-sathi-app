@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   BarChart3,
+  BookOpen,
   Edit2,
   Globe,
   RefreshCw,
@@ -16,9 +17,9 @@ import {
   XONA_ASSISTANT_NAME_BN,
   XONA_DEFAULT_VOICE,
   XONA_DEFAULT_WORKER_URL,
-  XONA_NO_BN_VOICE_NOTE_BN,
-  XONA_NO_BN_VOICE_NOTE_EN,
+  XONA_KNOWLEDGE_VERSION,
   XONA_VOICE_OPTIONS,
+  buildXonaTtsFailureNote,
   isBanglaVoiceAvailable,
   listAvailableXonaVoices,
   readXonaAdminDeviceVoice,
@@ -26,6 +27,11 @@ import {
   type XonaAdminStatus,
   type XonaVoiceProfileId,
 } from '../utils/xonaGuide';
+import {
+  XONA_KNOWLEDGE_ENTRIES,
+  XONA_KNOWLEDGE_MAX_NOTE_LENGTH,
+  XONA_KNOWLEDGE_UPDATED_DATE,
+} from '../utils/xonaKnowledgePack';
 import { playXonaSpeechWithFallback } from '../utils/xonaTts';
 import { getUnifiedIntegrationStatusMeta } from '../utils/integrationsHub';
 import { isSafeHttpsGatewayUrl } from '../utils/payverify';
@@ -63,6 +69,8 @@ const EMPTY_XONA_STATUS: XonaAdminStatus = {
   apiBaseUrl: XONA_DEFAULT_WORKER_URL,
   hasConnectionKey: true,
   connectionKeyMasked: '',
+  knowledgeNote: '',
+  knowledgeVersion: XONA_KNOWLEDGE_VERSION,
   lastTestStatus: 'untested',
   lastTestMessageBn: 'এখনো সংযোগ পরীক্ষা করা হয়নি।',
   lastTestMessageEn: 'Connection has not been tested yet.',
@@ -95,6 +103,7 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
   const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [isPreviewingVoice, setIsPreviewingVoice] = useState(false);
   const [draftApiBaseUrl, setDraftApiBaseUrl] = useState(XONA_DEFAULT_WORKER_URL);
+  const [draftKnowledgeNote, setDraftKnowledgeNote] = useState('');
   const previewAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -144,6 +153,7 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
     setDraftVoice(next.voiceProfile || XONA_DEFAULT_VOICE);
     setDraftDeviceVoice(readXonaAdminDeviceVoice());
     setDraftApiBaseUrl(next.apiBaseUrl || XONA_DEFAULT_WORKER_URL);
+    setDraftKnowledgeNote(next.knowledgeNote || '');
   }, []);
 
   const fetchStatus = useCallback(
@@ -268,6 +278,7 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
           enabled: draftEnabled,
           voiceProfile: draftVoice,
           apiBaseUrl: cleanUrl,
+          knowledgeNote: draftKnowledgeNote,
         },
         recordAudit,
       });
@@ -388,8 +399,9 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
         workerUrl: draftApiBaseUrl || status.apiBaseUrl,
         voices,
         signal: controller.signal,
-        onMissingBnVoiceTextOnly: () => {
-          showError(isBn ? XONA_NO_BN_VOICE_NOTE_BN : XONA_NO_BN_VOICE_NOTE_EN);
+        bypassWorkerCooldown: true,
+        onMissingBnVoiceTextOnly: (reason) => {
+          showError(buildXonaTtsFailureNote(reason, isBn ? 'bn' : 'en'));
         },
       });
     } finally {
@@ -750,14 +762,74 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
                   {!isBanglaVoiceAvailable(availableVoices) && (
                     <p
                       data-testid="xona-no-bn-voice-note"
-                      className="text-[12px] font-medium text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 rounded-xl px-3 py-2 leading-snug"
+                      className="text-[12px] font-medium text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 rounded-xl px-3 py-2 leading-snug"
                     >
-                      {isBn ? XONA_NO_BN_VOICE_NOTE_BN : XONA_NO_BN_VOICE_NOTE_EN}
+                      {isBn
+                        ? 'এই ডিভাইসে স্থানীয় বাংলা ভয়েস নেই — জোনা স্বয়ংক্রিয়ভাবে ক্লাউড ভয়েস সার্ভার ব্যবহার করে বাংলায় কথা বলবে।'
+                        : 'No built-in Bangla voice on this device — Xona will automatically use the cloud voice server for Bangla speech.'}
                     </p>
                   )}
                 </div>
               );
             })()}
+          </div>
+        </div>
+
+        {/* App Knowledge Pack & Editable Admin Note */}
+        <div className="pt-4 border-t border-slate-200 dark:border-slate-700/80 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <BookOpen className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+              <h5 className="text-[14px] font-bold text-slate-900 dark:text-white">
+                {isBn ? 'অ্যাপ নলেজ প্যাক ও অ্যাডমিন নোট' : 'App Knowledge Pack & Admin Note'}
+              </h5>
+            </div>
+            <span
+              data-testid="xona-knowledge-version"
+              className="text-[11.5px] font-mono font-bold px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300"
+            >
+              v{status.knowledgeVersion || XONA_KNOWLEDGE_VERSION}
+            </span>
+          </div>
+          <p className="text-[12.5px] text-slate-600 dark:text-slate-300 leading-relaxed">
+            {isBn
+              ? `সব ট্যাবের ব্যবহার, বেতন/ওভারটাইম/বোনাস/ছুটির নিয়ম, শুক্রবার, ক্যালকুলেটর সূত্র, শ্রম আইন ও হেল্পলাইন (১৬৩৫৭/৯৯৯), রিপোর্ট, সাবস্ক্রিপশন, নিরাপত্তা ও সাপোর্টসহ মোট ${XONA_KNOWLEDGE_ENTRIES.length}টি যাচাইকৃত নিয়ম যুক্ত আছে (আপডেট: ${XONA_KNOWLEDGE_UPDATED_DATE})।`
+              : `Includes ${XONA_KNOWLEDGE_ENTRIES.length} verified rule guides covering all tabs, salary/OT/bonus/leave rules, Friday, calculator formulas, labour law & helplines (16357/999), reports, subscriptions, security & support (updated: ${XONA_KNOWLEDGE_UPDATED_DATE}).`}
+          </p>
+          <div className="space-y-1">
+            <label
+              htmlFor="xona-knowledge-note"
+              className="text-[12.5px] font-bold text-slate-700 dark:text-slate-200 block"
+            >
+              {isBn
+                ? 'অ্যাডমিন নলেজ নোট (জোনা এই নোটটি অনুসরণ করে উত্তর দেবে)'
+                : 'Admin Knowledge Note (Xona includes this in answers)'}
+            </label>
+            <textarea
+              id="xona-knowledge-note"
+              data-testid="xona-knowledge-note-input"
+              disabled={!isEditing}
+              maxLength={XONA_KNOWLEDGE_MAX_NOTE_LENGTH}
+              rows={3}
+              value={draftKnowledgeNote}
+              onChange={(e) => setDraftKnowledgeNote(e.target.value)}
+              placeholder={
+                isBn
+                  ? 'যেমন: নতুন কোনো নোটিশ, সাপোর্ট সময় বা বিশেষ নিয়ম লিখুন যা জোনা ব্যবহারকারীদের জানাবে...'
+                  : 'e.g. Add any updated notice, support hours, or policy note for Xona to share...'
+              }
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white disabled:opacity-75 resize-y"
+            />
+            <div className="flex items-center justify-between text-[11.5px] text-slate-500 dark:text-slate-400">
+              <span>
+                {isBn
+                  ? 'সংরক্ষণ করতে উপরের "সম্পাদনা" → "সংরক্ষণ" বাটন ব্যবহার করুন।'
+                  : 'Use Edit → Save above to publish changes.'}
+              </span>
+              <span className="font-mono">
+                {draftKnowledgeNote.length}/{XONA_KNOWLEDGE_MAX_NOTE_LENGTH}
+              </span>
+            </div>
           </div>
         </div>
       </form>

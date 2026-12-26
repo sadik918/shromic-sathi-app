@@ -4,6 +4,7 @@
  * Uses Node.js built-ins only — zero new npm packages.
  */
 import crypto from 'crypto';
+import { decodeTtsAudioResponse, normalizePlayableAudioPayload } from './xonaTts.ts';
 import {
   XONA_ASSISTANT_NAME_BN,
   XONA_DAILY_LIMIT_REPLY_BN,
@@ -14,9 +15,12 @@ import {
   XONA_DEFAULT_MAX_RETRIES,
   XONA_DEFAULT_RETRY_DELAYS_MS,
   XONA_FALLBACK_MODEL,
+  XONA_KNOWLEDGE_VERSION,
+  XONA_MAX_HISTORY_TURNS,
   XONA_PRIMARY_MODEL,
   XONA_UNKNOWN_REPLY_BN,
   XONA_UNKNOWN_REPLY_EN,
+  normalizeXonaAdminKnowledgeNote,
   XONA_VOICE_OPTIONS,
   XONA_WORKER_DETAILED_MAX_TOKENS,
   XONA_WORKER_DOWN_REPLY_BN,
@@ -76,6 +80,8 @@ interface XonaSecretConfig {
   voiceProfile: XonaVoiceProfileId;
   apiBaseUrl: string;
   connectionKey: string;
+  knowledgeNote: string;
+  knowledgeVersion: string;
   lastTestStatus: 'untested' | 'ok' | 'failed';
   lastTestMessageBn: string;
   lastTestMessageEn: string;
@@ -109,6 +115,8 @@ function initXonaStateFromEnv(): XonaSecretConfig {
       ? apiBaseUrlRaw.replace(/\/+$/, '')
       : XONA_DEFAULT_WORKER_URL,
     connectionKey,
+    knowledgeNote: normalizeXonaAdminKnowledgeNote(process.env.XONA_KNOWLEDGE_NOTE || ''),
+    knowledgeVersion: XONA_KNOWLEDGE_VERSION,
     lastTestStatus: 'untested',
     lastTestMessageBn: 'এখনো সংযোগ পরীক্ষা করা হয়নি।',
     lastTestMessageEn: 'Connection has not been tested yet.',
@@ -233,6 +241,8 @@ export function buildXonaPublicConfig(state: XonaRuntimeState): XonaPublicConfig
     voiceProfile: state.config.voiceProfile,
     hasExternalAi: Boolean(workerUrl),
     workerUrl,
+    knowledgeNote: state.config.knowledgeNote || '',
+    knowledgeVersion: state.config.knowledgeVersion || XONA_KNOWLEDGE_VERSION,
     updatedAt: state.config.updatedAt,
   };
 }
@@ -250,6 +260,8 @@ export function buildXonaAdminStatus(state: XonaRuntimeState): XonaAdminStatus {
     apiBaseUrl: state.config.apiBaseUrl,
     hasConnectionKey: hasCreds,
     connectionKeyMasked: state.config.connectionKey ? maskSecret(state.config.connectionKey) : '',
+    knowledgeNote: state.config.knowledgeNote || '',
+    knowledgeVersion: state.config.knowledgeVersion || XONA_KNOWLEDGE_VERSION,
     lastTestStatus: state.config.lastTestStatus,
     lastTestMessageBn: state.config.lastTestMessageBn,
     lastTestMessageEn: state.config.lastTestMessageEn,
@@ -267,6 +279,7 @@ export function updateXonaAdminConfig(
     voiceProfile?: unknown;
     apiBaseUrl?: unknown;
     connectionKey?: unknown;
+    knowledgeNote?: unknown;
   }
 ): { ok: true; status: XonaAdminStatus } | { ok: false; errorBn: string; errorEn: string } {
   const cfg = state.config;
@@ -313,6 +326,11 @@ export function updateXonaAdminConfig(
       };
     }
     cfg.connectionKey = clean;
+  }
+
+  if (typeof payload.knowledgeNote === 'string') {
+    cfg.knowledgeNote = normalizeXonaAdminKnowledgeNote(payload.knowledgeNote);
+    cfg.knowledgeVersion = XONA_KNOWLEDGE_VERSION;
   }
 
   cfg.updatedAt = new Date().toISOString();
@@ -465,6 +483,7 @@ export async function generateXonaReply(
     userId?: string | null;
     userEmail?: string | null;
     skipLocalGuide?: boolean;
+    maxRetries?: number;
     retryDelaysMs?: readonly number[];
     timeoutMs?: number;
     history?: XonaConversationTurn[];
@@ -509,7 +528,10 @@ export async function generateXonaReply(
     };
   }
 
-  const local = answerXonaFromInAppGuide(input);
+  const local = answerXonaFromInAppGuide({
+    ...input,
+    adminNote: state.config.knowledgeNote,
+  });
   if (!input.skipLocalGuide && !local.isUnknown) {
     recordXonaUsageEvent(state, {
       id: input.eventId,
@@ -573,7 +595,7 @@ export async function generateXonaReply(
               typeof t.text === 'string' &&
               t.text.trim().length > 0
           )
-          .slice(-12)
+          .slice(-XONA_MAX_HISTORY_TURNS)
           .map((t) => ({ role: t.role, text: t.text.trim().slice(0, 500) }))
       : [];
     const detailed = isXonaDetailedRequest(input.question);
@@ -589,6 +611,7 @@ export async function generateXonaReply(
             moreSubView: input.moreSubView,
             userSummary: safeUserSummary,
             detailed,
+            adminNote: state.config.knowledgeNote,
           }).slice(0, 2800);
 
     const tabContext = buildXonaTabContext(input.activeTab, input.moreSubView);
@@ -619,7 +642,10 @@ export async function generateXonaReply(
           ...(safeUserSummary ? { userSummary: safeUserSummary } : {}),
           systemPrompt: safeSystemPrompt,
         }),
-      maxRetries: XONA_DEFAULT_MAX_RETRIES,
+      maxRetries:
+        typeof input.maxRetries === 'number'
+          ? Math.max(0, input.maxRetries)
+          : XONA_DEFAULT_MAX_RETRIES,
       retryDelaysMs: input.retryDelaysMs ?? XONA_DEFAULT_RETRY_DELAYS_MS,
       timeoutMs: input.timeoutMs ?? 9000,
     });
@@ -842,45 +868,12 @@ function setServerTtsCached(key: string, entry: CachedServerTtsAudio): void {
 async function decodeServerWorkerAudioResponse(
   resp: Response
 ): Promise<{ buffer: Buffer; mimeType: string } | null> {
-  const ct = (resp.headers.get('content-type') || '').toLowerCase();
-  if (ct.startsWith('audio/')) {
-    const ab = await resp.arrayBuffer();
-    const buf = Buffer.from(ab);
-    if (buf.length > 64) {
-      return { buffer: buf, mimeType: ct.split(';')[0].trim() || 'audio/wav' };
-    }
-    return null;
-  }
-  if (ct.includes('application/json') || ct.includes('text/')) {
-    const json = (await resp.json().catch(() => null)) as {
-      audioBase64?: unknown;
-      audio?: unknown;
-      data?: unknown;
-      mimeType?: unknown;
-      mime_type?: unknown;
-    } | null;
-    const b64Raw =
-      typeof json?.audioBase64 === 'string'
-        ? json.audioBase64
-        : typeof json?.audio === 'string'
-        ? json.audio
-        : typeof json?.data === 'string'
-        ? json.data
-        : '';
-    if (!b64Raw) return null;
-    const cleaned = b64Raw.replace(/^data:[^;]+;base64,/i, '').trim();
-    const buf = Buffer.from(cleaned, 'base64');
-    if (buf.length > 64) {
-      const mime =
-        typeof json?.mimeType === 'string'
-          ? json.mimeType
-          : typeof json?.mime_type === 'string'
-          ? json.mime_type
-          : 'audio/wav';
-      return { buffer: buf, mimeType: mime };
-    }
-  }
-  return null;
+  const decoded = await decodeTtsAudioResponse(resp);
+  if (!decoded || decoded.bytes.byteLength <= 64) return null;
+  return {
+    buffer: Buffer.from(decoded.bytes),
+    mimeType: decoded.mimeType,
+  };
 }
 
 /**
@@ -923,11 +916,11 @@ export async function synthesizeXonaSpeech(
   // Step 1: Try Cloudflare Worker POST /xona/tts { text, lang }
   if (cleanWorker && (input.bypassCooldown || Date.now() > workerTtsNotImplementedUntil)) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5500);
+    const timer = setTimeout(() => controller.abort(), 15_000);
     try {
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
-        Accept: 'audio/wav, audio/mpeg, application/json',
+        Accept: 'application/json, audio/wav, audio/mpeg',
       };
       if (state.config.connectionKey) {
         headers.Authorization = `Bearer ${state.config.connectionKey}`;
@@ -1005,9 +998,14 @@ export async function synthesizeXonaSpeech(
 
         const audioData = interaction?.output_audio?.data;
         if (typeof audioData === 'string' && audioData.trim().length > 0) {
-          const buffer = Buffer.from(audioData, 'base64');
-          if (buffer.length > 64) {
-            const mimeType = interaction?.output_audio?.mime_type || 'audio/wav';
+          const rawBuf = Buffer.from(audioData, 'base64');
+          if (rawBuf.length > 64) {
+            const normalized = normalizePlayableAudioPayload(
+              new Uint8Array(rawBuf),
+              interaction?.output_audio?.mime_type || 'audio/wav'
+            );
+            const buffer = Buffer.from(normalized.bytes);
+            const mimeType = normalized.mimeType;
             if (spokenText.length <= 260) {
               setServerTtsCached(cacheKey, {
                 buffer,

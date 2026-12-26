@@ -5,13 +5,14 @@
  * Strict fallback order:
  * - Bangla ('bn'): Worker POST /xona/tts (or /api/xona/tts Gemini Flash TTS)
  *                  -> Device Bangla SpeechSynthesis voice (ONLY if installed)
- *                  -> Text-only with one-time dismissible notice
+ *                  -> Text-only with one-time honest diagnostic notice
  * - English ('en'): Device English female voice -> Worker/Server TTS -> Text-only
  *
- * Features in-memory LRU + bounded sessionStorage phrase caching, pre-fetching
- * for smooth sentence-by-sentence streaming, and instant AbortController barge-in.
+ * Supports Worker v4 JSON `{ audio, mime }` (e.g. `audio/L16;codec=pcm;rate=24000`)
+ * AND raw audio streams, automatically wrapping raw 16-bit LE PCM into a valid
+ * 44-byte RIFF/WAV header, plus Web Audio API (`AudioContext`) playback fallback.
  */
-import { isSafeHttpsGatewayUrl } from './payverify';
+import { isSafeHttpsGatewayUrl } from './payverify.ts';
 import {
   XONA_DEFAULT_WORKER_URL,
   XONA_VOICE_OPTIONS,
@@ -20,7 +21,7 @@ import {
   normalizeTextForXonaTts,
   pickXonaFemaleVoice,
   type XonaVoiceProfileId,
-} from './xonaGuide';
+} from './xonaGuide.ts';
 
 export interface XonaTtsAudioPayload {
   bytes: Uint8Array;
@@ -34,6 +35,7 @@ export interface XonaTtsPlaybackResult {
   aborted?: boolean;
   used: 'worker' | 'server_gemini' | 'cache' | 'device_bn' | 'device_en' | 'text_only';
   spokenText: string;
+  reason?: string;
 }
 
 export interface PlayAudioBytesOptions {
@@ -56,10 +58,12 @@ export interface SpeakSynthesisOptions {
 
 const MAX_MEMORY_CACHE_ITEMS = 64;
 const MAX_CACHEABLE_PHRASE_LEN = 260;
-const SESSION_CACHE_PREFIX = 'shromik_xona_tts_v1_';
-const SESSION_CACHE_INDEX_KEY = 'shromik_xona_tts_v1_index';
+const SESSION_CACHE_PREFIX = 'shromik_xona_tts_v2_';
+const SESSION_CACHE_INDEX_KEY = 'shromik_xona_tts_v2_index';
 const MAX_SESSION_CACHE_ITEMS = 12;
-const MAX_SESSION_CACHE_BYTES = 48 * 1024; // Keep sessionStorage tiny & safe
+const MAX_SESSION_CACHE_BYTES = 64 * 1024;
+const WORKER_TTS_TIMEOUT_MS = 15_000;
+const SERVER_TTS_TIMEOUT_MS = 16_000;
 
 const memoryTtsCache = new Map<string, { bytes: Uint8Array; mimeType: string }>();
 let directWorkerTtsCooldownUntil = 0;
@@ -110,8 +114,18 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-function base64ToBytes(b64: string): Uint8Array {
-  const clean = b64.replace(/^data:[^;]+;base64,/i, '').trim();
+/** Decodes standard or URL-safe base64 audio payloads (stripping optional data URI prefixes). */
+export function base64ToBytes(b64: string): Uint8Array {
+  let clean = String(b64 || '')
+    .replace(/^data:[^;]+;base64,/i, '')
+    .replace(/\s+/g, '')
+    .replace(/-/g, '+')
+    .replace(/_/g, '/');
+  if (!clean) return new Uint8Array(0);
+  const padMod = clean.length % 4;
+  if (padMod === 2) clean += '==';
+  else if (padMod === 3) clean += '=';
+
   if (typeof Buffer !== 'undefined') {
     return new Uint8Array(Buffer.from(clean, 'base64'));
   }
@@ -121,6 +135,153 @@ function base64ToBytes(b64: string): Uint8Array {
     out[i] = binary.charCodeAt(i);
   }
   return out;
+}
+
+/** Extracts sample rate from mime parameters like `audio/L16;codec=pcm;rate=24000`. */
+export function parseMimeSampleRate(mime?: string, fallbackRate = 24_000): number {
+  const m = String(mime || '').match(/(?:sample_?rate|rate)\s*=\s*(\d{4,6})/i);
+  if (m) {
+    const parsed = Number(m[1]);
+    if (Number.isFinite(parsed) && parsed >= 8000 && parsed <= 96_000) {
+      return Math.round(parsed);
+    }
+  }
+  return fallbackRate;
+}
+
+/** Extracts channel count from mime parameters (default mono = 1). */
+export function parseMimeChannels(mime?: string, fallbackChannels = 1): number {
+  const m = String(mime || '').match(/channels?\s*=\s*(\d+)/i);
+  if (m) {
+    const ch = Number(m[1]);
+    if (ch === 1 || ch === 2) return ch;
+  }
+  return fallbackChannels;
+}
+
+export function hasRiffWavHeader(bytes: Uint8Array): boolean {
+  return (
+    bytes.byteLength >= 44 &&
+    bytes[0] === 0x52 && // R
+    bytes[1] === 0x49 && // I
+    bytes[2] === 0x46 && // F
+    bytes[3] === 0x46 && // F
+    bytes[8] === 0x57 && // W
+    bytes[9] === 0x41 && // A
+    bytes[10] === 0x56 && // V
+    bytes[11] === 0x45 // E
+  );
+}
+
+function hasCompressedAudioContainerHeader(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 12) return false;
+  // ID3 tag (MP3)
+  if (bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) return true;
+  // Raw MP3 frame sync (0xFFE0 mask)
+  if (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0) return true;
+  // OggS
+  if (bytes[0] === 0x4f && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53) return true;
+  // fLaC
+  if (bytes[0] === 0x66 && bytes[1] === 0x4c && bytes[2] === 0x61 && bytes[3] === 0x43) return true;
+  // MP4 / M4A ftyp box
+  if (bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) return true;
+  // WebM / EBML
+  if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return true;
+  return false;
+}
+
+/** Wraps signed 16-bit little-endian PCM bytes in a standard 44-byte RIFF/WAVE header. */
+export function wrapPcm16ToWav(
+  pcmBytes: Uint8Array,
+  sampleRate = 24_000,
+  channels = 1
+): Uint8Array {
+  const safeRate =
+    Number.isFinite(sampleRate) && sampleRate >= 8000 && sampleRate <= 96_000
+      ? Math.round(sampleRate)
+      : 24_000;
+  const safeChannels = channels === 2 ? 2 : 1;
+  const bitsPerSample = 16;
+  const blockAlign = safeChannels * (bitsPerSample / 8);
+  const byteRate = safeRate * blockAlign;
+  // Ensure even byte length for 16-bit frames
+  const alignedLen = pcmBytes.byteLength - (pcmBytes.byteLength % blockAlign);
+  const dataLen = Math.max(0, alignedLen);
+  const wav = new Uint8Array(44 + dataLen);
+  const view = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
+
+  // RIFF chunk descriptor
+  wav[0] = 0x52; // R
+  wav[1] = 0x49; // I
+  wav[2] = 0x46; // F
+  wav[3] = 0x46; // F
+  view.setUint32(4, 36 + dataLen, true);
+  wav[8] = 0x57; // W
+  wav[9] = 0x41; // A
+  wav[10] = 0x56; // V
+  wav[11] = 0x45; // E
+
+  // fmt sub-chunk
+  wav[12] = 0x66; // f
+  wav[13] = 0x6d; // m
+  wav[14] = 0x74; // t
+  wav[15] = 0x20; // ' '
+  view.setUint32(16, 16, true); // PCM chunk size = 16
+  view.setUint16(20, 1, true); // AudioFormat = 1 (PCM)
+  view.setUint16(22, safeChannels, true);
+  view.setUint32(24, safeRate, true);
+  view.setUint32(28, byteRate, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, bitsPerSample, true);
+
+  // data sub-chunk
+  wav[36] = 0x64; // d
+  wav[37] = 0x61; // a
+  wav[38] = 0x74; // t
+  wav[39] = 0x61; // a
+  view.setUint32(40, dataLen, true);
+
+  if (dataLen > 0) {
+    wav.set(pcmBytes.subarray(0, dataLen), 44);
+  }
+  return wav;
+}
+
+/**
+ * Ensures any returned TTS payload is browser-playable:
+ * - Already valid WAV (`RIFF...WAVE`) -> cleans MIME to `audio/wav` (strips `;rate=...` params).
+ * - MP3 / OGG / FLAC / M4A / WebM -> keeps compressed container bytes & clean MIME.
+ * - Raw PCM (`audio/L16;codec=pcm;rate=24000`, `audio/pcm`, `audio/raw`, or unheadered bytes)
+ *   -> wraps with a 44-byte RIFF/WAV header at the declared sample rate & returns `audio/wav`.
+ */
+export function normalizePlayableAudioPayload(
+  bytes: Uint8Array,
+  rawMimeType?: string,
+  explicitSampleRate?: number
+): { bytes: Uint8Array; mimeType: string } {
+  const mime = String(rawMimeType || '').trim();
+  const baseMime = mime.split(';')[0].trim().toLowerCase();
+
+  if (hasRiffWavHeader(bytes)) {
+    return { bytes, mimeType: 'audio/wav' };
+  }
+
+  if (hasCompressedAudioContainerHeader(bytes)) {
+    const cleanCompressed =
+      baseMime && !/(pcm|l16|raw|linear16)/i.test(baseMime) ? baseMime : 'audio/mpeg';
+    return { bytes, mimeType: cleanCompressed };
+  }
+
+  // Raw PCM (or headerless audio) -> wrap into proper WAV with exact sample rate
+  const sampleRate =
+    explicitSampleRate && explicitSampleRate >= 8000 && explicitSampleRate <= 96_000
+      ? Math.round(explicitSampleRate)
+      : parseMimeSampleRate(mime, 24_000);
+  const channels = parseMimeChannels(mime, 1);
+  return {
+    bytes: wrapPcm16ToWav(bytes, sampleRate, channels),
+    mimeType: 'audio/wav',
+  };
 }
 
 function hashKey(str: string): string {
@@ -146,8 +307,8 @@ function getCachedAudio(cacheKey: string): { bytes: Uint8Array; mimeType: string
       if (raw) {
         const parsed = JSON.parse(raw) as { k?: string; m?: string; b?: string };
         if (parsed?.k === cacheKey && typeof parsed.b === 'string' && parsed.b.length > 64) {
-          const bytes = base64ToBytes(parsed.b);
-          const entry = { bytes, mimeType: parsed.m || 'audio/wav' };
+          const rawBytes = base64ToBytes(parsed.b);
+          const entry = normalizePlayableAudioPayload(rawBytes, parsed.m || 'audio/wav');
           memoryTtsCache.set(cacheKey, entry);
           return entry;
         }
@@ -171,7 +332,6 @@ function saveCachedAudio(
   }
   memoryTtsCache.set(cacheKey, entry);
 
-  // Persist common or short phrases cleanly in sessionStorage (bounded)
   const isShortOrCommon =
     spokenText.length <= 75 || XONA_COMMON_PHRASE_HINTS.some((hint) => spokenText.includes(hint));
   if (!isShortOrCommon || entry.bytes.byteLength > MAX_SESSION_CACHE_BYTES) return;
@@ -202,51 +362,84 @@ export async function decodeTtsAudioResponse(
   resp: Response
 ): Promise<{ bytes: Uint8Array; mimeType: string } | null> {
   const ct = (resp.headers.get('content-type') || '').toLowerCase();
-  if (ct.startsWith('audio/')) {
+  const headerMime = resp.headers.get('x-audio-mime') || ct;
+
+  if (ct.startsWith('audio/') || ct.startsWith('application/octet-stream')) {
     const ab = await resp.arrayBuffer();
     const bytes = new Uint8Array(ab);
     if (bytes.byteLength > 64) {
-      return { bytes, mimeType: ct.split(';')[0].trim() || 'audio/wav' };
+      return normalizePlayableAudioPayload(bytes, headerMime || 'audio/wav');
     }
     return null;
   }
-  if (ct.includes('application/json') || ct.includes('text/')) {
-    const json = (await resp.json().catch(() => null)) as {
-      audioBase64?: unknown;
-      audio?: unknown;
-      data?: unknown;
-      mimeType?: unknown;
-      mime_type?: unknown;
-    } | null;
-    const b64Raw =
-      typeof json?.audioBase64 === 'string'
-        ? json.audioBase64
-        : typeof json?.audio === 'string'
-        ? json.audio
-        : typeof json?.data === 'string'
-        ? json.data
-        : '';
-    if (!b64Raw) return null;
-    const bytes = base64ToBytes(b64Raw);
-    if (bytes.byteLength > 64) {
-      const mimeType =
-        typeof json?.mimeType === 'string'
-          ? json.mimeType
-          : typeof json?.mime_type === 'string'
-          ? json.mime_type
-          : 'audio/wav';
-      return { bytes, mimeType };
-    }
+
+  // Parse JSON (supports standard application/json, text/*, or missing Content-Type header)
+  const rawText = await resp.text().catch(() => '');
+  if (!rawText) return null;
+
+  let json: {
+    audioBase64?: unknown;
+    audio?: unknown;
+    data?: unknown;
+    mime?: unknown;
+    mimeType?: unknown;
+    mime_type?: unknown;
+    sampleRate?: unknown;
+    sample_rate?: unknown;
+    rate?: unknown;
+  } | null = null;
+  try {
+    json = JSON.parse(rawText);
+  } catch {
+    return null;
   }
-  return null;
+  if (!json || typeof json !== 'object') return null;
+
+  const b64Raw =
+    typeof json.audioBase64 === 'string'
+      ? json.audioBase64
+      : typeof json.audio === 'string'
+      ? json.audio
+      : typeof json.data === 'string'
+      ? json.data
+      : '';
+  if (!b64Raw) return null;
+
+  let rawBytes: Uint8Array;
+  try {
+    rawBytes = base64ToBytes(b64Raw);
+  } catch {
+    return null;
+  }
+  if (rawBytes.byteLength <= 64) return null;
+
+  const mimeRaw =
+    typeof json.mime === 'string' && json.mime.trim()
+      ? json.mime.trim()
+      : typeof json.mimeType === 'string' && json.mimeType.trim()
+      ? json.mimeType.trim()
+      : typeof json.mime_type === 'string' && json.mime_type.trim()
+      ? json.mime_type.trim()
+      : 'audio/wav';
+
+  const explicitRate = Number(json.sampleRate ?? json.sample_rate ?? json.rate);
+  return normalizePlayableAudioPayload(
+    rawBytes,
+    mimeRaw,
+    Number.isFinite(explicitRate) && explicitRate > 0 ? explicitRate : undefined
+  );
 }
 
 function linkTimeoutSignal(
   outerSignal: AbortSignal | undefined,
   timeoutMs: number
-): { signal: AbortSignal; cleanup: () => void } {
+): { signal: AbortSignal; didTimeout: () => boolean; cleanup: () => void } {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
   const onOuterAbort = () => controller.abort();
   if (outerSignal) {
     if (outerSignal.aborted) {
@@ -257,6 +450,7 @@ function linkTimeoutSignal(
   }
   return {
     signal: controller.signal,
+    didTimeout: () => timedOut && !outerSignal?.aborted,
     cleanup: () => {
       clearTimeout(timer);
       if (outerSignal) {
@@ -280,14 +474,20 @@ export async function fetchXonaTtsAudio(params: {
   bypassWorkerCooldown?: boolean;
 }): Promise<
   | ({ ok: true } & XonaTtsAudioPayload)
-  | { ok: false; aborted?: boolean; reason: 'empty' | 'aborted' | 'offline' | 'unavailable'; spokenText: string }
+  | {
+      ok: false;
+      aborted?: boolean;
+      reason: 'empty' | 'aborted' | 'offline' | 'unavailable';
+      detailReason?: string;
+      spokenText: string;
+    }
 > {
   const spokenText = normalizeTextForXonaTts(params.text, params.lang).slice(0, 750);
   if (!spokenText) {
-    return { ok: false, reason: 'empty', spokenText: '' };
+    return { ok: false, reason: 'empty', detailReason: 'empty', spokenText: '' };
   }
   if (params.signal?.aborted) {
-    return { ok: false, aborted: true, reason: 'aborted', spokenText };
+    return { ok: false, aborted: true, reason: 'aborted', detailReason: 'aborted', spokenText };
   }
 
   const cacheKey = makeCacheKey(spokenText, params.lang);
@@ -309,7 +509,7 @@ export async function fetchXonaTtsAudio(params: {
       ? navigator.onLine !== false
       : true;
   if (!online) {
-    return { ok: false, reason: 'offline', spokenText };
+    return { ok: false, reason: 'offline', detailReason: 'offline', spokenText };
   }
 
   const doFetch = params.fetchImpl || fetch;
@@ -317,28 +517,31 @@ export async function fetchXonaTtsAudio(params: {
   const cleanWorker =
     rawWorker && isSafeHttpsGatewayUrl(rawWorker) ? rawWorker.replace(/\/+$/, '') : '';
 
+  let lastDetailReason = 'worker_unreachable';
+
   // 1. Worker route POST /xona/tts { text, lang }
   if (
     cleanWorker &&
     (params.bypassWorkerCooldown || Date.now() > directWorkerTtsCooldownUntil)
   ) {
-    const linked = linkTimeoutSignal(params.signal, 5500);
+    const linked = linkTimeoutSignal(params.signal, WORKER_TTS_TIMEOUT_MS);
     try {
       const resp = await doFetch(`${cleanWorker}/xona/tts`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Accept: 'audio/wav, audio/mpeg, application/json',
+          Accept: 'application/json, audio/wav, audio/mpeg',
         },
         body: JSON.stringify({ text: spokenText, lang: params.lang }),
         signal: linked.signal,
       });
       if (params.signal?.aborted) {
-        return { ok: false, aborted: true, reason: 'aborted', spokenText };
+        return { ok: false, aborted: true, reason: 'aborted', detailReason: 'aborted', spokenText };
       }
       if (resp.ok) {
         const decoded = await decodeTtsAudioResponse(resp);
         if (decoded) {
+          directWorkerTtsCooldownUntil = 0;
           saveCachedAudio(cacheKey, spokenText, decoded);
           return {
             ok: true,
@@ -348,27 +551,32 @@ export async function fetchXonaTtsAudio(params: {
             spokenText,
           };
         }
-      } else if (resp.status === 404 || resp.status === 405 || resp.status === 501) {
-        directWorkerTtsCooldownUntil = Date.now() + 60_000;
+        lastDetailReason = 'invalid_audio_payload';
+      } else {
+        lastDetailReason = `worker_http_${resp.status}`;
+        if (resp.status === 404 || resp.status === 405 || resp.status === 501) {
+          directWorkerTtsCooldownUntil = Date.now() + 60_000;
+        }
       }
     } catch {
       if (params.signal?.aborted) {
-        return { ok: false, aborted: true, reason: 'aborted', spokenText };
+        return { ok: false, aborted: true, reason: 'aborted', detailReason: 'aborted', spokenText };
       }
+      lastDetailReason = linked.didTimeout() ? 'worker_timeout' : 'network_or_cors';
     } finally {
       linked.cleanup();
     }
   }
 
-  // 2. App server route /api/xona/tts (Gemini Flash TTS fallback when external Worker has no /xona/tts yet)
+  // 2. App server route /api/xona/tts (Gemini Flash TTS / server-side Worker proxy)
   if (!params.signal?.aborted) {
-    const linked = linkTimeoutSignal(params.signal, 7500);
+    const linked = linkTimeoutSignal(params.signal, SERVER_TTS_TIMEOUT_MS);
     try {
       const resp = await doFetch('/api/xona/tts', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Accept: 'audio/wav, audio/mpeg, application/json',
+          Accept: 'application/json, audio/wav, audio/mpeg',
         },
         body: JSON.stringify({
           text: spokenText,
@@ -378,7 +586,7 @@ export async function fetchXonaTtsAudio(params: {
         signal: linked.signal,
       });
       if (params.signal?.aborted) {
-        return { ok: false, aborted: true, reason: 'aborted', spokenText };
+        return { ok: false, aborted: true, reason: 'aborted', detailReason: 'aborted', spokenText };
       }
       if (resp.ok) {
         const decoded = await decodeTtsAudioResponse(resp);
@@ -392,17 +600,30 @@ export async function fetchXonaTtsAudio(params: {
             spokenText,
           };
         }
+        lastDetailReason = 'invalid_audio_payload';
+      } else if (resp.status !== 404 || lastDetailReason === 'worker_unreachable') {
+        lastDetailReason = `http_${resp.status}`;
       }
     } catch {
       if (params.signal?.aborted) {
-        return { ok: false, aborted: true, reason: 'aborted', spokenText };
+        return { ok: false, aborted: true, reason: 'aborted', detailReason: 'aborted', spokenText };
+      }
+      if (linked.didTimeout()) {
+        lastDetailReason = 'timeout';
+      } else if (lastDetailReason === 'worker_unreachable') {
+        lastDetailReason = 'network_or_cors';
       }
     } finally {
       linked.cleanup();
     }
   }
 
-  return { ok: false, reason: 'unavailable', spokenText };
+  return {
+    ok: false,
+    reason: 'unavailable',
+    detailReason: lastDetailReason,
+    spokenText,
+  };
 }
 
 /** Pre-fetches the next queued sentence silently into cache while the previous one plays. */
@@ -420,101 +641,244 @@ export async function prefetchXonaTtsAudio(params: {
   }
 }
 
-/** Plays audio bytes via HTMLAudioElement with rate control and clean AbortSignal stop. */
-export function playAudioBytesInBrowser(opts: PlayAudioBytesOptions): Promise<boolean> {
-  return new Promise((resolve) => {
-    if (
-      typeof window === 'undefined' ||
-      typeof Audio === 'undefined' ||
-      typeof URL === 'undefined' ||
-      opts.signal?.aborted
-    ) {
-      resolve(false);
-      return;
+/** Fallback player using Web Audio API (`AudioContext`) when `<audio>` element fails to decode. */
+async function playAudioViaAudioContext(
+  wavOrPcmBytes: Uint8Array,
+  rawMime: string,
+  rate: number,
+  signal?: AbortSignal,
+  onStart?: () => void
+): Promise<{ ok: boolean; blocked?: boolean }> {
+  if (typeof window === 'undefined' || signal?.aborted) return { ok: false };
+  const AudioCtx =
+    (window as unknown as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext })
+      .AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) return { ok: false };
+
+  let ctx: AudioContext | null = null;
+  let source: AudioBufferSourceNode | null = null;
+  let resolved = false;
+
+  try {
+    ctx = new AudioCtx();
+    if (ctx.state === 'suspended') {
+      await ctx.resume().catch(() => {});
     }
 
-    let objectUrl = '';
-    let audio: HTMLAudioElement | null = null;
-    let settled = false;
-    let watchdogTimer: number | null = null;
-
-    const cleanup = () => {
-      if (watchdogTimer !== null) {
-        window.clearTimeout(watchdogTimer);
-        watchdogTimer = null;
-      }
-      if (opts.signal) {
-        opts.signal.removeEventListener('abort', onAbort);
-      }
-      if (audio) {
-        try {
-          audio.onended = null;
-          audio.onerror = null;
-          audio.pause();
-          audio.removeAttribute('src');
-          audio.load?.();
-        } catch {
-          // ignore
-        }
-        audio = null;
-      }
-      if (objectUrl) {
-        try {
-          URL.revokeObjectURL(objectUrl);
-        } catch {
-          // ignore
-        }
-        objectUrl = '';
-      }
-    };
-
-    const finish = (ok: boolean) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve(ok);
-    };
-
-    const onAbort = () => finish(false);
-
+    const normalized = normalizePlayableAudioPayload(wavOrPcmBytes, rawMime);
+    let audioBuffer: AudioBuffer | null = null;
     try {
-      const safeBytes = new Uint8Array(opts.bytes.byteLength);
-      safeBytes.set(opts.bytes);
-      const blob = new Blob([safeBytes], { type: opts.mimeType || 'audio/wav' });
-      objectUrl = URL.createObjectURL(blob);
-      audio = new Audio(objectUrl);
-      audio.playbackRate = clampXonaVoiceRate(opts.rate);
+      const ab = normalized.bytes.slice().buffer;
+      audioBuffer = await ctx.decodeAudioData(ab);
+    } catch {
+      // Fallback: decode raw 16-bit LE PCM frames directly if RIFF/decodeAudioData fails
+      const sampleRate = parseMimeSampleRate(rawMime, 24_000);
+      const pcmStart = hasRiffWavHeader(wavOrPcmBytes) ? 44 : 0;
+      const pcmSlice = wavOrPcmBytes.subarray(pcmStart);
+      const frameCount = Math.floor(pcmSlice.byteLength / 2);
+      if (frameCount > 0) {
+        audioBuffer = ctx.createBuffer(1, frameCount, sampleRate);
+        const channel = audioBuffer.getChannelData(0);
+        const view = new DataView(pcmSlice.buffer, pcmSlice.byteOffset, frameCount * 2);
+        for (let i = 0; i < frameCount; i += 1) {
+          channel[i] = view.getInt16(i * 2, true) / 32768;
+        }
+      }
+    }
 
-      if (opts.signal) {
-        if (opts.signal.aborted) {
+    if (!audioBuffer || signal?.aborted) {
+      await ctx.close().catch(() => {});
+      return { ok: false };
+    }
+
+    return await new Promise<{ ok: boolean; blocked?: boolean }>((resolve) => {
+      const finish = (ok: boolean, blocked = false) => {
+        if (resolved) return;
+        resolved = true;
+        if (signal) signal.removeEventListener('abort', onAbort);
+        try {
+          source?.stop();
+        } catch {
+          // ignore
+        }
+        try {
+          void ctx?.close().catch(() => {});
+        } catch {
+          // ignore
+        }
+        resolve({ ok, blocked });
+      };
+      const onAbort = () => finish(false);
+      if (signal) {
+        if (signal.aborted) {
           finish(false);
           return;
         }
-        opts.signal.addEventListener('abort', onAbort, { once: true });
+        signal.addEventListener('abort', onAbort, { once: true });
       }
 
-      audio.onended = () => finish(true);
-      audio.onerror = () => finish(false);
-
-      // Watchdog prevents silent hang if browser never emits ended
-      watchdogTimer = window.setTimeout(() => finish(false), 35_000);
-
-      const playPromise = audio.play();
-      if (playPromise && typeof playPromise.then === 'function') {
-        playPromise
-          .then(() => {
-            if (!settled && !opts.signal?.aborted) {
-              opts.onStart?.();
-            }
-          })
-          .catch(() => finish(false));
-      } else {
-        opts.onStart?.();
+      source = ctx!.createBufferSource();
+      source.buffer = audioBuffer;
+      source.playbackRate.value = clampXonaVoiceRate(rate);
+      source.connect(ctx!.destination);
+      source.onended = () => finish(true);
+      try {
+        source.start(0);
+        onStart?.();
+      } catch (err) {
+        const name = (err as { name?: string })?.name || '';
+        finish(false, name === 'NotAllowedError');
       }
+    });
+  } catch (err) {
+    try {
+      await ctx?.close().catch(() => {});
     } catch {
-      finish(false);
+      // ignore
     }
-  });
+    const name = (err as { name?: string })?.name || '';
+    return { ok: false, blocked: name === 'NotAllowedError' };
+  }
+}
+
+/**
+ * Internal rich audio player returning explicit reason on failure so caller never
+ * misreports a local playback block/error as "voice server down".
+ */
+async function playAudioBytesDetailed(
+  opts: PlayAudioBytesOptions
+): Promise<{ ok: boolean; reason?: 'playback_blocked' | 'playback_error' }> {
+  if (
+    typeof window === 'undefined' ||
+    typeof Audio === 'undefined' ||
+    typeof URL === 'undefined' ||
+    opts.signal?.aborted
+  ) {
+    return { ok: false, reason: 'playback_error' };
+  }
+
+  const normalized = normalizePlayableAudioPayload(opts.bytes, opts.mimeType);
+
+  const htmlResult = await new Promise<{ ok: boolean; blocked?: boolean; formatFailed?: boolean }>(
+    (resolve) => {
+      let objectUrl = '';
+      let audio: HTMLAudioElement | null = null;
+      let settled = false;
+      let watchdogTimer: number | null = null;
+      let started = false;
+
+      const cleanup = () => {
+        if (watchdogTimer !== null) {
+          window.clearTimeout(watchdogTimer);
+          watchdogTimer = null;
+        }
+        if (opts.signal) {
+          opts.signal.removeEventListener('abort', onAbort);
+        }
+        if (audio) {
+          try {
+            audio.onended = null;
+            audio.onerror = null;
+            audio.pause();
+            audio.removeAttribute('src');
+            audio.load?.();
+          } catch {
+            // ignore
+          }
+          audio = null;
+        }
+        if (objectUrl) {
+          try {
+            URL.revokeObjectURL(objectUrl);
+          } catch {
+            // ignore
+          }
+          objectUrl = '';
+        }
+      };
+
+      const finish = (res: { ok: boolean; blocked?: boolean; formatFailed?: boolean }) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(res);
+      };
+
+      const onAbort = () => finish({ ok: false });
+
+      try {
+        const safeBytes = new Uint8Array(normalized.bytes.byteLength);
+        safeBytes.set(normalized.bytes);
+        const blob = new Blob([safeBytes], { type: normalized.mimeType || 'audio/wav' });
+        objectUrl = URL.createObjectURL(blob);
+        audio = new Audio(objectUrl);
+        audio.playbackRate = clampXonaVoiceRate(opts.rate);
+
+        if (opts.signal) {
+          if (opts.signal.aborted) {
+            finish({ ok: false });
+            return;
+          }
+          opts.signal.addEventListener('abort', onAbort, { once: true });
+        }
+
+        audio.onended = () => finish({ ok: true });
+        audio.onerror = () => finish({ ok: false, formatFailed: !started });
+
+        watchdogTimer = window.setTimeout(() => finish({ ok: false }), 35_000);
+
+        const playPromise = audio.play();
+        if (playPromise && typeof playPromise.then === 'function') {
+          playPromise
+            .then(() => {
+              started = true;
+              if (!settled && !opts.signal?.aborted) {
+                opts.onStart?.();
+              }
+            })
+            .catch((err: unknown) => {
+              const name = (err as { name?: string })?.name || '';
+              if (name === 'NotAllowedError') {
+                finish({ ok: false, blocked: true });
+              } else {
+                finish({ ok: false, formatFailed: true });
+              }
+            });
+        } else {
+          started = true;
+          opts.onStart?.();
+        }
+      } catch {
+        finish({ ok: false, formatFailed: true });
+      }
+    }
+  );
+
+  if (htmlResult.ok) return { ok: true };
+  if (opts.signal?.aborted) return { ok: false };
+  if (htmlResult.blocked) return { ok: false, reason: 'playback_blocked' };
+
+  // Fallback to Web Audio API (AudioContext) if HTMLAudioElement rejected format/blob
+  if (htmlResult.formatFailed) {
+    const ctxRes = await playAudioViaAudioContext(
+      normalized.bytes,
+      normalized.mimeType,
+      opts.rate,
+      opts.signal,
+      opts.onStart
+    );
+    if (ctxRes.ok) return { ok: true };
+    if (ctxRes.blocked) return { ok: false, reason: 'playback_blocked' };
+  }
+
+  return { ok: false, reason: 'playback_error' };
+}
+
+/** Plays audio bytes via HTMLAudioElement (with PCM->WAV & AudioContext fallback) cleanly. */
+export async function playAudioBytesInBrowser(opts: PlayAudioBytesOptions): Promise<boolean> {
+  const res = await playAudioBytesDetailed(opts);
+  return res.ok;
 }
 
 /** Speaks via browser SpeechSynthesisVoice when explicitly chosen and available. */
@@ -609,7 +973,7 @@ export async function playXonaSpeechWithFallback(params: {
   voices?: SpeechSynthesisVoice[];
   signal?: AbortSignal;
   onAudioStart?: () => void;
-  onMissingBnVoiceTextOnly?: () => void;
+  onMissingBnVoiceTextOnly?: (reason?: string) => void;
   // Optional dependency overrides for unit tests
   fetchImpl?: typeof fetch;
   isOnline?: boolean;
@@ -619,10 +983,10 @@ export async function playXonaSpeechWithFallback(params: {
 }): Promise<XonaTtsPlaybackResult> {
   const spokenText = normalizeTextForXonaTts(params.text, params.lang).slice(0, 750);
   if (!spokenText) {
-    return { ok: false, used: 'text_only', spokenText: '' };
+    return { ok: false, used: 'text_only', spokenText: '', reason: 'empty' };
   }
   if (params.signal?.aborted) {
-    return { ok: false, aborted: true, used: 'text_only', spokenText };
+    return { ok: false, aborted: true, used: 'text_only', spokenText, reason: 'aborted' };
   }
 
   const profileId = params.profileId || 'soft_female_bn';
@@ -634,8 +998,31 @@ export async function playXonaSpeechWithFallback(params: {
     (typeof window !== 'undefined' && 'speechSynthesis' in window
       ? window.speechSynthesis.getVoices() || []
       : []);
-  const playAudio = params.playAudioBytesImpl || playAudioBytesInBrowser;
+  const customPlayAudio = params.playAudioBytesImpl;
   const speakSynth = params.speakSynthesisImpl || speakViaDeviceSynthesis;
+
+  const tryPlayFetchedAudio = async (
+    bytes: Uint8Array,
+    mimeType: string
+  ): Promise<{ ok: boolean; reason?: 'playback_blocked' | 'playback_error' }> => {
+    if (customPlayAudio) {
+      const ok = await customPlayAudio({
+        bytes,
+        mimeType,
+        rate,
+        signal: params.signal,
+        onStart: params.onAudioStart,
+      });
+      return { ok, reason: ok ? undefined : 'playback_error' };
+    }
+    return await playAudioBytesDetailed({
+      bytes,
+      mimeType,
+      rate,
+      signal: params.signal,
+      onStart: params.onAudioStart,
+    });
+  };
 
   // English path: keep fast device English female voice working offline & online,
   // and fall back cleanly to Worker/Gemini TTS if the device has no English voice.
@@ -657,7 +1044,7 @@ export async function playXonaSpeechWithFallback(params: {
         onStart: params.onAudioStart,
       });
       if (params.signal?.aborted) {
-        return { ok: false, aborted: true, used: 'device_en', spokenText };
+        return { ok: false, aborted: true, used: 'device_en', spokenText, reason: 'aborted' };
       }
       if (spoke) {
         return { ok: true, used: 'device_en', spokenText };
@@ -674,27 +1061,27 @@ export async function playXonaSpeechWithFallback(params: {
       bypassWorkerCooldown: params.bypassWorkerCooldown,
     });
     if (params.signal?.aborted || (!fetchedEn.ok && fetchedEn.aborted)) {
-      return { ok: false, aborted: true, used: 'text_only', spokenText };
+      return { ok: false, aborted: true, used: 'text_only', spokenText, reason: 'aborted' };
     }
     if (fetchedEn.ok) {
-      const played = await playAudio({
-        bytes: fetchedEn.bytes,
-        mimeType: fetchedEn.mimeType,
-        rate,
-        signal: params.signal,
-        onStart: params.onAudioStart,
-      });
+      const played = await tryPlayFetchedAudio(fetchedEn.bytes, fetchedEn.mimeType);
       if (params.signal?.aborted) {
-        return { ok: false, aborted: true, used: fetchedEn.source, spokenText };
+        return { ok: false, aborted: true, used: fetchedEn.source, spokenText, reason: 'aborted' };
       }
-      if (played) {
+      if (played.ok) {
         return { ok: true, used: fetchedEn.source, spokenText };
       }
+      return { ok: false, used: 'text_only', spokenText, reason: played.reason };
     }
-    return { ok: false, used: 'text_only', spokenText };
+    return {
+      ok: false,
+      used: 'text_only',
+      spokenText,
+      reason: fetchedEn.detailReason || fetchedEn.reason,
+    };
   }
 
-  // Bangla path (Prompt 72 strict order):
+  // Bangla path (Prompt 72 / Prompt 78 strict order):
   // 1) Worker POST /xona/tts (or /api/xona/tts Gemini Flash TTS)
   const fetchedBn = await fetchXonaTtsAudio({
     text: spokenText,
@@ -706,22 +1093,22 @@ export async function playXonaSpeechWithFallback(params: {
     bypassWorkerCooldown: params.bypassWorkerCooldown,
   });
   if (params.signal?.aborted || (!fetchedBn.ok && fetchedBn.aborted)) {
-    return { ok: false, aborted: true, used: 'text_only', spokenText };
+    return { ok: false, aborted: true, used: 'text_only', spokenText, reason: 'aborted' };
   }
+
+  let failureReason: string | undefined = fetchedBn.ok
+    ? undefined
+    : fetchedBn.detailReason || fetchedBn.reason;
+
   if (fetchedBn.ok) {
-    const played = await playAudio({
-      bytes: fetchedBn.bytes,
-      mimeType: fetchedBn.mimeType,
-      rate,
-      signal: params.signal,
-      onStart: params.onAudioStart,
-    });
+    const played = await tryPlayFetchedAudio(fetchedBn.bytes, fetchedBn.mimeType);
     if (params.signal?.aborted) {
-      return { ok: false, aborted: true, used: fetchedBn.source, spokenText };
+      return { ok: false, aborted: true, used: fetchedBn.source, spokenText, reason: 'aborted' };
     }
-    if (played) {
+    if (played.ok) {
       return { ok: true, used: fetchedBn.source, spokenText };
     }
+    failureReason = played.reason || 'playback_error';
   }
 
   // 2) Device Bangla SpeechSynthesis voice ONLY if a real bn voice is installed (NEVER English!)
@@ -743,7 +1130,7 @@ export async function playXonaSpeechWithFallback(params: {
         onStart: params.onAudioStart,
       });
       if (params.signal?.aborted) {
-        return { ok: false, aborted: true, used: 'device_bn', spokenText };
+        return { ok: false, aborted: true, used: 'device_bn', spokenText, reason: 'aborted' };
       }
       if (spoke) {
         return { ok: true, used: 'device_bn', spokenText };
@@ -751,7 +1138,7 @@ export async function playXonaSpeechWithFallback(params: {
     }
   }
 
-  // 3) Text-only with one small dismissible note (never silent hanging voice!)
-  params.onMissingBnVoiceTextOnly?.();
-  return { ok: false, used: 'text_only', spokenText };
+  // 3) Text-only with explicit honest diagnostic reason (never false "voice server বন্ধ")
+  params.onMissingBnVoiceTextOnly?.(failureReason);
+  return { ok: false, used: 'text_only', spokenText, reason: failureReason };
 }

@@ -943,7 +943,7 @@ function buildQueryResponse(
 ): XonaIntentResult | null {
   // 0. Report query ("আমার রিপোর্ট", "রিপোর্ট দেখাও", "মাসিক রিপোর্ট", "এই মাসের হিসাব", "my report")
   const isReportQuery =
-    /(আমার\s*রিপোর্ট|রিপোর্ট\s*(?:কত|দেখাও|দাও|বলো|চাই)?|মাসিক\s*রিপোর্ট|এই\s*মাসের\s*রিপোর্ট|এই\s*মাসের\s*হিসাব|মাসের\s*হিসাব|সারাংশ|my\s*report|monthly\s*report|show\s*(?:my\s*)?report|\breport\b)/.test(
+    /(আমার\s*রিপোর্ট|রিপোর্ট(?:টা|টি|ের)?\s*(?:কত|দেখাও|দাও|বলো|চাই|কী|কি)?|মাসিক\s*রিপোর্ট|(?:এই|গত)\s*মাসের\s*রিপোর্ট|(?:কাজ|বেতন|খরচ)(?:ের)?\s*রিপোর্ট|এই\s*মাসের\s*হিসাব|মাসের\s*হিসাব|সারাংশ|my\s*report|monthly\s*report|show\s*(?:my\s*)?report|\breport\b)/.test(
       normalized
     );
   const isQuery =
@@ -1097,6 +1097,95 @@ function buildQueryResponse(
       });
     }
 
+    const moneyChartItems: Array<{
+      label: string;
+      value: number;
+      valueLabel: string;
+      tone: 'emerald' | 'teal' | 'amber' | 'sky' | 'rose';
+    }> = [];
+    if (salSummary && salSummary.totals.estimatedNetPayable > 0) {
+      moneyChartItems.push({
+        label: 'বেতন',
+        value: salSummary.totals.estimatedNetPayable,
+        valueLabel: formatBDT(salSummary.totals.estimatedNetPayable, 'bn'),
+        tone: 'emerald',
+      });
+    }
+    if (otSum.monthlyEarnings > 0) {
+      moneyChartItems.push({
+        label: 'ওটি আয়',
+        value: otSum.monthlyEarnings,
+        valueLabel: formatBDT(otSum.monthlyEarnings, 'bn'),
+        tone: 'teal',
+      });
+    }
+    if (totalReceived > 0) {
+      moneyChartItems.push({
+        label: 'প্রাপ্ত',
+        value: totalReceived,
+        valueLabel: formatBDT(totalReceived, 'bn'),
+        tone: 'sky',
+      });
+    }
+    if (totalExp > 0) {
+      moneyChartItems.push({
+        label: 'খরচ',
+        value: totalExp,
+        valueLabel: formatBDT(totalExp, 'bn'),
+        tone: 'amber',
+      });
+    }
+
+    if (moneyChartItems.length > 0) {
+      const maxMoney = Math.max(1, ...moneyChartItems.map((it) => it.value));
+      reportBlocks.push({
+        type: 'mini_chart',
+        variant: 'bar',
+        title: `${monthLabelBn} — আয়, ওভারটাইম ও খরচ (বার চার্ট)`,
+        items: moneyChartItems.map((it) => ({
+          ...it,
+          percent: Math.max(8, Math.round((it.value / maxMoney) * 100)),
+        })),
+      });
+    } else if (monthAtt.length > 0 || otSum.monthlyHours > 0) {
+      const workItems = [
+        {
+          label: 'উপস্থিত',
+          value: att.presentDays,
+          valueLabel: `${toBengaliDigits(att.presentDays)} দিন`,
+          tone: 'emerald' as const,
+        },
+        {
+          label: 'অনুপস্থিত',
+          value: att.absentDays,
+          valueLabel: `${toBengaliDigits(att.absentDays)} দিন`,
+          tone: 'rose' as const,
+        },
+        {
+          label: 'দেরি',
+          value: att.lateDays,
+          valueLabel: `${toBengaliDigits(att.lateDays)} দিন`,
+          tone: 'amber' as const,
+        },
+        {
+          label: 'ওটি ঘণ্টা',
+          value: otSum.monthlyHours,
+          valueLabel: formatExactHours(otSum.monthlyHours, 'bn'),
+          tone: 'sky' as const,
+        },
+      ];
+      const maxWork = Math.max(1, ...workItems.map((w) => w.value));
+      reportBlocks.push({
+        type: 'mini_chart',
+        variant: 'bar',
+        title: `${monthLabelBn} — হাজিরা ও ওভারটাইম চিত্র`,
+        items: workItems.map((w) => ({
+          ...w,
+          percent: w.value > 0 ? Math.max(10, Math.round((w.value / maxWork) * 100)) : 4,
+        })),
+      });
+    }
+
     if (monthExp.length > 0 && totalExp > 0) {
       const catMap = new Map<ExpenseCategory, number>();
       for (const e of monthExp) {
@@ -1115,7 +1204,10 @@ function buildQueryResponse(
         .slice(0, 5);
       reportBlocks.push({
         type: 'mini_chart',
+        variant: 'donut',
         title: 'খরচের খাতভিত্তিক চিত্র',
+        centerLabel: 'মোট খরচ',
+        centerValue: formatBDT(totalExp, 'bn'),
         items: sorted.map(([cat, amt], idx) => ({
           label: getExpenseCategoryLabel(cat, 'bn'),
           value: amt,

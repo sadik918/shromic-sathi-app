@@ -1079,6 +1079,82 @@ test('Prompt 77: "আজ ২০০০ টাকা বাজার করছি"
   assert.equal(res.proposal.title, 'বাজার');
 });
 
+test('Prompt 78: report chat card ALWAYS builds real-data mini chart (bar + donut with expenses, bar chart even when expenses=0) + table + Report button', () => {
+  // Case 1: Attendance + OT + Salary only (0 expenses) -> STILL includes bar mini_chart + table + report nav
+  const snapNoExp = makeEmptySnapshot();
+  snapNoExp.todayISO = '2026-12-25';
+  snapNoExp.currentMonthISO = '2026-12';
+  snapNoExp.selectedMonth = '2026-12';
+  snapNoExp.attendance = [
+    {
+      id: 'att_1',
+      userId: 'u1',
+      date: '2026-12-24',
+      month: '2026-12',
+      status: 'present',
+      leaveCategory: 'none',
+      checkIn: '08:00',
+      checkOut: '17:00',
+      notes: '',
+    },
+    {
+      id: 'att_2',
+      userId: 'u1',
+      date: '2026-12-25',
+      month: '2026-12',
+      status: 'present',
+      leaveCategory: 'none',
+      checkIn: '08:00',
+      checkOut: '17:00',
+      notes: '',
+    },
+  ];
+  snapNoExp.overtime = [
+    {
+      id: 'ot_1',
+      userId: 'u1',
+      date: '2026-12-25',
+      month: '2026-12',
+      startTime: '17:00',
+      endTime: '20:00',
+      breakMinutes: 0,
+      totalMinutes: 180,
+      approvedHours: 3,
+      basicSalarySnapshot: 6700,
+      divisorSnapshot: 208,
+      multiplierSnapshot: 2,
+      hourlyRateSnapshot: 75,
+      estimatedEarnings: 225,
+      notes: '',
+    },
+  ];
+  const repNoExp = parseXonaIntent('রিপোর্ট দেখাও', snapNoExp);
+  assert.equal(repNoExp.type, 'query');
+  assert.equal(repNoExp.hasData, true);
+  assert.equal(repNoExp.navigate?.tab, 'more');
+  assert.equal(repNoExp.navigate?.sub, 'reports');
+  const blocksNoExp = repNoExp.richBlocks || [];
+  assert.ok(blocksNoExp.some((b) => b.type === 'table'));
+  assert.ok(
+    blocksNoExp.some((b) => b.type === 'mini_chart' && b.variant === 'bar' && b.items.length >= 2),
+    'Report with 0 expenses must still render a real-data mini bar chart'
+  );
+
+  // Case 2: With expenses + salary/OT -> renders BOTH bar chart and expense donut chart
+  snapNoExp.expenses = [
+    { id: 'e1', userId: 'u1', date: '2026-12-25', month: '2026-12', category: 'food', amount: 1800, description: 'বাজার' },
+    { id: 'e2', userId: 'u1', date: '2026-12-20', month: '2026-12', category: 'transport', amount: 400, description: 'বাস' },
+  ];
+  const repWithExp = parseXonaIntent('রিপোর্টটা দেখাও', snapNoExp);
+  assert.equal(repWithExp.type, 'query');
+  const blocksWithExp = repWithExp.richBlocks || [];
+  assert.ok(blocksWithExp.some((b) => b.type === 'mini_chart' && b.variant === 'bar'));
+  const donut = blocksWithExp.find((b) => b.type === 'mini_chart' && b.variant === 'donut');
+  assert.ok(donut && donut.type === 'mini_chart');
+  assert.equal(donut.items.length, 2);
+});
+
+
 
 
 

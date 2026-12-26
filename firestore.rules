@@ -645,6 +645,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'integrationId', 'enabled', 'apiBaseUrl', 'apiKey', 'storeId', 'webhookSecret',
           'secondaryValue', 'assistantNameBn', 'voiceProfile', 'methodsJson',
+          'knowledgeNote', 'knowledgeVersion',
           'lastTestStatus', 'lastTestMessageBn', 'lastTestMessageEn', 'lastTestedAt',
           'updatedByUid', 'createdAt', 'updatedAt'
         ]) &&
@@ -658,6 +659,8 @@ service cloud.firestore {
         (!('assistantNameBn' in data) || (data.assistantNameBn is string && data.assistantNameBn.size() <= 60)) &&
         (!('voiceProfile' in data) || (data.voiceProfile is string && data.voiceProfile.size() <= 60)) &&
         (!('methodsJson' in data) || (data.methodsJson is string && data.methodsJson.size() <= 15000)) &&
+        (!('knowledgeNote' in data) || (data.knowledgeNote is string && data.knowledgeNote.size() <= 1200)) &&
+        (!('knowledgeVersion' in data) || (data.knowledgeVersion is string && data.knowledgeVersion.size() <= 40)) &&
         data.lastTestStatus is string && data.lastTestStatus in ['untested', 'ok', 'failed'] &&
         (!('lastTestMessageBn' in data) || (data.lastTestMessageBn is string && data.lastTestMessageBn.size() <= 400)) &&
         (!('lastTestMessageEn' in data) || (data.lastTestMessageEn is string && data.lastTestMessageEn.size() <= 400)) &&
@@ -673,7 +676,9 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'integrationId', 'enabled', 'hasCredentials', 'hasExternalAi', 'hasAnyRealMethod',
-          'assistantNameBn', 'voiceProfile', 'workerUrl', 'methodsJson', 'lastTestStatus', 'updatedAt'
+          'assistantNameBn', 'voiceProfile', 'workerUrl', 'methodsJson',
+          'knowledgeNote', 'knowledgeVersion',
+          'lastTestStatus', 'updatedAt'
         ]) &&
         isValidIntegrationId(data.integrationId) &&
         data.enabled is bool &&
@@ -684,6 +689,8 @@ service cloud.firestore {
         (!('voiceProfile' in data) || (data.voiceProfile is string && data.voiceProfile.size() <= 60)) &&
         (!('workerUrl' in data) || (data.workerUrl is string && data.workerUrl.size() <= 200 && data.workerUrl.matches('^https://.*'))) &&
         (!('methodsJson' in data) || (data.methodsJson is string && data.methodsJson.size() <= 15000)) &&
+        (!('knowledgeNote' in data) || (data.knowledgeNote is string && data.knowledgeNote.size() <= 1200)) &&
+        (!('knowledgeVersion' in data) || (data.knowledgeVersion is string && data.knowledgeVersion.size() <= 40)) &&
         data.lastTestStatus is string && data.lastTestStatus in ['untested', 'ok', 'failed'] &&
         data.updatedAt is timestamp;
     }

@@ -36,7 +36,10 @@ import {
   type XonaAudioAiClient,
 } from './src/utils/xonaServer.ts';
 import {
+  XONA_FAST_MAX_RETRIES,
+  XONA_MAX_HISTORY_TURNS,
   XONA_WORKER_DETAILED_MAX_TOKENS,
+  XONA_WORKER_FAST_TIMEOUT_MS,
   XONA_WORKER_MAX_TOKENS,
   buildXonaBanglaFallback,
   buildXonaWorkerSystemPrompt,
@@ -420,15 +423,60 @@ async function startServer() {
   });
 
   // Accurate non-secret Xona health endpoint (reports Worker status, fallback models & offline guide readiness)
-  app.get('/api/xona/health', (_req, res) => {
+  // Supports ?warm=1 for lightweight throttled background Worker keep-warm ping
+  let lastWorkerWarmAt = 0;
+  let xonaWorkerChatBackoffUntil = 0;
+  const extractGeminiInteractionText = (interaction: unknown): string => {
+    const obj = interaction as {
+      output_text?: unknown;
+      outputs?: Array<{ type?: string; text?: string }>;
+      steps?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>;
+    } | null;
+    if (!obj) return '';
+    if (Array.isArray(obj.steps)) {
+      const parts: string[] = [];
+      for (const step of obj.steps) {
+        if (step?.type === 'model_output' && Array.isArray(step.content)) {
+          for (const item of step.content) {
+            if (item?.type === 'text' && typeof item.text === 'string' && item.text.trim()) {
+              parts.push(item.text.trim());
+            }
+          }
+        }
+      }
+      if (parts.length > 0) return parts.join('\n').trim();
+    }
+    if (typeof obj.output_text === 'string' && obj.output_text.trim()) {
+      return obj.output_text.trim();
+    }
+    if (Array.isArray(obj.outputs)) {
+      const parts = obj.outputs
+        .filter((o) => typeof o?.text === 'string' && o.text.trim())
+        .map((o) => String(o.text).trim());
+      if (parts.length > 0) return parts.join('\n').trim();
+    }
+    return '';
+  };
+  app.get('/api/xona/health', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    res.json(buildXonaHealthResponse(xonaState));
+    const health = buildXonaHealthResponse(xonaState);
+    const shouldWarm = String(req.query.warm || '') === '1';
+    if (shouldWarm && Date.now() - lastWorkerWarmAt > 45_000 && xonaState.config.apiBaseUrl) {
+      lastWorkerWarmAt = Date.now();
+      const warmUrl = `${xonaState.config.apiBaseUrl.replace(/\/+$/, '')}/health`;
+      if (isSafeHttpsGatewayUrl(warmUrl)) {
+        void fetch(warmUrl, { signal: AbortSignal.timeout(4000) }).catch(() => {});
+      }
+    }
+    res.json({ ...health, warmed: shouldWarm });
   });
 
   // Grounded chat endpoint (uses app help content ONLY; never invents salary/law numbers)
   app.post('/api/xona/chat', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    if (!xonaState.config.enabled) {
+    const explicitlyDisabledEnv =
+      String(process.env.XONA_ENABLED || '').trim().toLowerCase() === 'false';
+    if (explicitlyDisabledEnv && !xonaState.config.enabled) {
       res.status(403).json({
         ok: false,
         error: 'XONA_DISABLED',
@@ -457,6 +505,7 @@ async function startServer() {
     const inputType = body.inputType === 'voice' ? 'voice' : 'chat';
     const eventId = typeof body.eventId === 'string' ? body.eventId.slice(0, 80) : undefined;
     const skipLocalGuide = Boolean(body.skipLocalGuide);
+    const wantsStream = Boolean(body.stream);
     const history: XonaConversationTurn[] = Array.isArray(body.history)
       ? body.history
           .filter(
@@ -468,7 +517,7 @@ async function startServer() {
               typeof (t as { text?: unknown }).text === 'string' &&
               String((t as { text: string }).text).trim().length > 0
           )
-          .slice(-12)
+          .slice(-XONA_MAX_HISTORY_TURNS)
           .map((t: XonaConversationTurn) => ({
             role: t.role,
             text: t.text.trim().slice(0, 500),
@@ -477,7 +526,7 @@ async function startServer() {
     const userSummary =
       typeof body.userSummary === 'string' ? body.userSummary.trim().slice(0, 500) : '';
     const detailed = isXonaDetailedRequest(question);
-    const maxOutputTokens =
+    const maxTokens =
       typeof body.maxTokens === 'number' && Number.isFinite(body.maxTokens)
         ? Math.max(80, Math.min(800, Math.round(body.maxTokens)))
         : detailed
@@ -492,26 +541,75 @@ async function startServer() {
             moreSubView,
             userSummary,
             detailed,
+            adminNote: xonaState.config.knowledgeNote,
           }).slice(0, 2800);
     const authUser = await verifyFirebaseBearerToken(req.headers.authorization).catch(() => null);
 
-    const result = await generateXonaReply(xonaState, {
-      question,
-      activeTab,
-      moreSubView,
-      lang,
-      inputType,
-      eventId,
-      skipLocalGuide,
-      history,
-      userSummary,
-      systemPrompt,
-      userId: authUser?.uid || null,
-      userEmail: authUser?.email || null,
-    });
+    const sendFastReply = (text: string, usedModel: string, source: string, retriedCount = 0) => {
+      if (wantsStream) {
+        res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, no-transform');
+        res.setHeader('Connection', 'keep-alive');
+        const words = text.split(/(\s+)/);
+        const chunkSize = 6;
+        for (let i = 0; i < words.length; i += chunkSize) {
+          const delta = words.slice(i, i + chunkSize).join('');
+          res.write(`data: ${JSON.stringify({ delta, model: usedModel })}\n\n`);
+        }
+        res.write('data: [DONE]\n\n');
+        res.end();
+        return;
+      }
+      res.json({
+        ok: true,
+        reply: text,
+        matchedTabId: null,
+        isUnknown: false,
+        source,
+        usedModel,
+        retriedCount,
+        retryableError: false,
+      });
+    };
 
-    // Reliable server-side Gemini Interactions fallback if external Cloudflare Worker fails
+    // Fast single-attempt Worker call (3.5s) — never stalls on 3x retry loop
+    // If Worker chat recently timed out, jump straight to fast Gemini fallback for 45s
+    const skipWorkerNow = Date.now() < xonaWorkerChatBackoffUntil;
+    const result: Awaited<ReturnType<typeof generateXonaReply>> = skipWorkerNow
+      ? {
+          ok: true,
+          reply: '',
+          matchedTabId: null,
+          isUnknown: false,
+          source: 'worker_error',
+          retriedCount: 0,
+        }
+      : await generateXonaReply(xonaState, {
+          question,
+          activeTab,
+          moreSubView,
+          lang,
+          inputType,
+          eventId,
+          skipLocalGuide,
+          maxRetries: XONA_FAST_MAX_RETRIES,
+          timeoutMs: XONA_WORKER_FAST_TIMEOUT_MS,
+          history,
+          userSummary,
+          systemPrompt,
+          userId: authUser?.uid || null,
+          userEmail: authUser?.email || null,
+        });
+
+    if (!skipWorkerNow && result.source === 'external_xona' && result.ok) {
+      xonaWorkerChatBackoffUntil = 0;
+    }
+
+    // Reliable fast server-side Gemini Interactions fallback if external Cloudflare Worker is slow/down
     if (result.source === 'worker_error') {
+      if (!skipWorkerNow) {
+        xonaWorkerChatBackoffUntil = Date.now() + 45_000;
+      }
       const ai = getGenAIClient();
       if (ai) {
         try {
@@ -521,61 +619,56 @@ async function startServer() {
           const promptInput = formattedHistory
             ? `Recent conversation:\n${formattedHistory}\n\nUser now says: ${question}`
             : question;
-          const interaction = await ai.interactions.create({
-            model: 'gemini-helium',
-            system_instruction: systemPrompt,
-            input: promptInput,
-            generation_config: {
-              max_output_tokens: maxOutputTokens,
-            },
-            store: false,
-          });
-          let aiText =
-            typeof (interaction as { output_text?: unknown }).output_text === 'string'
-              ? String((interaction as { output_text?: string }).output_text || '').trim()
-              : '';
-          if (aiText && isEnglishReplyToBanglaInput(aiText, lang)) {
-            try {
-              const regen = await ai.interactions.create({
-                model: 'gemini-helium',
-                system_instruction: `${systemPrompt}\nCRITICAL: Respond ONLY in warm, short everyday Bangladeshi Bangla (2-3 lines). NEVER reply in English.`,
-                input: `নিচের উত্তরটি সহজ ও ছোট বাংলায় রূপান্তর করুন (ইংরেজি লিখবেন না):\n"${aiText.slice(0, 320)}"\nমূল প্রশ্ন: ${question.slice(0, 260)}`,
+
+          const callGeminiWithTimeout = async (modelName: string, sys: string, inputText: string, ms: number) => {
+            return await Promise.race([
+              ai.interactions.create({
+                model: modelName,
+                system_instruction: sys,
+                input: inputText,
                 generation_config: {
-                  max_output_tokens: maxOutputTokens,
-                },
+                  max_output_tokens: maxTokens,
+                  thinking_level: 'minimal',
+                } as Record<string, unknown>,
                 store: false,
-              });
-              const regenText =
-                typeof (regen as { output_text?: unknown }).output_text === 'string'
-                  ? String((regen as { output_text?: string }).output_text || '').trim()
-                  : '';
-              if (regenText && (hasBengaliScript(regenText) || !isEnglishReplyToBanglaInput(regenText, 'bn'))) {
-                aiText = regenText;
-              } else {
-                aiText = buildXonaBanglaFallback(question, activeTab, moreSubView);
-              }
-            } catch {
-              aiText = buildXonaBanglaFallback(question, activeTab, moreSubView);
-            }
+              }),
+              new Promise<never>((_, reject) =>
+                setTimeout(() => reject(new Error('GEMINI_FAST_TIMEOUT')), ms)
+              ),
+            ]);
+          };
+
+          const interaction = await callGeminiWithTimeout(
+            'gemini-3.5-flash-lite',
+            systemPrompt,
+            promptInput,
+            4000
+          );
+          let aiText = extractGeminiInteractionText(interaction);
+          if (aiText && isEnglishReplyToBanglaInput(aiText, lang)) {
+            aiText = buildXonaBanglaFallback(question, activeTab, moreSubView);
           }
           if (aiText) {
             aiText = coerceShortXonaReply(aiText, detailed);
-            res.json({
-              ok: true,
-              reply: aiText,
-              matchedTabId: null,
-              isUnknown: false,
-              source: 'external_xona',
-              usedModel: 'gemini-helium',
-              retriedCount: result.retriedCount,
-              retryableError: false,
-            });
+            sendFastReply(aiText, 'gemini-3.5-flash-lite', 'external_xona', result.retriedCount || 0);
             return;
           }
         } catch {
-          // Preserve worker_error result when Gemini server fallback is unavailable
+          // Fall through immediately to warm local Bangla answer
         }
       }
+
+      // Guaranteed warm Bangla answer — NEVER return dead "server সাড়া দিচ্ছে না" error loop on slow server!
+      if (lang === 'bn') {
+        const safeBn = buildXonaBanglaFallback(question, activeTab, moreSubView);
+        sendFastReply(safeBn, 'local-fallback', 'external_xona', result.retriedCount || 0);
+        return;
+      }
+    }
+
+    if (result.ok && result.source === 'external_xona' && wantsStream && result.reply) {
+      sendFastReply(result.reply, result.usedModel || 'worker', result.source, result.retriedCount || 0);
+      return;
     }
 
     res.json(result);
@@ -584,7 +677,9 @@ async function startServer() {
   // Server & Worker TTS proxy route (Worker POST /xona/tts -> Gemini Flash TTS v1beta fallback)
   app.post('/api/xona/tts', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    if (!xonaState.config.enabled) {
+    const explicitlyDisabledEnv =
+      String(process.env.XONA_ENABLED || '').trim().toLowerCase() === 'false';
+    if (explicitlyDisabledEnv && !xonaState.config.enabled) {
       res.status(403).json({ ok: false, error: 'XONA_DISABLED' });
       return;
     }
