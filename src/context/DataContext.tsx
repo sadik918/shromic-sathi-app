@@ -342,7 +342,7 @@ interface DataContextValue {
   logout: () => Promise<void>;
   deleteAccountAndData: () => Promise<void>;
   updateProfile: (patch: Partial<WorkerProfile>) => Promise<void>;
-  saveOvertime: (rec: Omit<OvertimeRecord, 'id' | 'userId'>, existingId?: string) => Promise<void>;
+  saveOvertime: (rec: Omit<OvertimeRecord, 'id' | 'userId'>, existingId?: string) => Promise<OvertimeRecord | null>;
   deleteOvertime: (id: string) => Promise<void>;
   saveSalaryRecord: (rec: Omit<SalaryRecord, 'id' | 'userId'>, existingId?: string) => Promise<void>;
   deleteSalaryRecord: (id: string) => Promise<void>;
@@ -5619,10 +5619,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const saveOvertime = async (
     rec: Omit<OvertimeRecord, 'id' | 'userId'>,
     existingId?: string
-  ) => {
+  ): Promise<OvertimeRecord | null> => {
     if (isReadOnlyDemo) {
       triggerReadOnlyBlock();
-      return;
+      return null;
     }
     const sanitized = {
       date: rec.date.slice(0, 15),
@@ -5644,7 +5644,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const liveToday = getBstTodayISO();
     const liveMonth = getCurrentMonthISO(liveToday);
     if (isFutureMonth(sanitized.month, liveMonth) || isFutureDate(sanitized.date, liveToday)) {
-      return;
+      return null;
     }
 
     // Enforce 1 overtime record per date: if an entry already exists on this date, update it instead of creating a duplicate
@@ -5657,6 +5657,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     if (isDemoMode || !user) {
+      const savedItem: OvertimeRecord = {
+        id,
+        userId: demoState.profile.userId,
+        ...sanitized,
+      };
       setDemoState((prev) => {
         const item: OvertimeRecord = {
           id,
@@ -5671,7 +5676,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         persistCurrentLocalStore(next);
         return next;
       });
-      return;
+      return savedItem;
     }
 
     const optimisticItem: OvertimeRecord = { id, userId: user.uid, ...sanitized };
@@ -5689,7 +5694,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       auth.currentUser.uid !== user.uid
     ) {
       refreshOfflinePendingCount();
-      return;
+      return optimisticItem;
     }
 
     await withPendingTracking(async () => {
@@ -5707,6 +5712,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
       }
     });
+    return optimisticItem;
   };
 
   const appendHistoryEntry = useCallback(

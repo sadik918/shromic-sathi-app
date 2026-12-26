@@ -823,7 +823,11 @@ function detectNavigationTarget(normalized: string): XonaNavigateTarget | null {
       },
     },
     {
-      test: /(রিমাইন্ডার|নোট|reminder|note)/,
+      test: /(নোটিশ|ঘোষণা|notice|notices|announcement|announcements)/,
+      target: { tab: 'more', sub: 'announcements', labelBn: 'নোটিশ ও ঘোষণা', labelEn: 'Notices' },
+    },
+    {
+      test: /(রিমাইন্ডার|নোট(?![িী])|reminder|\bnote\b)/,
       target: {
         tab: 'more',
         sub: 'alarm',
@@ -847,8 +851,12 @@ function detectNavigationTarget(normalized: string): XonaNavigateTarget | null {
       target: { tab: 'more', sub: 'support', labelBn: 'সাপোর্ট', labelEn: 'Support' },
     },
     {
-      test: /(প্রোফাইল|সেটিংস|profile|settings)/,
-      target: { tab: 'more', sub: 'profile', labelBn: 'প্রোফাইল ও সেটিংস', labelEn: 'Profile & Settings' },
+      test: /(সেটিংস|ভাষা|ডার্ক\s*মোড|settings|dark\s*mode|theme)/,
+      target: { tab: 'more', sub: 'settings', labelBn: 'সেটিংস', labelEn: 'Settings' },
+    },
+    {
+      test: /(প্রোফাইল|profile)/,
+      target: { tab: 'more', sub: 'profile', labelBn: 'প্রোফাইল', labelEn: 'Profile' },
     },
     {
       test: /(হোম|ড্যাশবোর্ড|home|dashboard)/,
@@ -3262,4 +3270,56 @@ export function parseXonaProposalDateCorrection(
     replyEn: `Got it! Kept **${summaryTokenEn}** and updated the date to **${dateLabelEn}** — please confirm on the updated card below.`,
   };
 }
+
+/**
+ * Parses a short typed/spoken decision while a confirmation or duplicate-OT card is open.
+ * Strictly matches standalone cancel/keep/replace/add replies so normal questions
+ * (e.g. "না, আমার বেতন কত?") are never swallowed.
+ */
+export function parseXonaPendingProposalDecision(
+  rawText: string
+): 'keep' | 'replace' | 'add' | null {
+  const cleaned = String(rawText || '')
+    .normalize('NFC')
+    .replace(/[।?!.,;:"'“”‘’()[\]{}]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  if (!cleaned || cleaned.length > 48) return null;
+
+  // Never swallow a genuine question like "না, আমার বেতন কত?"
+  if (/(কত|কেন|কী|কিভাবে|কীভাবে|কোথায়|কবে|কোন|how|what|why|when|where|\?)/i.test(rawText)) {
+    return null;
+  }
+
+  // Keep / Cancel (না, রাখুন, থাক, বাদ দাও, বাতিল, দরকার নেই, no, cancel, keep)
+  if (
+    /^(?:না|নাহ|না\s+থাক|না\s+রাখুন|না\s+রাখো|না\s+দরকার\s+নেই|না\s+চাই|চাই\s+না|হবে\s+না|লাগবে\s+না|দরকার\s+নেই|রাখুন|রাখো|রাখি|আগেরটা\s+রাখুন|আগেরটাই\s+রাখুন|আগেরটাই\s+থাক|আগেরটা\s+থাক|থাক|থাকুক|বাদ|বাদ\s+দাও|বাদ\s+দিন|বাতিল|বাতিল\s+করুন|বাতিল\s+করো|ক্যান্সেল|স্কিপ|no|nope|nah|cancel|keep|keep\s+it|leave\s+it|dont\s+change|don't\s+change|skip|na|nah|rakho|rakhun|thak|bad\s+dao|batil|agerta\s+thak)$/i.test(
+      cleaned
+    )
+  ) {
+    return 'keep';
+  }
+
+  // Add / Combine (যোগ করুন, যোগ করো, যোগ, অ্যাড, একসাথে, add, combine, plus)
+  if (
+    /^(?:যোগ|যোগ\s+করুন|যোগ\s+করো|যোগ\s+কর|হ্যাঁ\s+যোগ\s+করুন|হ্যাঁ\s+যোগ|একসাথে\s+করুন|মিলিয়ে\s+দিন|অ্যাড|এড|প্লাস|add|add\s+it|combine|plus|jog|jog\s+korun|jog\s+koro|yes\s+add)$/i.test(
+      cleaned
+    )
+  ) {
+    return 'add';
+  }
+
+  // Replace / Update / Confirm (বদলান, বদলে দাও, আপডেট, হ্যাঁ, replace, update, yes)
+  if (
+    /^(?:বদলান|বদলাও|বদলে\s+দাও|বদলে\s+দিন|হ্যাঁ\s+বদলান|আপডেট|আপডেট\s+করুন|রিপ্লেস|পরিবর্তন\s+করুন|replace|update|change|change\s+it|overwrite|bodlan|bodlao|bodle\s+dao|yes\s+replace)$/i.test(
+      cleaned
+    )
+  ) {
+    return 'replace';
+  }
+
+  return null;
+}
+
 

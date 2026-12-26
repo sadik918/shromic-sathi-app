@@ -2105,6 +2105,11 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             : activeTab
         }
         moreSubView={moreSubView}
+        attendanceSubTab={attendanceSubTab}
+        expensesSubTab={expensesSubTab}
+        calculatorLawSubTab={calculatorLawSubTab}
+        alarmReminderSubTab={alarmReminderSubTab}
+        contactsFactorySubTab={contactsFactorySubTab}
         lang={lang}
         suppressed={false}
         onNavigate={handleNavigate}

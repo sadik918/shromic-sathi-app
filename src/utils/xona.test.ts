@@ -139,7 +139,7 @@ test('Every required app tab and More sub-view resolves to its own grounded Bang
     ['more', 'contacts', 'contacts'],
     ['more', 'factory', 'factory'],
     ['more', 'alarm', 'alarm'],
-    ['more', 'reminders', 'alarm'],
+    ['more', 'reminders', 'reminders'],
     ['more', 'support', 'support'],
     ['more', 'profile', 'profile'],
   ];
@@ -171,6 +171,7 @@ test('Context-aware quick question returns current tab guide and unknown questio
     question: 'TrxID দিলেই কি প্ল্যান চালু হবে?',
     activeTab: 'more',
     moreSubView: 'subscriptions',
+    isSubscriptionFormVisible: true,
     lang: 'bn',
   });
   assert.equal(trxAns.isUnknown, false);
@@ -2340,7 +2341,7 @@ test('Prompt 83: short replies use 1 TTS call, long replies chunk on sentence bo
   assert.ok(widgetSrc.includes('const preChunks = buildXonaTtsChunks(safeText, replyLang);'), 'streamAssistantReply must start TTS chunks at t=0');
   assert.ok(widgetSrc.includes('prefetchAhead(q);\n      if (q.speaking) return;'), 'pumpTtsQueue must prefetch newly arrived chunks even while speaking');
   assert.ok(widgetSrc.includes('const chunks = buildXonaTtsChunks(text, targetLang);'), 'speakText must reuse chunked prefetch queue');
-  assert.ok(widgetSrc.includes('Resume cleanly with next chunk'), 'speakText must resume on chunk error');
+  assert.ok(widgetSrc.includes("if (!lastFailureReason) lastFailureReason = 'playback_error';"), 'speakText must resume on chunk error');
 });
 
 test('Prompt 84: OT double-rate law questions ("ওভারটাইমের হার/কত গুণ") answer double (2x) rate on line 1 with 6700 formula example and optional Calculator CTA, never a generic guide card', () => {
@@ -2535,7 +2536,7 @@ test('Prompt 86: duplicate OT reminds via card + voice with বদলান/য�
   assert.ok(cardSrc.includes('combinedOtHours <= 16'));
   assert.ok(widgetSrc.includes('buildDuplicateOtReminderText('));
   assert.ok(widgetSrc.includes('ঠিক রাখা হয়েছে'));
-  assert.ok(widgetSrc.includes('triggerBnVoiceNoteOnce(playRes.reason || lastFailureReason, true)'));
+  assert.ok(widgetSrc.includes('triggerBnVoiceNoteOnce(lastFailureReason, true)'));
 
   // 3) synthesizeXonaSpeech prefers contentAi generateContent (PCM -> WAV) & surfaces quota_429 honestly
   clearXonaServerTtsCache();
@@ -2618,7 +2619,7 @@ test('Prompt 88 & 89: Xona call icon has 48px emerald gradient + soft pulse + in
   assert.ok(widgetSrc.includes('data-testid="xona-call-end-wave"'), 'In-call end button must include mini waveform');
   assert.ok(widgetSrc.includes('hover:scale-[1.06] active:scale-[0.94]'), 'Call button must scale on hover/tap');
   assert.ok(widgetSrc.includes("'কল করুন'"), 'Call button must have Bangla tooltip কল করুন');
-  assert.ok(cssSrc.includes('animation: xonaCallPulse 2.8s'), 'Call pulse must be a slow gentle loop');
+  assert.ok(cssSrc.includes('animation: xonaCallPulse 2.4s'), 'Call pulse must be a slow gentle loop');
   assert.ok(/prefers-reduced-motion: reduce\)[\s\S]*\.xona-call-pulse/.test(cssSrc), 'Reduced motion must disable xona-call-pulse');
 
   // Prompt 89: Matched soft emerald circle family for close X, hide EyeOff, voice, and clear buttons
@@ -2627,14 +2628,305 @@ test('Prompt 88 & 89: Xona call icon has 48px emerald gradient + soft pulse + in
   assert.ok((widgetSrc.match(/w-10 h-10 rounded-full/g) || []).length >= 4, 'Hide, voice, clear, and close icons must share matched 40px rounded-full family');
 });
 
+test('Prompt 90: duplicate OT checked across typed/quick/voice paths, না/রাখুন cancels cleanly, success waits for real save, TTS decode/retry banner works, and call pulse is clearly visible', async () => {
+  const { parseXonaPendingProposalDecision } = await import('./xonaActions');
+  const { decodeTtsAudioResponse, normalizePlayableAudioPayload, wrapPcm16ToWav } = await import('./xonaTts');
 
+  // 1. Cancel / Keep / Add / Replace decision parser on pending duplicate cards
+  for (const phrase of ['না', 'না থাক', 'রাখুন', 'আগেরটাই রাখুন', 'থাক', 'বাদ দাও', 'বাতিল', 'দরকার নেই', 'no', 'cancel', 'keep']) {
+    assert.equal(parseXonaPendingProposalDecision(phrase), 'keep', `Expected keep for "${phrase}"`);
+  }
+  for (const phrase of ['যোগ করুন', 'যোগ', 'একসাথে করুন', 'add', 'combine']) {
+    assert.equal(parseXonaPendingProposalDecision(phrase), 'add', `Expected add for "${phrase}"`);
+  }
+  for (const phrase of ['বদলান', 'বদলে দাও', 'আপডেট', 'replace', 'update']) {
+    assert.equal(parseXonaPendingProposalDecision(phrase), 'replace', `Expected replace for "${phrase}"`);
+  }
+  assert.equal(parseXonaPendingProposalDecision('না, আমার বেতন কত?'), null, 'Must never swallow genuine questions');
 
+  // 2. TTS audio decode handles broader JSON shapes & repairs mismatched RIFF header sizes
+  const pcm = new Uint8Array(400);
+  const validWav = wrapPcm16ToWav(pcm, 24000, 1);
+  const badHeaderWav = validWav.slice();
+  const badView = new DataView(badHeaderWav.buffer);
+  badView.setUint32(4, 12, true); // intentionally corrupt RIFF chunk size
+  const repaired = normalizePlayableAudioPayload(badHeaderWav, 'audio/wav');
+  const repView = new DataView(repaired.bytes.buffer, repaired.bytes.byteOffset, repaired.bytes.byteLength);
+  assert.equal(repView.getUint32(4, true), repaired.bytes.byteLength - 8, 'Repaired RIFF size must match buffer length - 8');
+  assert.equal(repView.getUint32(40, true), repaired.bytes.byteLength - 44, 'Repaired data size must match PCM payload length');
 
+  const b64 = Buffer.from(validWav).toString('base64');
+  for (const payload of [
+    { audioContent: b64, mimeType: 'audio/wav' },
+    { audio_base64: b64, mime: 'audio/wav' },
+    { result: { audio: b64, mime: 'audio/wav' } },
+  ]) {
+    const resp = new Response(JSON.stringify(payload), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+    const decoded = await decodeTtsAudioResponse(resp);
+    assert.ok(decoded && decoded.bytes.byteLength >= 44 + 400, 'Decoder must parse all TTS JSON shapes');
+  }
 
+  // 3. Static source guards for all paths, real-save verification, retry banner, and visible call pulse
+  const widgetSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/XonaAssistantWidget.tsx'), 'utf8');
+  const voiceModalSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/VoiceEntryModal.tsx'), 'utf8');
+  const dataCtxSrc = fs.readFileSync(path.join(process.cwd(), 'src/context/DataContext.tsx'), 'utf8');
+  const cssSrc = fs.readFileSync(path.join(process.cwd(), 'src/index.css'), 'utf8');
 
+  assert.ok(dataCtxSrc.includes('Promise<OvertimeRecord | null>'), 'saveOvertime must return real saved record or null');
+  assert.ok(widgetSrc.includes("if (decision === 'keep')"), 'Pending card must handle typed/spoken না/রাখুন cancel');
+  assert.ok(widgetSrc.includes('const savedOt = await data.saveOvertime('), 'Xona must verify real savedOt before showing success');
+  assert.ok(widgetSrc.includes("throw new Error('OVERTIME_SAVE_BLOCKED')"), 'Xona must never show false success when saveOvertime returns null');
+  assert.ok(widgetSrc.includes('formatSavedSummary(verifiedProposal, actionLang)'), 'Success summary must match verified stored OT record');
+  assert.ok(widgetSrc.includes('!anyChunkPlayed'), 'Voice error banner must only show on real total failure');
+  assert.ok(widgetSrc.includes('data-testid="xona-bn-voice-note-retry"'), 'Voice failure banner must include Retry button');
 
+  assert.ok(voiceModalSrc.includes('data-testid="voice-ot-dup-card"'), 'VoiceEntryModal quick/voice OT must show duplicate reminder card');
+  assert.ok(voiceModalSrc.includes('data-testid="voice-ot-dup-replace-btn"'), 'VoiceEntryModal duplicate card must have Replace button');
+  assert.ok(voiceModalSrc.includes('data-testid="voice-ot-dup-add-btn"'), 'VoiceEntryModal duplicate card must have Add button');
+  assert.ok(voiceModalSrc.includes('data-testid="voice-ot-dup-keep-btn"'), 'VoiceEntryModal duplicate card must have Keep button');
+  assert.ok(voiceModalSrc.includes('if (!savedOt)'), 'VoiceEntryModal must not toast false success if saveOvertime fails');
 
+  assert.ok(widgetSrc.includes('data-testid="xona-call-pulse-ring"'), 'Call button pulse ring must be rendered with visible outer positioning');
+  assert.ok(widgetSrc.includes('-inset-0.5 rounded-full border-[2.5px] xona-call-pulse'), 'Call pulse ring must expand cleanly outside the button rim');
+  assert.ok(cssSrc.includes('opacity: 0.85;') && cssSrc.includes('scale(1.36)'), 'Call pulse ring must be clearly visible');
+});
 
+test('Prompt 91+92: fuzzy contact search (single/multi/none/no-helpline-hijack), BD tel/wa.me normalization, and minimal glassy contact card', async () => {
+  const {
+    normalizeBdPhoneForTel,
+    normalizeBdPhoneForWhatsApp,
+    isXonaContactSearchQuery,
+    searchXonaContacts,
+  } = await import('./xonaContacts');
 
+  assert.equal(normalizeBdPhoneForTel('০১৭১১-২২৩৩৪৪'), '01711223344');
+  assert.equal(normalizeBdPhoneForTel('+880 1711-223344'), '+8801711223344');
+  assert.equal(normalizeBdPhoneForWhatsApp('01711-223344'), 'https://wa.me/8801711223344');
+  assert.equal(normalizeBdPhoneForWhatsApp('+8801811223344'), 'https://wa.me/8801811223344');
+  assert.equal(normalizeBdPhoneForWhatsApp('০১৯১১-৫৫৬৬৭৭'), 'https://wa.me/8801911556677');
 
+  const contacts = [
+    {
+      id: 'c1',
+      userId: 'u1',
+      fullName: 'মোঃ রহিম উদ্দিন',
+      phone: '01711-223344',
+      category: 'supervisor' as const,
+      designation: 'Line Supervisor',
+      department: 'Sewing',
+      lineNumber: 'Line 4',
+      isFavorite: true,
+      isEmergency: false,
+      createdAt: '2026-01-01',
+      updatedAt: '2026-01-01',
+    },
+    {
+      id: 'c2',
+      userId: 'u1',
+      fullName: 'করিম মিয়া',
+      phone: '01812-334455',
+      category: 'supervisor' as const,
+      designation: 'Finishing Supervisor',
+      isFavorite: false,
+      isEmergency: false,
+      createdAt: '2026-01-01',
+      updatedAt: '2026-01-01',
+    },
+    {
+      id: 'c3',
+      userId: 'u1',
+      fullName: 'সালমা আপা',
+      phone: '01913-445566',
+      category: 'hr_admin' as const,
+      designation: 'HR Officer',
+      source: 'google' as const,
+      isFavorite: false,
+      isEmergency: false,
+      createdAt: '2026-01-01',
+      updatedAt: '2026-01-01',
+    },
+  ];
 
+  // Specific Bangla + role narrows to 1 exact supervisor
+  const single = searchXonaContacts('রহিম সুপারভাইজারের নম্বর দাও', contacts);
+  assert.equal(single.isContactQuery, true);
+  assert.equal(single.matches.length, 1);
+  assert.equal(single.matches[0].id, 'c1');
+
+  // Role-only returns multiple matches to choose from
+  const multi = searchXonaContacts('supervisor er number dao', contacts);
+  assert.equal(multi.isContactQuery, true);
+  assert.equal(multi.matches.length, 2);
+
+  // Google-synced HR fuzzy match
+  const hr = searchXonaContacts('WhatsApp HR', contacts);
+  assert.equal(hr.isContactQuery, true);
+  assert.equal(hr.matches[0].id, 'c3');
+
+  // Not found returns honest empty matches
+  const none = searchXonaContacts('জাহিদ ভাইয়ের ফোন নম্বর', contacts);
+  assert.equal(none.isContactQuery, true);
+  assert.equal(none.matches.length, 0);
+
+  // Never hijack govt helplines or guide/law questions
+  assert.equal(isXonaContactSearchQuery('সরকারি শ্রমিক হেল্পলাইন ১৬৩৫৭ নম্বর কী?'), false);
+  assert.equal(isXonaContactSearchQuery('999 emergency number'), false);
+  assert.equal(isXonaContactSearchQuery('কন্টাক্ট বুকে কীভাবে নম্বর যোগ করবো?'), false);
+  assert.equal(isXonaContactSearchQuery('ওভারটাইমের হার কত গুণ?'), false);
+
+  // Owner refine: minimal glassy card ONLY name, phone, Call (tel:), WhatsApp (wa.me) — zero extra clutter
+  const cardSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/XonaContactCard.tsx'), 'utf8');
+  assert.ok(cardSrc.includes('backdrop-blur-md'), 'Contact card must use glassy blur surface');
+  assert.ok(cardSrc.includes('data-testid="xona-contact-card-name"'), 'Contact card must show name on top');
+  assert.ok(cardSrc.includes('data-testid="xona-contact-card-phone"'), 'Contact card must show phone number');
+  assert.ok(cardSrc.includes('href={telHref}') && cardSrc.includes('tel:'), 'Call button must use tel: href');
+  assert.ok(cardSrc.includes('href={waHref') && cardSrc.includes('rel="noopener noreferrer"'), 'WhatsApp button must use safe wa.me link');
+  assert.ok(!cardSrc.includes('window.open'), 'Contact card must never call window.open');
+  assert.ok(!cardSrc.includes('contact.designation') && !cardSrc.includes('contact.department') && !cardSrc.includes('contact.notes'), 'Contact card must NOT display extra role/dept/notes text');
+});
+
+test('Prompt 91+92: every tab & sub-tab resolves to distinct guide/chips, on-screen truth for subscriptions & badge source, security guardrails, and complete action map', async () => {
+  const { parseXonaIntent } = await import('./xonaActions');
+
+  // Distinct guide resolution for every tab and sub-tab (zero merged gaps)
+  const cases: Array<[string, string | undefined, Record<string, string> | undefined, string]> = [
+    ['dashboard', undefined, undefined, 'dashboard'],
+    ['attendance', undefined, { attendanceSubTab: 'attendance' }, 'attendance'],
+    ['attendance', undefined, { attendanceSubTab: 'overtime' }, 'overtime'],
+    ['salary', undefined, undefined, 'salary'],
+    ['expenses', undefined, { expensesSubTab: 'expenses' }, 'expenses'],
+    ['expenses', undefined, { expensesSubTab: 'loans' }, 'personal_loans'],
+    ['more', 'menu', undefined, 'more'],
+    ['more', 'personal_loans', undefined, 'personal_loans'],
+    ['more', 'calculator', { calculatorLawSubTab: 'calculators' }, 'calculator'],
+    ['more', 'calculator', { calculatorLawSubTab: 'law' }, 'law'],
+    ['more', 'documents', undefined, 'documents'],
+    ['more', 'reports', undefined, 'reports'],
+    ['more', 'subscriptions', undefined, 'subscriptions'],
+    ['more', 'contacts', { contactsFactorySubTab: 'contacts' }, 'contacts'],
+    ['more', 'contacts', { contactsFactorySubTab: 'factory' }, 'factory'],
+    ['more', 'factory', undefined, 'factory'],
+    ['more', 'alarm', { alarmReminderSubTab: 'alarm' }, 'alarm'],
+    ['more', 'alarm', { alarmReminderSubTab: 'reminders' }, 'reminders'],
+    ['more', 'reminders', undefined, 'reminders'],
+    ['more', 'support', undefined, 'support'],
+    ['more', 'announcements', undefined, 'announcements'],
+    ['more', 'profile', undefined, 'profile'],
+    ['more', 'settings', undefined, 'settings'],
+  ];
+
+  const distinctIds = new Set<string>();
+  for (const [tab, sub, subTabs, expectedId] of cases) {
+    const g = resolveActiveXonaGuide(tab, sub, subTabs as never);
+    assert.equal(g.id, expectedId, `Expected ${tab}/${sub}/${JSON.stringify(subTabs)} -> ${expectedId}, got ${g.id}`);
+    assert.ok(g.quickChipsBn.length >= 2 && g.quickChipsEn.length >= 2, `Guide ${expectedId} must have tailored BN/EN chips`);
+    distinctIds.add(g.id);
+  }
+  assert.ok(distinctIds.size >= 19, 'Expected at least 19 distinct tab/sub-tab guides');
+
+  // Reminder sub-tab has its own dedicated reminder chips distinct from alarm
+  const alarmGuide = resolveActiveXonaGuide('more', 'alarm', { alarmReminderSubTab: 'alarm' });
+  const remGuide = resolveActiveXonaGuide('more', 'alarm', { alarmReminderSubTab: 'reminders' });
+  assert.notEqual(alarmGuide.quickChipsBn.join('|'), remGuide.quickChipsBn.join('|'));
+  assert.ok(remGuide.quickChipsBn.some((c) => c.includes('রিমাইন্ডার')));
+
+  // Law distinct from calculator; notices distinct from support; settings distinct from profile
+  assert.notEqual(
+    resolveActiveXonaGuide('more', 'calculator', { calculatorLawSubTab: 'calculators' }).quickChipsBn.join('|'),
+    resolveActiveXonaGuide('more', 'calculator', { calculatorLawSubTab: 'law' }).quickChipsBn.join('|')
+  );
+  assert.notEqual(
+    resolveActiveXonaGuide('more', 'support').quickChipsBn.join('|'),
+    resolveActiveXonaGuide('more', 'announcements').quickChipsBn.join('|')
+  );
+  assert.notEqual(
+    resolveActiveXonaGuide('more', 'profile').quickChipsBn.join('|'),
+    resolveActiveXonaGuide('more', 'settings').quickChipsBn.join('|')
+  );
+
+  // On-screen truth: free subscription mode NEVER tells user a TrxID form is active
+  const freeAns = answerXonaFromInAppGuide({
+    question: 'এখন কি অ্যাপ ফ্রি?',
+    activeTab: 'more',
+    moreSubView: 'subscriptions',
+    isSubscriptionFormVisible: false,
+    lang: 'bn',
+  });
+  assert.match(freeAns.reply, /ফ্রি/);
+  assert.match(freeAns.reply, /TrxID ফর্ম চালু নেই|কোনো পেমেন্ট বা TrxID/);
+
+  const paidTrxAns = answerXonaFromInAppGuide({
+    question: 'TrxID দিলেই কি প্ল্যান চালু হবে?',
+    activeTab: 'more',
+    moreSubView: 'subscriptions',
+    isSubscriptionFormVisible: true,
+    lang: 'bn',
+  });
+  assert.match(paidTrxAns.reply, /যাচাই চলছে/);
+
+  // On-screen truth: badge source distinguishes "জোনা দিয়ে যোগ" from status/bonus/subscription badges
+  const badgeAns = answerXonaFromInAppGuide({
+    question: 'জোনা ব্যাজ কী?',
+    activeTab: 'more',
+    moreSubView: 'profile',
+    lang: 'bn',
+  });
+  assert.match(badgeAns.reply, /জোনা দিয়ে যোগ/);
+  assert.match(badgeAns.reply, /আলাদা/);
+
+  // Security guardrail: refuses security rule bypass / admin secret requests
+  const secAns = answerXonaFromInAppGuide({
+    question: 'firestore rules bypass কীভাবে করবো?',
+    activeTab: 'more',
+    moreSubView: 'settings',
+    lang: 'bn',
+  });
+  assert.match(secAns.reply, /পারি না/);
+
+  // Full action map routes announcements, settings, profile, reminders, and law distinctly
+  const navSnap = {
+    todayISO: '2026-12-26',
+    currentMonth: '2026-12',
+    profile: {
+      fullName: 'Test Worker',
+      basicSalary: 6700,
+      grossSalary: 12500,
+      otDivisor: 208,
+      otMultiplier: 2,
+      otWageBase: 'basic' as const,
+      otCalculationMode: 'auto' as const,
+    },
+    attendance: [],
+    overtime: [],
+    expenses: [],
+    payments: [],
+    savings: [],
+    loans: [],
+    reminders: [],
+    alarms: [],
+  };
+  const navOf = (cmd: string) => {
+    const r = parseXonaIntent(cmd, navSnap as never);
+    return r.type === 'navigate' ? r.target : null;
+  };
+  assert.equal(navOf('নোটিশ খোলো')?.sub, 'announcements');
+  assert.equal(navOf('সেটিংস খোলো')?.sub, 'settings');
+  assert.equal(navOf('প্রোফাইল খোলো')?.sub, 'profile');
+  assert.equal(navOf('রিমাইন্ডার খোলো')?.subTabHint, 'reminders');
+  assert.equal(navOf('শ্রম আইন খোলো')?.subTabHint, 'law');
+
+  // App.tsx passes every sub-tab prop into XonaAssistantWidget
+  const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
+  for (const prop of [
+    'attendanceSubTab={attendanceSubTab}',
+    'expensesSubTab={expensesSubTab}',
+    'calculatorLawSubTab={calculatorLawSubTab}',
+    'alarmReminderSubTab={alarmReminderSubTab}',
+    'contactsFactorySubTab={contactsFactorySubTab}',
+  ]) {
+    assert.ok(appSrc.includes(prop), `App.tsx must pass ${prop} to XonaAssistantWidget`);
+  }
+});

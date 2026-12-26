@@ -28,10 +28,15 @@ import type {
   PersonalLoan,
   ReminderItem,
   SalaryPayment,
+  WorkerContact,
 } from '../types';
 import { useData } from '../context/DataContext';
-import { addHoursToTime, isFutureDate, roundCurrency, toBengaliDigits } from '../utils/calculations';
+import { addHoursToTime, calculateOvertimeEstimate, getEffectiveHourlyOtRate, isFutureDate, roundCurrency, toBengaliDigits } from '../utils/calculations';
 import { loadSavedAlarms, persistAlarms } from './AlarmView';
+import { XonaContactCard } from './XonaContactCard';
+import { searchXonaContacts } from '../utils/xonaContacts';
+import { filterPublishedPlans } from '../utils/subscriptionLogic';
+import { getConfiguredPaymentMethods, hasPaidPlansLive } from '../utils/subscriptionV2';
 import {
   XONA_ASSISTANT_NAME_BN,
   XONA_DAILY_LIMIT_REPLY_BN,
@@ -96,6 +101,7 @@ import {
   splitReadySentences,
   writeXonaHiddenPreference,
   writeXonaVoicePrefs,
+  type XonaActiveSubTabs,
   type XonaConversationTurn,
   type XonaQueuedMessage,
   type XonaUserVoicePrefs,
@@ -120,6 +126,7 @@ import {
   formatExactHours,
   formatSavedSummary,
   parseXonaIntent,
+  parseXonaPendingProposalDecision,
   parseXonaProposalDateCorrection,
   type XonaActionProposal,
   type XonaClarificationPrompt,
@@ -307,6 +314,7 @@ interface XonaChatMessage {
     undoId: string;
     isUndone?: boolean;
   };
+  contactCards?: WorkerContact[];
   retryPromptText?: string;
   retryInputType?: 'voice' | 'chat';
   isQueued?: boolean;
@@ -324,6 +332,11 @@ interface XonaAssistantWidgetProps {
   userId: string;
   activeTab: NavTab;
   moreSubView: MoreSubView;
+  attendanceSubTab?: 'attendance' | 'overtime';
+  expensesSubTab?: 'expenses' | 'loans';
+  calculatorLawSubTab?: 'calculators' | 'law';
+  alarmReminderSubTab?: 'alarm' | 'reminders';
+  contactsFactorySubTab?: 'contacts' | 'factory';
   lang: 'bn' | 'en';
   onNavigateSupport?: () => void;
   onNavigate?: (
@@ -346,6 +359,11 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   userId,
   activeTab,
   moreSubView,
+  attendanceSubTab,
+  expensesSubTab,
+  calculatorLawSubTab,
+  alarmReminderSubTab,
+  contactsFactorySubTab,
   lang: _lang,
   onNavigateSupport,
   onNavigate,
@@ -424,6 +442,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   const recognitionRef = useRef<any>(null);
   const voiceLangFallbackRef = useRef(false);
   const bnVoiceNoteShownRef = useRef(false);
+  const lastFailedTtsRef = useRef<{ msgId: string; text: string; lang: 'bn' | 'en' } | null>(null);
   const voicesRef = useRef<SpeechSynthesisVoice[]>([]);
   const callModeRef = useRef(false);
   const autoSpeakRef = useRef(autoSpeak);
@@ -509,10 +528,34 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     };
   }, [isOpen]);
 
-  const currentGuide = useMemo(
-    () => resolveActiveXonaGuide(activeTab, moreSubView),
-    [activeTab, moreSubView]
+  const activeSubTabs = useMemo<XonaActiveSubTabs>(
+    () => ({
+      attendanceSubTab,
+      expensesSubTab,
+      calculatorLawSubTab,
+      alarmReminderSubTab,
+      contactsFactorySubTab,
+    }),
+    [
+      attendanceSubTab,
+      expensesSubTab,
+      calculatorLawSubTab,
+      alarmReminderSubTab,
+      contactsFactorySubTab,
+    ]
   );
+
+  const currentGuide = useMemo(
+    () => resolveActiveXonaGuide(activeTab, moreSubView, activeSubTabs),
+    [activeTab, moreSubView, activeSubTabs]
+  );
+
+  const isSubscriptionFormVisible = useMemo(() => {
+    const published = filterPublishedPlans(data.subscriptionPlans || []);
+    const live = hasPaidPlansLive(Boolean(data.isSubscriptionSystemEnabled), published);
+    const configured = getConfiguredPaymentMethods(data.subscriptionConfig);
+    return live && configured.hasAnyRealMethod;
+  }, [data.isSubscriptionSystemEnabled, data.subscriptionPlans, data.subscriptionConfig]);
 
   // Preload browser SpeechSynthesis voices (fixes missing Bangla voice on first speak!)
   useEffect(() => {
@@ -915,6 +958,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       }
 
       void (async () => {
+        let anyChunkPlayed = false;
+        let lastFailureReason: string | undefined;
         for (let idx = 0; idx < chunks.length; idx += 1) {
           if (controller.signal.aborted || ttsSessionRef.current !== sessionToken) break;
           // Keep prefetching 2 chunks ahead while current chunk plays
@@ -927,7 +972,6 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
               });
             }
           }
-          let lastFailureReason: string | undefined;
           try {
             const playRes = await playXonaSpeechWithFallback({
               text: chunks[idx],
@@ -939,7 +983,9 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
               voices: availableVoices,
               signal: controller.signal,
               onAudioStart: () => {
+                anyChunkPlayed = true;
                 if (ttsSessionRef.current === sessionToken && !controller.signal.aborted) {
+                  lastFailedTtsRef.current = null;
                   setSpeakingMsgId(msgId);
                   setShowBnVoiceNote(false);
                 }
@@ -948,17 +994,25 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                 lastFailureReason = r;
               },
             });
-            if (
-              !playRes.ok &&
-              !playRes.aborted &&
-              ttsSessionRef.current === sessionToken &&
-              idx === chunks.length - 1
-            ) {
-              triggerBnVoiceNoteOnce(playRes.reason || lastFailureReason, true);
+            if (playRes.ok) {
+              anyChunkPlayed = true;
+              lastFailedTtsRef.current = null;
+              setShowBnVoiceNote(false);
+            } else if (!playRes.aborted && playRes.reason) {
+              lastFailureReason = playRes.reason;
             }
           } catch {
-            // Resume cleanly with next chunk instead of stopping mid-reply
+            if (!lastFailureReason) lastFailureReason = 'playback_error';
           }
+        }
+        // Show failure banner ONLY when zero audio actually played (real failure, not partial chunk glitches).
+        if (
+          !anyChunkPlayed &&
+          !controller.signal.aborted &&
+          ttsSessionRef.current === sessionToken
+        ) {
+          lastFailedTtsRef.current = { msgId, text, lang: targetLang };
+          triggerBnVoiceNoteOnce(lastFailureReason, true);
         }
       })().finally(() => {
         if (ttsAbortRef.current === controller) {
@@ -1339,6 +1393,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       replyLang: 'bn' | 'en';
       navTarget?: XonaNavigateTarget;
       richBlocks?: XonaRichBlock[];
+      contactCards?: WorkerContact[];
       isUnknown?: boolean;
       quickReplies?: string[];
       demoTourTabId?: string;
@@ -1355,6 +1410,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         replyLang,
         navTarget,
         richBlocks,
+        contactCards,
         isUnknown,
         quickReplies,
         demoTourTabId,
@@ -1398,6 +1454,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         navTarget,
         quickReplies,
         richBlocks,
+        contactCards,
         demoTourTabId,
         isStreaming: true,
         retryPromptText,
@@ -1578,6 +1635,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           `${proposal.kind}_xona_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
         let undoFn: () => Promise<void> = async () => {};
 
+        let verifiedProposal: XonaActionProposal = proposal;
         if (proposal.kind === 'overtime') {
           if (isDelete && proposal.existingId && prevRec) {
             const old = prevRec as OvertimeRecord;
@@ -1606,7 +1664,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             const hrs = roundCurrency(proposal.hours || 0);
             const rate = roundCurrency(proposal.hourlyRate || 0);
             const earn = roundCurrency(proposal.estimatedEarnings || rate * hrs);
-            await data.saveOvertime(
+            const savedOt = await data.saveOvertime(
               {
                 date: proposal.date,
                 month: proposal.date.slice(0, 7),
@@ -1629,6 +1687,17 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
               },
               stableId
             );
+            if (!savedOt) {
+              throw new Error('OVERTIME_SAVE_BLOCKED');
+            }
+            verifiedProposal = {
+              ...proposal,
+              existingId: savedOt.id,
+              date: savedOt.date,
+              hours: savedOt.approvedHours,
+              hourlyRate: savedOt.hourlyRateSnapshot,
+              estimatedEarnings: savedOt.estimatedEarnings,
+            };
             if (isUpdate && prevRec) {
               const old = prevRec as OvertimeRecord;
               undoFn = async () => {
@@ -1896,7 +1965,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           }
         }
 
-        const savedSummary = formatSavedSummary(proposal, actionLang);
+        const savedSummary = formatSavedSummary(verifiedProposal, actionLang);
         void logXonaUsageEventClient({
           inputType: pendingProposalInputRef.current,
           actionCategory: classifyXonaActionCategory({
@@ -2291,6 +2360,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           question,
           activeTab,
           moreSubView,
+          subTabs: activeSubTabs,
+          isSubscriptionFormVisible,
           lang: replyLang,
           adminNote: effectiveAdminNote,
         });
@@ -2355,9 +2426,80 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         }
       }
 
-      // 2. Deterministic entry, in-place card date correction, navigation, report query & safety parser
+      // 2. Deterministic pending-card decision (না/রাখুন/বদলান/যোগ করুন), entry, date correction, navigation, report query & safety parser
       const snapshot = buildDataSnapshot();
       const activePendingProposal = pendingProposalRef.current;
+      if (activePendingProposal) {
+        const decision = parseXonaPendingProposalDecision(question);
+        if (decision === 'keep') {
+          handleCancelProposal();
+          return;
+        }
+        if (
+          decision === 'replace' &&
+          activePendingProposal.kind === 'overtime' &&
+          activePendingProposal.operation !== 'delete' &&
+          !(activePendingProposal.isFutureRestricted && !activePendingProposal.plannedFutureConfirmed)
+        ) {
+          await executeProposal(activePendingProposal);
+          return;
+        }
+        if (
+          decision === 'add' &&
+          activePendingProposal.kind === 'overtime' &&
+          activePendingProposal.operation !== 'delete' &&
+          !(activePendingProposal.isFutureRestricted && !activePendingProposal.plannedFutureConfirmed)
+        ) {
+          const prevOt = activePendingProposal.previousRecord as { approvedHours?: number } | undefined;
+          const prevHrs = Number(prevOt?.approvedHours || 0);
+          if (prevHrs > 0) {
+            const combinedHrs = roundCurrency(prevHrs + Number(activePendingProposal.hours || 0));
+            if (combinedHrs > 16) {
+              const capText = isReplyBn
+                ? `যোগ করলে ${formatExactHours(combinedHrs, 'bn')} হবে (সর্বোচ্চ ১৬ ঘণ্টা) — নিচের কার্ড থেকে বদলান বা রাখুন বেছে নিন।`
+                : `Adding would reach ${formatExactHours(combinedHrs, 'en')} (max 16h) — please choose Replace or Keep on the card below.`;
+              streamAssistantReply({
+                id: `xona_ot_cap_${Date.now()}`,
+                fullText: capText,
+                replyLang,
+                fromCall,
+              });
+              return;
+            }
+            const wageBase =
+              data.profile.otWageBase === 'gross'
+                ? data.profile.grossSalary
+                : data.profile.basicSalary;
+            const customRate =
+              data.profile.otCalculationMode === 'manual' &&
+              Number(data.profile.otCustomHourlyRate) > 0
+                ? Number(data.profile.otCustomHourlyRate)
+                : undefined;
+            const est = calculateOvertimeEstimate(
+              wageBase,
+              data.profile.otDivisor || 208,
+              data.profile.otMultiplier || 2,
+              combinedHrs,
+              customRate
+            );
+            const rate =
+              est.hourlyRate > 0 ? est.hourlyRate : getEffectiveHourlyOtRate(data.profile);
+            const earn =
+              est.estimatedEarnings > 0
+                ? est.estimatedEarnings
+                : roundCurrency(rate * combinedHrs);
+            await executeProposal({
+              ...activePendingProposal,
+              operation: 'update',
+              hours: combinedHrs,
+              hourlyRate: rate,
+              estimatedEarnings: earn,
+              notes: `${formatExactHours(combinedHrs, 'bn')} ওভারটাইম`,
+            });
+            return;
+          }
+        }
+      }
       if (!isGuideIntent && activePendingProposal) {
         const dateFix = parseXonaProposalDateCorrection(
           question,
@@ -2378,6 +2520,64 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           });
           return;
         }
+      }
+
+      // RULE 1.5 (Contact search): fuzzy Bangla/English/Banglish lookup across saved & Google-synced contacts.
+      // Never hijacks govt helplines (16357/999) or guide/law questions.
+      const contactLookup = searchXonaContacts(question, data.contacts);
+      if (contactLookup.isContactQuery) {
+        setPendingClarification(null);
+        setPendingProposal(null);
+        pendingProposalRef.current = null;
+        void logXonaUsageEventClient({
+          inputType,
+          actionCategory: 'navigation',
+          activeTab: currentGuide.id,
+          result: contactLookup.matches.length > 0 ? 'success' : 'unknown',
+          isDemoMode: data.isDemoMode,
+        });
+        if (contactLookup.matches.length === 1) {
+          const found = contactLookup.matches[0];
+          streamAssistantReply({
+            id: `xona_contact_${Date.now()}`,
+            fullText: isReplyBn
+              ? `${found.fullName} — নিচ থেকে কল বা WhatsApp করুন।`
+              : `${found.fullName} — call or message on WhatsApp below.`,
+            replyLang,
+            contactCards: [found],
+            fromCall,
+          });
+          return;
+        }
+        if (contactLookup.matches.length > 1) {
+          streamAssistantReply({
+            id: `xona_contacts_${Date.now()}`,
+            fullText: isReplyBn
+              ? 'একাধিক কন্টাক্ট পাওয়া গেছে — কোনজনের সাথে যোগাযোগ করবেন বেছে নিন:'
+              : 'Multiple contacts found — choose who to call or message on WhatsApp:',
+            replyLang,
+            contactCards: contactLookup.matches,
+            fromCall,
+          });
+          return;
+        }
+        streamAssistantReply({
+          id: `xona_contact_none_${Date.now()}`,
+          fullText: isReplyBn
+            ? 'আপনার সেভ করা কন্টাক্টে এই নাম্বারটি পাওয়া যায়নি। চাইলে নিচ থেকে কন্টাক্ট বুকে নতুন কন্টাক্ট যোগ করতে পারেন।'
+            : 'I could not find that number in your saved contacts. You can add it in Contacts below.',
+          replyLang,
+          isUnknown: true,
+          navTarget: {
+            tab: 'more',
+            sub: 'contacts',
+            subTabHint: 'contacts',
+            labelBn: 'কন্টাক্ট যোগ করুন',
+            labelEn: 'Add Contact',
+          },
+          fromCall,
+        });
+        return;
       }
 
       const parsed = isGuideIntent
@@ -3168,14 +3368,17 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       }
     },
     [
+      activeSubTabs,
       activeTab,
       autoSpeak,
       buildDataSnapshot,
       clearStreamTimer,
       currentGuide.id,
+      data.contacts,
       data.isDemoMode,
       data.profile?.fullName,
       initStreamingTts,
+      isSubscriptionFormVisible,
       moreSubView,
       onNavigate,
       pendingClarification,
@@ -3517,7 +3720,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             </div>
 
             {/* Sheet Header: Avatar + জোনা + Online dot + 48px Call Icon Button */}
-            <div className="px-3.5 py-2.5 bg-white dark:bg-slate-900 border-b border-[#D1FAE5]/90 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
+            <div className="px-3.5 py-3 bg-white dark:bg-slate-900 border-b border-[#D1FAE5]/90 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
                 <div className="relative shrink-0">
                   <XonaAvatar size="md" />
@@ -3582,10 +3785,11 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                 <div className="relative flex items-center justify-center shrink-0">
                   <span
                     aria-hidden="true"
-                    className={`pointer-events-none absolute inset-0 rounded-full border-2 xona-call-pulse ${
+                    data-testid="xona-call-pulse-ring"
+                    className={`pointer-events-none absolute -inset-0.5 rounded-full border-[2.5px] xona-call-pulse ${
                       viewMode === 'call'
-                        ? 'border-rose-500/50'
-                        : 'border-emerald-500/50 dark:border-emerald-400/45'
+                        ? 'bg-rose-400/20 border-rose-500/85 dark:border-rose-400/85'
+                        : 'bg-emerald-400/20 border-emerald-500/85 dark:border-emerald-400/85'
                     }`}
                   />
                   <button
@@ -3858,6 +4062,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                     const isFullWidthCard = Boolean(
                       isAssistant &&
                         (msg.savedCard ||
+                          (msg.contactCards && msg.contactCards.length > 0) ||
                           (msg.richBlocks && msg.richBlocks.length > 0) ||
                           msg.showChatDemo)
                     );
@@ -3928,12 +4133,28 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                                 </p>
                               </div>
                             ) : (
-                              <XonaRichMessage
-                                text={msg.text}
-                                lang={msgLang}
-                                richBlocks={msg.richBlocks}
-                                isStreaming={msg.isStreaming}
-                              />
+                              <div className="space-y-2.5">
+                                <XonaRichMessage
+                                  text={msg.text}
+                                  lang={msgLang}
+                                  richBlocks={msg.richBlocks}
+                                  isStreaming={msg.isStreaming}
+                                />
+                                {msg.contactCards && msg.contactCards.length > 0 && (
+                                  <div
+                                    data-testid="xona-contact-cards-list"
+                                    className="space-y-2"
+                                  >
+                                    {msg.contactCards.map((c) => (
+                                      <XonaContactCard
+                                        key={c.id || `${c.fullName}_${c.phone}`}
+                                        contact={c}
+                                        lang={msgLang}
+                                      />
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
                             )
                           ) : (
                             <div className="select-text">{msg.text}</div>
@@ -4222,11 +4443,11 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                   </div>
                 )}
 
-                {/* One-time dismissible notice when device lacks a Bangla voice */}
+                {/* Dismissible notice ONLY when voice playback genuinely fails, with Retry */}
                 {showBnVoiceNote && (
                   <div
                     data-testid="xona-bn-voice-note"
-                    className="px-3.5 py-1.5 bg-slate-50 dark:bg-slate-800/90 border-t border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-[11.5px] flex items-center justify-between gap-2 shrink-0"
+                    className="px-3.5 py-1.5 bg-slate-50 dark:bg-slate-800/90 border-t border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[11.5px] flex items-center justify-between gap-2 shrink-0"
                   >
                     <span className="min-w-0 leading-snug">
                       {buildXonaTtsFailureNote(
@@ -4234,18 +4455,38 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                         isReplySessionBn ? 'bn' : 'en'
                       )}
                     </span>
-                    <button
-                      type="button"
-                      data-testid="xona-bn-voice-note-dismiss"
-                      aria-label={isReplySessionBn ? 'বার্তা বন্ধ করুন' : 'Dismiss voice notice'}
-                      onClick={() => {
-                        dismissXonaBnVoiceNote();
-                        setShowBnVoiceNote(false);
-                      }}
-                      className="min-h-[28px] px-2 rounded-lg text-[11px] font-bold text-[#064E3B] dark:text-emerald-300 hover:bg-slate-200/70 dark:hover:bg-slate-700 whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      {isReplySessionBn ? 'বুঝেছি' : 'Got it'}
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {lastFailedTtsRef.current && (
+                        <button
+                          type="button"
+                          data-testid="xona-bn-voice-note-retry"
+                          onClick={() => {
+                            const retryTarget = lastFailedTtsRef.current;
+                            if (!retryTarget) return;
+                            unlockXonaAudioForGesture();
+                            setShowBnVoiceNote(false);
+                            setBnVoiceNoteReason(undefined);
+                            speakText(retryTarget.msgId, retryTarget.text, retryTarget.lang);
+                          }}
+                          className="min-h-[28px] px-2 rounded-lg text-[11px] font-bold bg-[#ECFDF5] dark:bg-emerald-950/70 border border-[#A7F3D0] dark:border-emerald-700 text-[#064E3B] dark:text-emerald-200 hover:bg-[#D1FAE5] dark:hover:bg-emerald-900/70 inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                        >
+                          <RefreshCw className="w-3 h-3 shrink-0" />
+                          <span>{isReplySessionBn ? 'আবার চেষ্টা' : 'Retry'}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        data-testid="xona-bn-voice-note-dismiss"
+                        aria-label={isReplySessionBn ? 'বার্তা বন্ধ করুন' : 'Dismiss voice notice'}
+                        onClick={() => {
+                          dismissXonaBnVoiceNote();
+                          setShowBnVoiceNote(false);
+                        }}
+                        className="min-h-[28px] px-2 rounded-lg text-[11px] font-bold text-[#064E3B] dark:text-emerald-300 hover:bg-slate-200/70 dark:hover:bg-slate-700 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        {isReplySessionBn ? 'বুঝেছি' : 'Got it'}
+                      </button>
+                    </div>
                   </div>
                 )}
 

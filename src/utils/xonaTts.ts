@@ -305,6 +305,29 @@ export function normalizePlayableAudioPayload(
   const baseMime = mime.split(';')[0].trim().toLowerCase();
 
   if (hasRiffWavHeader(bytes)) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const riffSize = view.getUint32(4, true);
+    const dataChunkTag =
+      bytes[36] === 0x64 &&
+      bytes[37] === 0x61 &&
+      bytes[38] === 0x74 &&
+      bytes[39] === 0x61;
+    const dataSize = dataChunkTag ? view.getUint32(40, true) : 0;
+    const declaredRate = view.getUint32(24, true);
+    const declaredChannels = view.getUint16(22, true);
+    if (
+      bytes.byteLength > 44 &&
+      (riffSize !== bytes.byteLength - 8 || (dataChunkTag && dataSize !== bytes.byteLength - 44))
+    ) {
+      return {
+        bytes: wrapPcm16ToWav(
+          bytes.subarray(44),
+          declaredRate >= 8000 && declaredRate <= 96_000 ? declaredRate : 24_000,
+          declaredChannels === 2 ? 2 : 1
+        ),
+        mimeType: 'audio/wav',
+      };
+    }
     return { bytes, mimeType: 'audio/wav' };
   }
 
@@ -419,31 +442,42 @@ export async function decodeTtsAudioResponse(
   const rawText = await resp.text().catch(() => '');
   if (!rawText) return null;
 
-  let json: {
-    audioBase64?: unknown;
-    audio?: unknown;
-    data?: unknown;
-    mime?: unknown;
-    mimeType?: unknown;
-    mime_type?: unknown;
-    sampleRate?: unknown;
-    sample_rate?: unknown;
-    rate?: unknown;
-  } | null = null;
+  let json: Record<string, unknown> | null = null;
   try {
-    json = JSON.parse(rawText);
+    json = JSON.parse(rawText) as Record<string, unknown>;
   } catch {
     return null;
   }
   if (!json || typeof json !== 'object') return null;
 
+  const nestedResult =
+    json.result && typeof json.result === 'object'
+      ? (json.result as Record<string, unknown>)
+      : null;
+  const candidateInline = (() => {
+    const cands = Array.isArray(json.candidates) ? json.candidates : [];
+    const first = cands[0] as { content?: { parts?: Array<{ inlineData?: { data?: unknown; mimeType?: unknown } }> } } | undefined;
+    const part = first?.content?.parts?.find((p) => typeof p?.inlineData?.data === 'string');
+    return part?.inlineData || null;
+  })();
+
   const b64Raw =
     typeof json.audioBase64 === 'string'
       ? json.audioBase64
+      : typeof json.audio_base64 === 'string'
+      ? json.audio_base64
+      : typeof json.audioContent === 'string'
+      ? json.audioContent
       : typeof json.audio === 'string'
       ? json.audio
       : typeof json.data === 'string'
       ? json.data
+      : typeof nestedResult?.audioBase64 === 'string'
+      ? nestedResult.audioBase64
+      : typeof nestedResult?.audio === 'string'
+      ? nestedResult.audio
+      : typeof candidateInline?.data === 'string'
+      ? candidateInline.data
       : '';
   if (!b64Raw) return null;
 
@@ -462,9 +496,13 @@ export async function decodeTtsAudioResponse(
       ? json.mimeType.trim()
       : typeof json.mime_type === 'string' && json.mime_type.trim()
       ? json.mime_type.trim()
+      : typeof nestedResult?.mime === 'string' && nestedResult.mime.trim()
+      ? nestedResult.mime.trim()
+      : typeof candidateInline?.mimeType === 'string' && candidateInline.mimeType.trim()
+      ? candidateInline.mimeType.trim()
       : 'audio/wav';
 
-  const explicitRate = Number(json.sampleRate ?? json.sample_rate ?? json.rate);
+  const explicitRate = Number(json.sampleRate ?? json.sample_rate ?? json.rate ?? nestedResult?.sampleRate);
   return normalizePlayableAudioPayload(
     rawBytes,
     mimeRaw,
@@ -606,6 +644,7 @@ export async function fetchXonaTtsAudio(params: {
             };
           }
           lastDetailReason = 'invalid_audio_payload';
+          directWorkerTtsCooldownUntil = Date.now() + 60_000;
         } else {
           lastDetailReason = `worker_http_${resp.status}`;
           if (
@@ -785,16 +824,42 @@ async function playAudioViaAudioContext(
       audioBuffer = await ctx.decodeAudioData(ab);
     } catch {
       // Fallback: decode raw 16-bit LE PCM frames directly if RIFF/decodeAudioData fails
-      const sampleRate = parseMimeSampleRate(rawMime, 24_000);
-      const pcmStart = hasRiffWavHeader(wavOrPcmBytes) ? 44 : 0;
+      const hasWav = hasRiffWavHeader(wavOrPcmBytes);
+      let sampleRate = parseMimeSampleRate(rawMime, 24_000);
+      let channels = parseMimeChannels(rawMime, 1);
+      if (hasWav) {
+        const hdrView = new DataView(
+          wavOrPcmBytes.buffer,
+          wavOrPcmBytes.byteOffset,
+          wavOrPcmBytes.byteLength
+        );
+        const hdrRate = hdrView.getUint32(24, true);
+        const hdrCh = hdrView.getUint16(22, true);
+        if (hdrRate >= 8000 && hdrRate <= 96_000) sampleRate = hdrRate;
+        if (hdrCh === 1 || hdrCh === 2) channels = hdrCh;
+      }
+      const pcmStart = hasWav ? 44 : 0;
       const pcmSlice = wavOrPcmBytes.subarray(pcmStart);
-      const frameCount = Math.floor(pcmSlice.byteLength / 2);
+      const frameCount = Math.floor(pcmSlice.byteLength / (2 * channels));
       if (frameCount > 0) {
-        audioBuffer = ctx.createBuffer(1, frameCount, sampleRate);
-        const channel = audioBuffer.getChannelData(0);
-        const view = new DataView(pcmSlice.buffer, pcmSlice.byteOffset, frameCount * 2);
-        for (let i = 0; i < frameCount; i += 1) {
-          channel[i] = view.getInt16(i * 2, true) / 32768;
+        audioBuffer = ctx.createBuffer(channels, frameCount, sampleRate);
+        const view = new DataView(
+          pcmSlice.buffer,
+          pcmSlice.byteOffset,
+          frameCount * 2 * channels
+        );
+        if (channels === 1) {
+          const channel = audioBuffer.getChannelData(0);
+          for (let i = 0; i < frameCount; i += 1) {
+            channel[i] = view.getInt16(i * 2, true) / 32768;
+          }
+        } else {
+          const left = audioBuffer.getChannelData(0);
+          const right = audioBuffer.getChannelData(1);
+          for (let i = 0; i < frameCount; i += 1) {
+            left[i] = view.getInt16(i * 4, true) / 32768;
+            right[i] = view.getInt16(i * 4 + 2, true) / 32768;
+          }
         }
       }
     }

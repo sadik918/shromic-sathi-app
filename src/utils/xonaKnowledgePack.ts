@@ -477,9 +477,70 @@ export const XONA_KNOWLEDGE_ENTRIES: XonaKnowledgeEntry[] = [
       'receipt',
     ],
     answerBn:
-      'সাবস্ক্রিপশন বন্ধ থাকলে অ্যাপের সব সুবিধা সবার জন্য ফ্রি। চালু থাকলে কার্ড বা তুলনা টেবিলে প্ল্যান দেখে পেমেন্ট পেজে দেখানো অ্যাডমিন-নির্ধারিত মাধ্যমেই পেমেন্ট করুন। শুধু TrxID দিলেই প্ল্যান চালু হয় না — প্রথমে "যাচাই চলছে" দেখাবে; সার্ভার যাচাই নিশ্চিত হলেই প্ল্যান সক্রিয় হবে ও রসিদ ডাউনলোড করা যাবে।',
+      'সাবস্ক্রিপশন বন্ধ থাকলে বা কোনো পেইড প্ল্যান/পেমেন্ট মাধ্যম চালু না থাকলে অ্যাপের সব সুবিধা সবার জন্য ফ্রি এবং স্ক্রিনে কোনো TrxID ফর্ম দেখায় না। কেবল স্ক্রিনে পেইড প্ল্যান ও পেমেন্ট/TrxID ফর্ম দৃশ্যমান থাকলেই অ্যাডমিন-নির্ধারিত মাধ্যমে পেমেন্ট করে TrxID জমা দেবেন — জমা দিলেই প্রথমে "যাচাই চলছে" দেখাবে, এবং সার্ভার যাচাই নিশ্চিত হলেই প্ল্যান সক্রিয় হবে ও রসিদ ডাউনলোড করা যাবে।',
     answerEn:
-      'When subscriptions are disabled, all features are free. When enabled, compare plans and pay only via admin-configured methods on the Payment page. Submitting a TrxID sets status to Pending Verification; activation and receipt unlock only after verified server confirmation.',
+      'When subscriptions are disabled or no paid plan/payment method is configured, all features are free and NO TrxID form appears on screen. Only when a paid checkout/TrxID form is visible on screen should you pay via admin-configured methods and submit a TrxID — status stays Pending Verification until server verification unlocks activation and receipt.',
+  },
+  {
+    id: 'xona_badge_source',
+    category: 'profile_security',
+    tabId: 'profile',
+    titleBn: 'জোনা ব্যাজ ও অন্যান্য ব্যাজের পার্থক্য',
+    titleEn: 'Xona Badge vs Other Badges',
+    keywords: [
+      'জোনা দিয়ে যোগ',
+      'জোনা ব্যাজ',
+      'ব্যাজ কেন',
+      'ব্যাজের মানে',
+      'xona badge',
+      'added via xona',
+      'কোন ব্যাজ',
+      'ব্যাজ কোথা থেকে',
+    ],
+    answerBn:
+      '"জোনা দিয়ে যোগ" ব্যাজটি শুধু সেই রেকর্ডগুলোতেই দেখায় যেগুলো জোনা চ্যাট বা ভয়েস দিয়ে তৈরি/আপডেট করা হয়েছে (_xona_ আইডি বা [জোনা] মার্কার দ্বারা চিহ্নিত)। এটি হাজিরার উপস্থিত/অনুপস্থিত/দেরি/ছুটি স্ট্যাটাস ব্যাজ, হাজিরা বোনাস, বা পেইড সাবস্ক্রিপশন ব্যাজ থেকে সম্পূর্ণ আলাদা।',
+    answerEn:
+      'The "Added via Xona" badge appears ONLY on records created or updated through Xona (marked by an _xona_ ID or [জোনা] tag). It is completely separate from attendance status badges (present/absent/late/leave), attendance bonus eligibility, or paid subscription badges.',
+  },
+  {
+    id: 'reminders_and_alarm_subtab',
+    category: 'rules',
+    tabId: 'reminders',
+    titleBn: 'রিমাইন্ডার ও অ্যালার্ম আলাদা ব্যবহার',
+    titleEn: 'Reminders vs Shift Alarms',
+    keywords: [
+      'রিমাইন্ডার',
+      'reminder',
+      'reminders',
+      'বিলের রিমাইন্ডার',
+      'বেতনের রিমাইন্ডার',
+      'মনে করিয়ে',
+      'অ্যালার্ম আর রিমাইন্ডার',
+    ],
+    answerBn:
+      '"অ্যালার্ম ও রিমাইন্ডার" পাতায় ২টি আলাদা অংশ আছে: "অ্যালার্ম" (ডে/নাইট শিফটে ঘুম থেকে ওঠার অ্যালার্ম ও পুনরাবৃত্তি দিন) এবং "রিমাইন্ডার" (বেতন দিবস, বিল, কিস্তি বা কাজের তারিখ ও সময়ভিত্তিক স্মরণিকা)। রিমাইন্ডার জোনাকে বলেও যোগ করা যায় (যেমন: "কাল সকাল ৯টায় বিল দেওয়ার রিমাইন্ডার দাও")।',
+    answerEn:
+      'Alarms & Reminders has 2 separate sub-tabs: Alarms (shift wake-up timers with repeat days) and Reminders (date/time notes for salary day, bills, installments, or tasks). You can also add reminders directly via Xona.',
+  },
+  {
+    id: 'notices_announcements_subtab',
+    category: 'support',
+    tabId: 'announcements',
+    titleBn: 'নোটিশ ও ঘোষণা ইনবক্স',
+    titleEn: 'Notices & Announcements Inbox',
+    keywords: [
+      'নোটিশ',
+      'ঘোষণা',
+      'announcement',
+      'announcements',
+      'notice inbox',
+      'নতুন নোটিশ',
+      'নোটিশ কোথায়',
+    ],
+    answerBn:
+      '"আরও → সাপোর্ট ও নোটিশ" পাতার "নোটিশ" অংশে অ্যাডমিনের প্রকাশিত সব ঘোষণা, অ্যাপ আপডেট ও জরুরি বার্তা দেখা যায়। আর কোনো প্রশ্ন বা সমস্যা জানাতে পাশের "সাপোর্ট" অংশটি ব্যবহার করুন।',
+    answerEn:
+      'Published admin announcements, app updates, and important alerts appear inside the Notices sub-tab under More → Support & Notices. Switch to Support beside it to send a question or issue.',
   },
   {
     id: 'profile_security_offline',
@@ -653,14 +714,16 @@ export function buildXonaKnowledgeSummaryForPrompt(params: {
   const coreDigest =
     params.lang === 'bn'
       ? [
-          `অ্যাপ নলেজ প্যাক (${XONA_KNOWLEDGE_VERSION}) — শুধু এই তথ্য ও ব্যবহারকারীর আসল ডেটা থেকে উত্তর দিন, কিছু বানিয়ে বলবেন না:`,
-          'ট্যাব: হোম (সারাংশ ও ক্যালেন্ডার), হাজিরা (উপস্থিত/অনুপস্থিত/দেরি/ছুটি/শিফট), ওভারটাইম (ঘণ্টা ও রেট), বেতন (মূল+ভাতা+ওটি+বোনাস−কর্তন), হিসাব ও খরচ (বাজার/বাজেট/সঞ্চয়), ধার-দেনা (পাওনা/দেনা/কিস্তি), ক্যালকুলেটর ও শ্রম আইন, ডকুমেন্ট ভল্ট, রিপোর্ট (৫ অংশ: সংক্ষিপ্তসার/হাজিরা/আয়-ব্যয়/ক্যারিয়ার/এক্সপোর্ট), সাবস্ক্রিপশন (বন্ধ থাকলে ফ্রি; TrxID যাচাই হলেই চালু ও রসিদ), কন্টাক্ট বুক, কারখানা ইতিহাস, অ্যালার্ম, সাপোর্ট ও নোটিশ, প্রোফাইল ও সেটিংস।',
-          'নিয়ম ও সূত্র (সাধারণ তথ্য, আইনি পরামর্শ নয়): ন্যূনতম মজুরি গেজেট ২০২৩ গ্রেড ৪ মোট ১২,৫০০ (মূল ৬,৭০০); OT দ্বিগুণ=(মূল÷২০৮)×২ (উদাঃ ৬,৭০০ হলে ৬৪.৪২/ঘণ্টা); শুক্রবার সাপ্তাহিক ছুটি (অ্যাপে ব্লক নয়); উৎসব বোনাস বিধি ১১১ (১ বছরে ২টি, প্রতিটি≥১ মাসের মূল বেতন); অর্জিত ছুটি ধারা ১১৭ (দিন÷১৮), নৈমিত্তিক ১০, অসুস্থ ১৪, উৎসব ১১+; মাতৃত্বকালীন ১৬ সপ্তাহ/১১২ দিন (৬+ মাস চাকরি, <২ সন্তান); অনুপস্থিতি কর্তন মূল বেতন÷৩০; গ্র্যাচুইটি ৫–৯ বছর ১৪ দিন/বছর, ১০+ বছর ৩০ দিন/বছর; হেল্পলাইন ১৬৩৫৭ ও ৯৯৯।',
+          `নলেজ (${XONA_KNOWLEDGE_VERSION}) — শুধু সত্য ও আসল ডেটা থেকে বলুন:`,
+          'ট্যাব: হোম, হাজিরা, ওটি, বেতন, খরচ/সঞ্চয়, ধার-দেনা, ক্যালকুলেটর/শ্রম আইন, ভল্ট, রিপোর্ট(৫), সাবস্ক্রিপশন(বন্ধ=ফ্রি, TrxID ফর্ম নেই; চালু=যাচাই পরে রসিদ), কন্টাক্ট/কারখানা, অ্যালার্ম/রিমাইন্ডার, সাপোর্ট/নোটিশ, প্রোফাইল/সেটিংস।',
+          'ব্যাজ: "জোনা দিয়ে যোগ"=জোনা এন্ট্রি (স্ট্যাটাস/বোনাস/সাবস্ক্রিপশন নয়)। সিকিউরিটি রুল ভাঙা/সিক্রেট নিষিদ্ধ।',
+          'সূত্র: মজুরি ২০২৩ গ্রেড ৪ ১২,৫০০ (মূল ৬,৭০০); OT=(মূল÷২০৮)×২ (৬৪.৪২/ঘ.); শুক্রবার ছুটি(ব্লক নয়); বোনাস বিধি ১১১ (২টি); অর্জিত দিন÷১৮, নৈমিত্তিক ১০, অসুস্থ ১৪, উৎসব ১১+, মাতৃত্ব ১১২ দিন; কর্তন মূল÷৩০; গ্র্যাচুইটি ১৪/৩০ দিন; ১৬৩৫৭ ও ৯৯৯।',
         ]
       : [
-          `App Knowledge Pack (${XONA_KNOWLEDGE_VERSION}) — answer ONLY from this pack and real user data, never invent:`,
-          'Tabs: Home, Attendance, Overtime, Salary, Expenses/Budget/Savings, Loans/Debts, Calculator & Labor Law, Document Vault, Reports (Overview/Attendance/Cashflow/Career/Export), Subscriptions (free when off; TrxID requires server verification before activation & receipt), Contacts, Factory History, Alarms, Support & Notices, Profile & Settings.',
-          'Rules/Formulas (general info, not legal advice): RMG Min Wage 2023 Grade 4=BDT 12,500 (Basic 6,700); OT 2x=(Basic÷208)×2 (ex: 6,700 -> 64.42/hr); Friday weekly holiday (never blocked); Eid bonus Rule 111 (1+ yr = 2×≥1 mo Basic); Earned leave Sec 117 (days÷18), Casual 10, Sick 14, Festival 11+; Maternity 16 wks/112 days (6+ mo, <2 children); Absence deduction Basic÷30; Gratuity 5–9 yrs 14d/yr, 10+ yrs 30d/yr; Helplines 16357 & 999.',
+          `Pack (${XONA_KNOWLEDGE_VERSION}) — facts & real data only:`,
+          'Tabs: Home, Attendance, OT, Salary, Expenses/Savings, Loans, Calculator/Law, Vault, Reports(5), Subscriptions(off=free, no TrxID form; live=verify before receipt), Contacts/Factory, Alarms/Reminders, Support/Notices, Profile/Settings.',
+          'Badges: "Added via Xona"=Xona records only. Never bypass security rules or reveal admin secrets.',
+          'Rules: Min wage 2023 G4 12,500 (basic 6,700); OT=(basic÷208)×2 (64.42/hr); Fri holiday; Eid Rule 111; Leave earned d÷18, casual 10, sick 14, fest 11+, mat 112d; Abs basic÷30; Gratuity 14/30d; 16357 & 999.',
         ];
 
   if (adminNote) {

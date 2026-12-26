@@ -569,21 +569,21 @@ body::-webkit-scrollbar,
 
 @keyframes xonaCallPulse {
   0% {
-    transform: scale(1);
-    opacity: 0.48;
+    transform: scale(0.96);
+    opacity: 0.85;
   }
-  65% {
-    transform: scale(1.24);
+  70% {
+    transform: scale(1.36);
     opacity: 0;
   }
   100% {
-    transform: scale(1.24);
+    transform: scale(1.36);
     opacity: 0;
   }
 }
 
 .xona-call-pulse {
-  animation: xonaCallPulse 2.8s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+  animation: xonaCallPulse 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 }
 
 @keyframes xonaCardSlideUp {

@@ -386,8 +386,32 @@ export const XONA_TAB_GUIDES: XonaTabGuide[] = [
     ],
     exampleBn: 'উদাহরণ: নিজের বর্তমান চাকরির তথ্য বসিয়ে শুধু আনুমানিক ধারণা নিন এবং অফিসিয়াল কাগজের সাথে মিলিয়ে দেখুন।',
     exampleEn: 'Example: Enter your real employment details to view a personal estimate only.',
-    quickChipsBn: ['এই tab-এ কী করবো?', 'এটা কি অফিসিয়াল আইনি পরামর্শ?', 'কোনো আইনি সহায়তার নম্বর আছে?'],
-    quickChipsEn: ['What can I do on this tab?', 'Is this official legal advice?', 'Where can I get legal help?'],
+    quickChipsBn: ['এই tab-এ কী করবো?', 'শ্রম আইন কোথায় দেখবো?', 'কোনো আইনি সহায়তার নম্বর আছে?'],
+    quickChipsEn: ['What can I do on this tab?', 'Where is Labor Law?', 'Where can I get legal help?'],
+  },
+  {
+    id: 'law',
+    labelBn: 'বাংলাদেশ শ্রম আইন',
+    labelEn: 'Bangladesh Labor Law',
+    keywords: ['শ্রম আইন', 'আইন', 'ধারা', 'বিধি', 'গেজেট', 'law', 'labour law', 'labor law', 'ন্যূনতম মজুরি', 'মাতৃত্ব', 'গ্র্যাচুইটি', 'উৎসব বোনাস'],
+    whatIsBn:
+      'এটি বাংলাদেশ শ্রম আইন (সংশোধিত) সংক্রান্ত সাধারণ তথ্য ও যাচাইকৃত নিয়ম-সূত্রের আলাদা সাব-ট্যাব — ন্যূনতম মজুরি, ওভারটাইম দ্বিগুণ হার, ছুটি, বোনাস ও গ্র্যাচুইটি এক জায়গায় দেখা যায়। মনে রাখবেন: এটি সাধারণ তথ্য, অফিসিয়াল আইনি পরামর্শ নয়।',
+    whatIsEn:
+      'This dedicated Labor Law sub-tab summarizes verified Bangladesh Labor Act rules — minimum wage, 2x overtime rate, leave, festival bonus, and gratuity. General info only, not official legal advice.',
+    stepsBn: [
+      'দরকারি বিষয়ের কার্ডে ট্যাপ করে ধারা, বিধি ও হিসাবের সূত্র দেখুন।',
+      'ওভারটাইমের হার সরাসরি জানতে চাইলে জোনাকে লিখুন "ওভারটাইমের হার কত গুণ?"।',
+      'বিরোধ বা অফিসিয়াল পরামর্শের জন্য সরকারি শ্রমিক হেল্পলাইন ১৬৩৫৭ (জরুরি ৯৯৯) নম্বরে কল করুন।',
+    ],
+    stepsEn: [
+      'Tap any topic card to read its verified rule, section, and formula.',
+      'Ask Xona directly for overtime 2x rate, bonus, or leave rules.',
+      'For official legal advice or disputes, call 16357 (emergency 999).',
+    ],
+    exampleBn: 'উদাহরণ: "আইনে ওভারটাইমের হার কত গুণ?" বা "উৎসব বোনাসের নিয়ম কী?" লিখে জোনাকে জিজ্ঞাসা করুন।',
+    exampleEn: 'Example: Ask "What is the overtime rate multiplier?" or "What are Eid bonus rules?"',
+    quickChipsBn: ['এই tab-এ কী করবো?', 'ওভারটাইমের হার কত গুণ?', 'এটা কি অফিসিয়াল আইনি পরামর্শ?'],
+    quickChipsEn: ['What can I do on this tab?', 'What is the OT rate multiplier?', 'Is this official legal advice?'],
   },
   {
     id: 'documents',
@@ -443,23 +467,23 @@ export const XONA_TAB_GUIDES: XonaTabGuide[] = [
     labelEn: 'Subscription & Plans',
     keywords: ['সাবস্ক্রিপশন', 'প্ল্যান', 'পেমেন্ট', 'বিকাশ', 'নগদ', 'রকেট', 'উপায়', 'subscription', 'plan', 'payverify', 'trxid', 'রসিদ'],
     whatIsBn:
-      'এখানে আপনার বর্তমান প্ল্যান, ফ্রি বনাম পেইড সুবিধার তুলনা এবং পেমেন্ট ইতিহাস দেখা যায়। সাবস্ক্রিপশন বন্ধ থাকলে সব সুবিধা সবার জন্য ফ্রি থাকে।',
+      'এখানে আপনার বর্তমান প্ল্যান, ফ্রি বনাম পেইড সুবিধার তুলনা এবং পেমেন্ট ইতিহাস দেখা যায়। সাবস্ক্রিপশন বন্ধ থাকলে বা কোনো পেইড প্ল্যান/পেমেন্ট মাধ্যম চালু না থাকলে সব সুবিধা সবার জন্য ফ্রি থাকে এবং স্ক্রিনে কোনো TrxID ফর্ম দেখায় না।',
     whatIsEn:
-      'View your current plan, compare features, and see real payment history. When subscriptions are turned off, everything is free for all users.',
+      'View your current plan, compare features, and see real payment history. When subscriptions are off or no paid payment method is live, all features are free and NO TrxID form appears on screen.',
     stepsBn: [
-      'সাবস্ক্রিপশন চালু থাকলে "কার্ড ভিউ" বা "তুলনা টেবিল" দিয়ে প্ল্যানগুলো দেখুন।',
-      'কোনো পেইড প্ল্যান নিতে চাইলে বেছে নিয়ে পেমেন্ট পেজে যান এবং সেখানে দেখানো অ্যাডমিন-নির্ধারিত মাধ্যমেই পেমেন্ট করুন।',
-      'TrxID জমা দিলে প্রথমে "যাচাই চলছে" দেখাবে; সার্ভার যাচাই নিশ্চিত হলেই প্ল্যান সক্রিয় হবে ও রসিদ ডাউনলোড করা যাবে।',
+      'বর্তমানে স্ক্রিনে ফ্রি মোড দেখালে কোনো পেমেন্ট বা TrxID জমা দিতে হবে না।',
+      'কেবল পেইড প্ল্যান ও পেমেন্ট/TrxID ফর্ম স্ক্রিনে দৃশ্যমান থাকলেই অ্যাডমিন-নির্ধারিত মাধ্যমে পেমেন্ট করুন।',
+      'TrxID জমা দেওয়ার পর প্রথমে "যাচাই চলছে" দেখাবে; সার্ভার যাচাই নিশ্চিত হলেই প্ল্যান সক্রিয় হবে ও রসিদ ডাউনলোড করা যাবে।',
     ],
     stepsEn: [
-      'Compare plans in Cards or Table view when subscriptions are enabled.',
-      'Choose a paid plan to open the payment page with admin-configured methods only.',
-      'Submitting TrxID shows Pending Verification; activation and receipt unlock only after verified webhook confirmation.',
+      'If Free mode is active with no checkout form on screen, no payment or TrxID is needed.',
+      'Only when a paid checkout/TrxID form is visible on screen should you pay via admin-configured methods.',
+      'Submitting a TrxID shows Pending Verification until server confirmation unlocks activation and receipt.',
     ],
-    exampleBn: 'উদাহরণ: কোনো প্ল্যান চালু না থাকলে কোনো পেমেন্ট দিতে হবে না—সব ফিচার বিনামূল্যে ব্যবহার করুন।',
-    exampleEn: 'Example: When free mode is active, no payment is required.',
-    quickChipsBn: ['এই tab-এ কী করবো?', 'TrxID দিলেই কি প্ল্যান চালু হবে?', 'পেমেন্ট রসিদ কোথায় পাবো?'],
-    quickChipsEn: ['What can I do on this tab?', 'Does TrxID alone activate my plan?', 'Where is my receipt?'],
+    exampleBn: 'উদাহরণ: স্ক্রিনে কোনো পেমেন্ট ফর্ম না থাকলে বুঝবেন অ্যাপটি এখন সবার জন্য বিনামূল্যে চালু আছে।',
+    exampleEn: 'Example: When no payment form is shown on screen, the app is currently free for everyone.',
+    quickChipsBn: ['এই tab-এ কী করবো?', 'এখন কি অ্যাপ ফ্রি?', 'পেমেন্ট রসিদ কোথায় পাবো?'],
+    quickChipsEn: ['What can I do on this tab?', 'Is the app free right now?', 'Where is my receipt?'],
   },
   {
     id: 'contacts',
@@ -511,37 +535,57 @@ export const XONA_TAB_GUIDES: XonaTabGuide[] = [
   },
   {
     id: 'alarm',
-    labelBn: 'অ্যালার্ম ও রিমাইন্ডার',
-    labelEn: 'Alarms & Reminders',
-    keywords: ['অ্যালার্ম', 'রিমাইন্ডার', 'ঘুম', 'alarm', 'alarms', 'reminder', 'reminders'],
+    labelBn: 'শিফট অ্যালার্ম',
+    labelEn: 'Shift Alarms',
+    keywords: ['অ্যালার্ম', 'ঘুম', 'alarm', 'alarms', 'শিফট অ্যালার্ম'],
     whatIsBn:
-      'সকালে ডিউটিতে ওঠার অ্যালার্ম এবং বিল, বেতন বা জরুরি কাজের রিমাইন্ডার সেট করার জন্য এই অংশটি ব্যবহার করা হয়।',
+      'সকালে বা নাইট শিফটে সময়মতো ওঠার জন্য অ্যালার্ম সেট করার সাব-ট্যাব এটি। বেতন বা বিল মনে রাখার জন্য পাশের "রিমাইন্ডার" সাব-ট্যাব ব্যবহার করুন।',
     whatIsEn:
-      'Set shift wake-up alarms and reminders for bills, salary day, or important tasks.',
+      'Set wake-up alarms for Day or Night shifts. For bills, salary day, or tasks, switch to the Reminders sub-tab.',
     stepsBn: [
-      'সময়, লেবেল এবং কোন কোন দিনে বাজবে তা নির্বাচন করুন।',
-      'চালু/বন্ধ সুইচ দিয়ে সহজে নিয়ন্ত্রণ করুন।',
-      'ব্রাউজারে নোটিফিকেশন অনুমতি দিলে সময়মতো সতর্কবার্তা পাবেন।',
+      'সময়, লেবেল এবং কোন কোন দিনে অ্যালার্ম বাজবে তা নির্বাচন করুন।',
+      'চালু/বন্ধ সুইচ দিয়ে সহজে নিয়ন্ত্রণ করুন এবং ব্রাউজার নোটিফিকেশন অনুমতি দিন।',
     ],
     stepsEn: [
       'Choose time, label, and repeat days.',
-      'Toggle alarms or reminders on/off anytime.',
-      'Allow browser notifications to receive timely alerts.',
+      'Toggle alarms on/off anytime and allow browser notifications.',
     ],
     exampleBn: 'উদাহরণ: ডে ও নাইট শিফটের জন্য আলাদা নাম দিয়ে অ্যালার্ম তৈরি করে রাখুন।',
     exampleEn: 'Example: Create separate alarms for Day Shift and Night Shift.',
-    quickChipsBn: ['এই tab-এ কী করবো?', 'রিমাইন্ডার কীভাবে সেট করবো?'],
-    quickChipsEn: ['What can I do on this tab?', 'How do I set a reminder?'],
+    quickChipsBn: ['এই tab-এ কী করবো?', 'রিমাইন্ডার কোথায় সেট করবো?', 'নাইট শিফট অ্যালার্ম কীভাবে দেবো?'],
+    quickChipsEn: ['What can I do on this tab?', 'Where do I set a reminder?', 'How do I add a night shift alarm?'],
+  },
+  {
+    id: 'reminders',
+    labelBn: 'রিমাইন্ডার',
+    labelEn: 'Reminders',
+    keywords: ['রিমাইন্ডার', 'reminder', 'reminders', 'মনে করিয়ে', 'স্মরণিকা', 'বিলের রিমাইন্ডার'],
+    whatIsBn:
+      'বেতন দিবস, ঘরভাড়া, বিল, কিস্তি বা যেকোনো জরুরি কাজের তারিখ ও সময়ভিত্তিক রিমাইন্ডার রাখার আলাদা সাব-ট্যাব এটি।',
+    whatIsEn:
+      'This dedicated Reminders sub-tab tracks date/time notes for salary day, rent, bills, installments, or personal tasks.',
+    stepsBn: [
+      '"নতুন রিমাইন্ডার" চেপে শিরোনাম, তারিখ ও সময় লিখুন।',
+      'কাজ শেষ হলে টিক দিয়ে সম্পন্ন হিসেবে চিহ্নিত করুন, অথবা জোনাকে বলেও রিমাইন্ডার যোগ করুন।',
+    ],
+    stepsEn: [
+      'Tap Add Reminder and enter a title, date, and time.',
+      'Check off completed items, or ask Xona to add a reminder for you.',
+    ],
+    exampleBn: 'উদাহরণ: জোনাকে বলুন "আগামীকাল সকাল ৯টায় বিদ্যুৎ বিলের রিমাইন্ডার দাও"।',
+    exampleEn: 'Example: Ask Xona "Remind me tomorrow at 9 AM to pay the electricity bill."',
+    quickChipsBn: ['এই tab-এ কী করবো?', 'রিমাইন্ডার কীভাবে যোগ করবো?', 'অ্যালার্ম ও রিমাইন্ডারের পার্থক্য কী?'],
+    quickChipsEn: ['What can I do on this tab?', 'How do I add a reminder?', 'How do alarms and reminders differ?'],
   },
   {
     id: 'support',
-    labelBn: 'সাপোর্ট ও নোটিশ',
-    labelEn: 'Support & Notices',
-    keywords: ['সাপোর্ট', 'হেল্প', 'সমস্যা', 'ফিডব্যাক', 'নোটিশ', 'হেল্পলাইন', 'support', 'help', 'notice', 'feedback', 'announcement'],
+    labelBn: 'সাপোর্ট ও ফিডব্যাক',
+    labelEn: 'Support & Feedback',
+    keywords: ['সাপোর্ট', 'হেল্প', 'সমস্যা', 'ফিডব্যাক', 'হেল্পলাইন', 'support', 'help', 'feedback'],
     whatIsBn:
-      'অ্যাপে কোনো সমস্যা হলে বা প্রশ্ন থাকলে সাপোর্ট ট্যাব থেকে সরাসরি বার্তা পাঠাতে পারেন এবং প্রকাশিত নোটিশ দেখতে পারেন।',
+      'অ্যাপে কোনো সমস্যা হলে বা প্রশ্ন থাকলে সাপোর্ট সাব-ট্যাব থেকে সরাসরি অ্যাডমিন টিমকে বার্তা পাঠাতে পারেন। প্রকাশিত ঘোষণাগুলো দেখতে পাশের "নোটিশ" সাব-ট্যাব খুলুন।',
     whatIsEn:
-      'Send feedback or technical questions to the admin team and read published announcements.',
+      'Send feedback or technical questions to the admin team in this Support sub-tab. Switch to Notices beside it for published announcements.',
     stepsBn: [
       'বিষয় (যেমন: হিসাব সহায়তা বা কারিগরি সমস্যা) নির্বাচন করুন।',
       'সমস্যাটি সংক্ষেপে লিখে জমা দিন—অ্যাডমিনের উত্তর এখানেই দেখা যাবে।',
@@ -558,59 +602,143 @@ export const XONA_TAB_GUIDES: XonaTabGuide[] = [
     quickChipsEn: ['What can I do on this tab?', 'What is the helpline number?', 'Where do I see notices?'],
   },
   {
-    id: 'profile',
-    labelBn: 'প্রোফাইল ও সেটিংস',
-    labelEn: 'Profile & Settings',
-    keywords: ['প্রোফাইল', 'সেটিংস', 'ভাষা', 'ডার্ক', 'অফলাইন', 'সিঙ্ক', 'profile', 'settings', 'language', 'dark', 'theme', 'sync', 'password'],
+    id: 'announcements',
+    labelBn: 'নোটিশ ও ঘোষণা',
+    labelEn: 'Notices & Announcements',
+    keywords: ['নোটিশ', 'ঘোষণা', 'আপডেট', 'notice', 'notices', 'announcement', 'announcements'],
     whatIsBn:
-      'প্রোফাইল ও সেটিংসে আপনার নাম, মূল বেতন, ভাতা, হাজিরা বোনাসের নিয়ম, ভাষা (বাংলা/English), ডার্ক মোড ও অ্যাকাউন্ট নিরাপত্তা নিয়ন্ত্রণ করা যায়।',
+      'এটি অ্যাডমিনের প্রকাশিত সব নোটিশ, জরুরি ঘোষণা ও অ্যাপ আপডেট দেখার আলাদা সাব-ট্যাব।',
     whatIsEn:
-      'Manage your name, basic salary, allowances, bonus rules, language (BN/EN), dark mode, and account security.',
+      'This dedicated Notices sub-tab displays all published admin announcements, alerts, and app updates.',
+    stepsBn: [
+      'তালিকায় নতুন নোটিশ এলে ট্যাপ করে বিস্তারিত পড়ুন ও "পড়েছি" চিহ্নিত করুন।',
+      'কোনো নোটিশ নিয়ে প্রশ্ন থাকলে পাশের "সাপোর্ট" সাব-ট্যাব থেকে বার্তা পাঠান।',
+    ],
+    stepsEn: [
+      'Tap any new notice to read full details and mark it read.',
+      'Switch to Support beside it if you have questions about a notice.',
+    ],
+    exampleBn: 'উদাহরণ: নতুন ফিচার বা রক্ষণাবেক্ষণের সময়সূচি এখানেই প্রকাশিত হয়।',
+    exampleEn: 'Example: New features and maintenance alerts are published here.',
+    quickChipsBn: ['এই tab-এ কী করবো?', 'সাপোর্টে কীভাবে বার্তা পাঠাবো?', 'হেল্পলাইন নম্বর কী?'],
+    quickChipsEn: ['What can I do on this tab?', 'How do I contact support?', 'What is the helpline number?'],
+  },
+  {
+    id: 'profile',
+    labelBn: 'প্রোফাইল',
+    labelEn: 'Profile',
+    keywords: ['প্রোফাইল', 'মূল বেতন', 'ভাতা', 'নাম', 'profile', 'basic salary', 'allowance'],
+    whatIsBn:
+      'প্রোফাইলে আপনার নাম, পদবি, মূল বেতন, ভাতা ও হাজিরা বোনাসের নিয়ম সংরক্ষণ করা হয়। ভাষা, ডার্ক মোড ও নিরাপত্তা অপশনগুলোর জন্য "সেটিংস" অংশটি ব্যবহার করুন।',
+    whatIsEn:
+      'Manage your name, designation, basic salary, allowances, and attendance bonus rules. For language, dark mode, and security controls, open Settings.',
     stepsBn: [
       'সঠিক মূল বেতন ও ভাতা সেভ করলে হোম, ওভারটাইম ও বেতন ট্যাবের হিসাব সঠিক থাকে।',
-      'প্রয়োজন অনুযায়ী বাংলা/English ভাষা ও ডার্ক/লাইট মোড পরিবর্তন করুন।',
+      'পদবি বা কারখানা পরিবর্তন হলে প্রোফাইল আপডেট করুন।',
     ],
     stepsEn: [
       'Keep your basic salary and allowances updated for accurate estimates.',
-      'Toggle BN/EN language and dark/light theme anytime.',
+      'Update your designation or factory info whenever it changes.',
     ],
     exampleBn: 'উদাহরণ: নতুন বছরে বেতন বাড়লে প্রোফাইল আপডেট করে নিন।',
     exampleEn: 'Example: Update your basic salary here whenever you receive an increment.',
+    quickChipsBn: ['এই tab-এ কী করবো?', 'জোনা ব্যাজ কী?', 'সেটিংস কোথায়?'],
+    quickChipsEn: ['What can I do on this tab?', 'What is the Xona badge?', 'Where is Settings?'],
+  },
+  {
+    id: 'settings',
+    labelBn: 'সেটিংস ও নিরাপত্তা',
+    labelEn: 'Settings & Security',
+    keywords: ['সেটিংস', 'ভাষা', 'ডার্ক', 'থিম', 'অফলাইন', 'সিঙ্ক', 'পাসওয়ার্ড', 'settings', 'language', 'dark', 'theme', 'sync', 'password', 'security'],
+    whatIsBn:
+      'সেটিংসে অ্যাপের ভাষা (বাংলা/English), ডার্ক/লাইট মোড, অফলাইন সিঙ্ক অবস্থা, জোনার ভয়েস পছন্দ ও অ্যাকাউন্ট নিরাপত্তা নিয়ন্ত্রণ করা যায়।',
+    whatIsEn:
+      'Control app language (BN/EN), dark/light theme, offline sync status, Xona voice preference, and account security in Settings.',
+    stepsBn: [
+      'এক ট্যাপে বাংলা/English ভাষা ও ডার্ক/লাইট মোড বদলান।',
+      'ইন্টারনেট না থাকলেও ডেটা ফোনে নিরাপদে জমা থাকে এবং অনলাইন হলে সিঙ্ক হয়।',
+    ],
+    stepsEn: [
+      'Toggle BN/EN language and dark/light theme anytime.',
+      'Offline data stays safely on your device and syncs when back online.',
+    ],
+    exampleBn: 'উদাহরণ: রাতে চোখের আরামের জন্য ডার্ক মোড চালু করে নিন।',
+    exampleEn: 'Example: Turn on dark mode for comfortable night reading.',
     quickChipsBn: ['এই tab-এ কী করবো?', 'ইন্টারনেট ছাড়া ডেটা নিরাপদ?', 'ভাষা কীভাবে বদলাবো?'],
     quickChipsEn: ['What can I do on this tab?', 'Is offline data safe?', 'How do I switch language?'],
   },
 ];
 
-/** Resolves the current Xona tab guide from activeTab + moreSubView. */
+export interface XonaActiveSubTabs {
+  attendanceSubTab?: 'attendance' | 'overtime';
+  expensesSubTab?: 'expenses' | 'loans';
+  calculatorLawSubTab?: 'calculators' | 'law';
+  alarmReminderSubTab?: 'alarm' | 'reminders';
+  contactsFactorySubTab?: 'contacts' | 'factory';
+}
+
+/** Resolves the exact Xona guide from activeTab + moreSubView + internal sub-tabs. */
 export function resolveActiveXonaGuide(
   activeTab: NavTab | string,
-  moreSubView?: MoreSubView | string
+  moreSubView?: MoreSubView | string,
+  subTabs?: XonaActiveSubTabs
 ): XonaTabGuide {
+  const findGuide = (id: string) => XONA_TAB_GUIDES.find((g) => g.id === id);
+
+  // Top-level sub-tabs
+  if (activeTab === 'attendance' && subTabs?.attendanceSubTab === 'overtime') {
+    const ot = findGuide('overtime');
+    if (ot) return ot;
+  }
+  if (activeTab === 'expenses' && subTabs?.expensesSubTab === 'loans') {
+    const loans = findGuide('personal_loans');
+    if (loans) return loans;
+  }
+
+  // More sub-views (each sub-tab resolves distinctly — no merged fallbacks)
   if (activeTab === 'more' && moreSubView) {
+    if (moreSubView === 'calculator' && subTabs?.calculatorLawSubTab === 'law') {
+      const law = findGuide('law');
+      if (law) return law;
+    }
+    if (moreSubView === 'alarm' && subTabs?.alarmReminderSubTab === 'reminders') {
+      const rem = findGuide('reminders');
+      if (rem) return rem;
+    }
+    if (moreSubView === 'contacts' && subTabs?.contactsFactorySubTab === 'factory') {
+      const fac = findGuide('factory');
+      if (fac) return fac;
+    }
+    if (moreSubView === 'factory' && subTabs?.contactsFactorySubTab === 'contacts') {
+      const con = findGuide('contacts');
+      if (con) return con;
+    }
+
     const subMap: Record<string, string> = {
       personal_loans: 'personal_loans',
       calculator: 'calculator',
+      law: 'law',
       documents: 'documents',
       reports: 'reports',
       subscriptions: 'subscriptions',
       contacts: 'contacts',
       factory: 'factory',
       alarm: 'alarm',
-      reminders: 'alarm',
+      reminders: 'reminders',
       support: 'support',
-      announcements: 'support',
+      announcements: 'announcements',
       profile: 'profile',
-      settings: 'profile',
+      settings: 'settings',
       finance: 'expenses',
       salary: 'salary',
       menu: 'more',
     };
     const mappedId = subMap[moreSubView];
-    const match = XONA_TAB_GUIDES.find((g) => g.id === mappedId);
+    const match = mappedId ? findGuide(mappedId) : undefined;
     if (match) return match;
   }
 
-  const direct = XONA_TAB_GUIDES.find((g) => g.id === activeTab);
+  const direct = findGuide(activeTab);
   return direct || XONA_TAB_GUIDES[0];
 }
 
@@ -672,13 +800,23 @@ export function answerXonaFromInAppGuide(params: {
   question: string;
   activeTab: NavTab | string;
   moreSubView?: MoreSubView | string;
+  subTabs?: XonaActiveSubTabs;
+  isSubscriptionFormVisible?: boolean;
   lang: 'bn' | 'en';
   adminNote?: string;
 }): { reply: string; matchedTabId: string | null; isUnknown: boolean } {
-  const { question, activeTab, moreSubView, lang, adminNote } = params;
+  const {
+    question,
+    activeTab,
+    moreSubView,
+    subTabs,
+    isSubscriptionFormVisible = false,
+    lang,
+    adminNote,
+  } = params;
   const q = normalizeBanglishForIntent(String(question || '').trim()).toLowerCase();
   const detailed = isXonaDetailedRequest(question);
-  const activeGuide = resolveActiveXonaGuide(activeTab, moreSubView);
+  const activeGuide = resolveActiveXonaGuide(activeTab, moreSubView, subTabs);
 
   if (!q) {
     return {
@@ -714,13 +852,71 @@ export function answerXonaFromInAppGuide(params: {
     };
   }
 
-  // Specific verified FAQ answers
+  // Security guardrail: never teach bypassing security rules or reveal admin secrets
+  if (
+    /(firestore\s*rules?|security\s*rules?\s*(বাইপাস|ভাঙ|bypass|break)|অ্যাডমিন\s*(সিক্রেট|পাসওয়ার্ড|কী|key|secret)|admin\s*(secret|password|key|token)|api\s*key\s*(দাও|দেখাও|show|give)|অন্য\s*ইউজারের\s*ডেটা|হ্যাক|bypass\s*auth)/i.test(
+      q
+    )
+  ) {
+    return {
+      reply:
+        lang === 'bn'
+          ? 'দুঃখিত, আমি সিকিউরিটি রুল ভাঙা, অন্য ব্যবহারকারীর ব্যক্তিগত ডেটা দেখা, বা অ্যাডমিন সিক্রেট/API কী সংক্রান্ত কোনো তথ্য দিতে পারি না।'
+          : 'Sorry, I cannot help bypass security rules, access other users’ data, or share admin secrets or API keys.',
+      matchedTabId: 'settings',
+      isUnknown: false,
+    };
+  }
+
+  // On-screen truth: "জোনা দিয়ে যোগ" badge source vs other badges
+  if (
+    q.includes('জোনা ব্যাজ') ||
+    q.includes('জোনা দিয়ে যোগ') ||
+    q.includes('xona badge') ||
+    q.includes('added via xona') ||
+    (q.includes('ব্যাজ') && (q.includes('মানে') || q.includes('কেন') || q.includes('কোথা') || q.includes('কী') || q.includes('কি')))
+  ) {
+    return {
+      reply:
+        lang === 'bn'
+          ? '"জোনা দিয়ে যোগ" ব্যাজটি কেবল সেই রেকর্ডগুলোতে দেখায় যেগুলো জোনা চ্যাট বা ভয়েস দিয়ে যোগ বা আপডেট করা হয়েছে। এটি হাজিরার উপস্থিত/অনুপস্থিত/দেরি/ছুটি স্ট্যাটাস ব্যাজ, হাজিরা বোনাস, বা পেইড সাবস্ক্রিপশন ব্যাজ থেকে সম্পূর্ণ আলাদা।'
+          : 'The "Added via Xona" badge appears ONLY on records created or updated through Xona. It is distinct from attendance status badges, attendance bonus eligibility, or paid subscription badges.',
+      matchedTabId: 'profile',
+      isUnknown: false,
+    };
+  }
+
+  // Specific verified FAQ answers — conditional on-screen truth for Subscription / TrxID
+  if (
+    q.includes('এখন কি অ্যাপ ফ্রি') ||
+    q.includes('ফ্রি নাকি পেইড') ||
+    q.includes('free right now') ||
+    q.includes('is the app free')
+  ) {
+    return {
+      reply:
+        lang === 'bn'
+          ? isSubscriptionFormVisible
+            ? 'বর্তমানে স্ক্রিনে পেইড প্ল্যান চালু আছে; ফ্রি সুবিধাগুলো ব্যবহার করতে পারবেন এবং কোনো পেইড প্ল্যান নিলে কেবল দেখানো পেমেন্ট ফর্মেই TrxID জমা দেবেন।'
+            : 'এখন অ্যাপের সব সুবিধা সবার জন্য ফ্রি — স্ক্রিনে কোনো পেমেন্ট বা TrxID ফর্ম চালু নেই।'
+          : isSubscriptionFormVisible
+          ? 'Paid plans are currently live on screen; you can keep using free features, or pay via the visible checkout form only if upgrading.'
+          : 'The app is currently free for everyone — there is no payment or TrxID form active on screen.',
+      matchedTabId: 'subscriptions',
+      isUnknown: false,
+    };
+  }
+
   if (q.includes('trxid') || (q.includes('চালু') && q.includes('প্ল্যান'))) {
     return {
       reply:
         lang === 'bn'
-          ? 'না, শুধু TrxID জমা দিলেই প্ল্যান সক্রিয় হয় না। জমা দেওয়ার পর অবস্থা "যাচাই চলছে" দেখাবে। PayVerify ওয়েবহুক থেকে সার্ভার যাচাই সফল হলেই প্ল্যান সক্রিয় হবে ও রসিদ ডাউনলোড করা যাবে।'
-          : 'No. Submitting a TrxID alone only sets status to Pending Verification. The plan activates only after verified server webhook confirmation.',
+          ? isSubscriptionFormVisible
+            ? 'না, শুধু TrxID জমা দিলেই প্ল্যান সক্রিয় হয় না। জমা দেওয়ার পর অবস্থা "যাচাই চলছে" দেখাবে। PayVerify ওয়েবহুক থেকে সার্ভার যাচাই সফল হলেই প্ল্যান সক্রিয় হবে ও রসিদ ডাউনলোড করা যাবে।'
+            : 'বর্তমানে সাবস্ক্রিপশন বন্ধ থাকায় বা পেমেন্ট ফর্ম চালু না থাকায় স্ক্রিনে কোনো TrxID ফর্ম দেখায় না — এখন সব সুবিধা ফ্রি। ভবিষ্যতে পেইড ফর্ম চালু হলে TrxID জমা দেওয়ার পর সার্ভার যাচাই নিশ্চিত হলেই প্ল্যান সক্রিয় হবে।'
+          : isSubscriptionFormVisible
+          ? 'No. Submitting a TrxID alone only sets status to Pending Verification. The plan activates only after verified server webhook confirmation.'
+          : 'No TrxID form is currently active on screen — all features are free right now. When paid checkout is enabled, a submitted TrxID stays Pending Verification until server confirmation.',
       matchedTabId: 'subscriptions',
       isUnknown: false,
     };
@@ -1673,7 +1869,7 @@ export function isXonaGeneralKnowledgeQuestion(question: string): boolean {
   // Direct OT legal rate / multiplier ("ওভারটাইমের হার কত গুণ?", "ওটি হার কত?", etc.)
   if (isOvertimeDoubleRateLawQuestion(q)) return true;
   const asksLawOrRuleExplicit =
-    /(আইন|নিয়ম|নিয়ম|বিধি|ধারা|গেজেট|সূত্র|ফর্মুলা|ন্যূনতম\s*মজুরি|সর্বনিম্ন\s*মজুরি|ন্যূনতম\s*বেতন|সর্বনিম্ন\s*বেতন|মাতৃত্বকালীন|গ্র্যাচুইটি|গ্রাচুইটি|অর্জিত\s*ছুটি|নৈমিত্তিক\s*ছুটি|অসুস্থ\s*ছুটি|উৎসব\s*ছুটি|উৎসব\s*বোনাস|ঈদ\s*বোনাস|সাপ্তাহিক\s*ছুটি|ওভারটাইম(?:ের)?\s*(?:রেট|হার)|ওটি(?:র)?\s*(?:রেট|হার)|ওভারটাইম(?:ের)?\s*কত\s*গুণ|ওভারটাইম\s*কত\s*টাকা|ওভারটাইমের\s*আইন|ওটি\s*আইন|দ্বিগুণ|অনুপস্থিতি\s*কর্তন|হেল্পলাইন|অ্যাডমিন\s*নোট|minimum\s*wage|labour\s*law|labor\s*law|festival\s*bonus|eid\s*bonus|weekly\s*holiday|earned\s*leave|casual\s*leave|sick\s*leave|maternity|gratuity|formula|ot\s*rate|ot\s*law|overtime\s*rate|overtime\s*law|double\s*rate|rule\s*\d+|sec\s*\d+)/.test(
+    /(আইন|নিয়ম|নিয়ম|বিধি|ধারা|গেজেট|সূত্র|ফর্মুলা|ন্যূনতম\s*মজুরি|সর্বনিম্ন\s*মজুরি|ন্যূনতম\s*বেতন|সর্বনিম্ন\s*বেতন|মাতৃত্বকালীন|গ্র্যাচুইটি|গ্রাচুইটি|অর্জিত\s*ছুটি|নৈমিত্তিক\s*ছুটি|অসুস্থ\s*ছুটি|উৎসব\s*ছুটি|উৎসব\s*বোনাস|ঈদ\s*বোনাস|সাপ্তাহিক\s*ছুটি|ওভারটাইম(?:ের)?\s*(?:রেট|হার)|ওটি(?:র)?\s*(?:রেট|হার)|ওভারটাইম(?:ের)?\s*কত\s*গুণ|ওভারটাইম\s*কত\s*টাকা|ওভারটাইমের\s*আইন|ওটি\s*আইন|দ্বিগুণ|অনুপস্থিতি\s*কর্তন|হেল্পলাইন|অ্যাডমিন\s*নোট|জোনা\s*ব্যাজ|জোনা\s*দিয়ে\s*যোগ|এখন\s*কি\s*অ্যাপ\s*ফ্রি|ফ্রি\s*নাকি\s*পেইড|trxid|firestore\s*rules?|security\s*rules?|অ্যাডমিন\s*(?:সিক্রেট|পাসওয়ার্ড|কী)|admin\s*(?:secret|password|key|token)|minimum\s*wage|labour\s*law|labor\s*law|festival\s*bonus|eid\s*bonus|weekly\s*holiday|earned\s*leave|casual\s*leave|sick\s*leave|maternity|gratuity|formula|ot\s*rate|ot\s*law|overtime\s*rate|overtime\s*law|double\s*rate|xona\s*badge|added\s*via\s*xona|free\s*right\s*now|is\s*the\s*app\s*free|rule\s*\d+|sec\s*\d+)/.test(
       q
     );
   if (asksLawOrRuleExplicit) {
@@ -1703,6 +1899,7 @@ export function resolveGuideNavTarget(
 ): {
   tab: NavTab;
   sub?: MoreSubView;
+  subTabHint?: 'calculators' | 'law' | 'alarm' | 'reminders' | 'contacts' | 'factory';
   labelBn: string;
   labelEn: string;
 } | undefined {
@@ -1725,7 +1922,9 @@ export function resolveGuideNavTarget(
     case 'personal_loans':
       return { tab: 'expenses', sub: 'personal_loans', labelBn: guide.labelBn, labelEn: guide.labelEn };
     case 'calculator':
-      return { tab: 'more', sub: 'calculator', labelBn: guide.labelBn, labelEn: guide.labelEn };
+      return { tab: 'more', sub: 'calculator', subTabHint: 'calculators', labelBn: guide.labelBn, labelEn: guide.labelEn };
+    case 'law':
+      return { tab: 'more', sub: 'calculator', subTabHint: 'law', labelBn: guide.labelBn, labelEn: guide.labelEn };
     case 'documents':
       return { tab: 'more', sub: 'documents', labelBn: guide.labelBn, labelEn: guide.labelEn };
     case 'reports':
@@ -1733,15 +1932,21 @@ export function resolveGuideNavTarget(
     case 'subscriptions':
       return { tab: 'more', sub: 'subscriptions', labelBn: guide.labelBn, labelEn: guide.labelEn };
     case 'contacts':
-      return { tab: 'more', sub: 'contacts', labelBn: guide.labelBn, labelEn: guide.labelEn };
+      return { tab: 'more', sub: 'contacts', subTabHint: 'contacts', labelBn: guide.labelBn, labelEn: guide.labelEn };
     case 'factory':
-      return { tab: 'more', sub: 'factory', labelBn: guide.labelBn, labelEn: guide.labelEn };
+      return { tab: 'more', sub: 'factory', subTabHint: 'factory', labelBn: guide.labelBn, labelEn: guide.labelEn };
     case 'alarm':
-      return { tab: 'more', sub: 'alarm', labelBn: guide.labelBn, labelEn: guide.labelEn };
+      return { tab: 'more', sub: 'alarm', subTabHint: 'alarm', labelBn: guide.labelBn, labelEn: guide.labelEn };
+    case 'reminders':
+      return { tab: 'more', sub: 'alarm', subTabHint: 'reminders', labelBn: guide.labelBn, labelEn: guide.labelEn };
     case 'support':
       return { tab: 'more', sub: 'support', labelBn: guide.labelBn, labelEn: guide.labelEn };
+    case 'announcements':
+      return { tab: 'more', sub: 'announcements', labelBn: guide.labelBn, labelEn: guide.labelEn };
     case 'profile':
       return { tab: 'more', sub: 'profile', labelBn: guide.labelBn, labelEn: guide.labelEn };
+    case 'settings':
+      return { tab: 'more', sub: 'settings', labelBn: guide.labelBn, labelEn: guide.labelEn };
     default:
       return undefined;
   }

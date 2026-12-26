@@ -28,8 +28,10 @@ import {
   getDefaultDateForMonth,
   isFutureDate,
   parseBengaliVoiceEntryLocal,
+  roundCurrency,
 } from '../utils/calculations';
 import { formatDateSlashDMY } from '../utils/i18n';
+import { buildDuplicateOtReminderText, formatExactHours } from '../utils/xonaActions';
 import { DateInputDMY } from './DateInputDMY';
 
 interface VoiceEntryModalProps {
@@ -90,6 +92,7 @@ export const VoiceEntryModal: React.FC<VoiceEntryModalProps> = ({
 }) => {
   const {
     profile,
+    overtime,
     selectedMonth,
     todayISO,
     lang,
@@ -350,7 +353,23 @@ export const VoiceEntryModal: React.FC<VoiceEntryModalProps> = ({
     (proposal.entryType === 'overtime' || proposal.entryType === 'attendance') &&
     isFutureDate(proposal.date, todayISO);
 
-  const handleConfirmSave = async () => {
+  const existingDuplicateOtForProposal =
+    proposal && proposal.entryType === 'overtime'
+      ? overtime.find((o) => o.date === proposal.date) || null
+      : null;
+  const requestedProposalOtHours =
+    proposal && proposal.entryType === 'overtime'
+      ? proposal.amountOrHours > 0
+        ? roundCurrency(proposal.amountOrHours)
+        : 2
+      : 0;
+  const combinedDupOtHours = existingDuplicateOtForProposal
+    ? roundCurrency(existingDuplicateOtForProposal.approvedHours + requestedProposalOtHours)
+    : 0;
+  const canAddDupOtHours =
+    Boolean(existingDuplicateOtForProposal) && combinedDupOtHours > 0 && combinedDupOtHours <= 16;
+
+  const handleConfirmSave = async (dupMode?: 'replace' | 'add') => {
     if (!proposal) return;
 
     if (isFutureBlockedForProposal) {
@@ -365,7 +384,21 @@ export const VoiceEntryModal: React.FC<VoiceEntryModalProps> = ({
     const month = proposal.date.slice(0, 7);
 
     if (proposal.entryType === 'overtime') {
-      const hours = proposal.amountOrHours > 0 ? proposal.amountOrHours : 2;
+      if (existingDuplicateOtForProposal && !dupMode) {
+        return;
+      }
+      if (dupMode === 'add' && !canAddDupOtHours) {
+        setSpeechError(
+          lang === 'bn'
+            ? `যোগ করলে ${formatExactHours(combinedDupOtHours, 'bn')} হবে (সর্বোচ্চ ১৬ ঘণ্টা) — বদলান বা রাখুন বেছে নিন।`
+            : `Adding would reach ${formatExactHours(combinedDupOtHours, 'en')} (max 16h) — choose Replace or Keep.`
+        );
+        return;
+      }
+      const hours =
+        dupMode === 'add' && existingDuplicateOtForProposal
+          ? combinedDupOtHours
+          : requestedProposalOtHours;
       const wageBase =
         profile.otWageBase === 'gross' ? profile.grossSalary : profile.basicSalary;
       const customRate =
@@ -377,25 +410,39 @@ export const VoiceEntryModal: React.FC<VoiceEntryModalProps> = ({
         hours,
         customRate
       );
-      await saveOvertime({
-        date: proposal.date,
-        month,
-        startTime: '17:00',
-        endTime: `${17 + Math.min(6, Math.round(hours))}:00`,
-        breakMinutes: 0,
-        totalMinutes: Math.round(hours * 60),
-        approvedHours: hours,
-        basicSalarySnapshot: wageBase,
-        divisorSnapshot: profile.otDivisor,
-        multiplierSnapshot: profile.otMultiplier,
-        hourlyRateSnapshot: hourlyRate,
-        estimatedEarnings,
-        notes: proposal.notes,
-      });
+      const savedOt = await saveOvertime(
+        {
+          date: proposal.date,
+          month,
+          startTime: '17:00',
+          endTime: `${17 + Math.min(6, Math.round(hours))}:00`,
+          breakMinutes: 0,
+          totalMinutes: Math.round(hours * 60),
+          approvedHours: hours,
+          basicSalarySnapshot: wageBase,
+          divisorSnapshot: profile.otDivisor,
+          multiplierSnapshot: profile.otMultiplier,
+          hourlyRateSnapshot: hourlyRate,
+          estimatedEarnings,
+          notes:
+            dupMode === 'add'
+              ? `${formatExactHours(hours, 'bn')} ওভারটাইম`
+              : proposal.notes,
+        },
+        existingDuplicateOtForProposal?.id
+      );
+      if (!savedOt) {
+        setSpeechError(
+          lang === 'bn'
+            ? 'দুঃখিত, এই ওভারটাইম সংরক্ষণ করা যায়নি। তারিখ বা প্রোফাইল যাচাই করুন।'
+            : 'Could not save this overtime entry. Please check date and profile.'
+        );
+        return;
+      }
       onSuccessToast(
         lang === 'bn'
-          ? `${formatDateSlashDMY(proposal.date, 'bn')} তারিখে ${formatNumber(hours, 'bn', 1)} ঘণ্টা ওভারটাইম সংরক্ষিত হয়েছে`
-          : `Saved ${hours}h overtime entry`
+          ? `${formatDateSlashDMY(savedOt.date, 'bn')} তারিখে ${formatNumber(savedOt.approvedHours, 'bn', 1)} ঘণ্টা ওভারটাইম সংরক্ষিত হয়েছে`
+          : `Saved ${savedOt.approvedHours}h overtime entry`
       );
     } else if (proposal.entryType === 'payment') {
       const validMethods: PaymentMethod[] = ['cash', 'bkash', 'nagad', 'rocket', 'bank'];
@@ -900,6 +947,64 @@ export const VoiceEntryModal: React.FC<VoiceEntryModalProps> = ({
               />
             </div>
 
+            {existingDuplicateOtForProposal && !isFutureBlockedForProposal && (
+              <div
+                data-testid="voice-ot-dup-card"
+                className="px-3 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 space-y-2"
+              >
+                <p className="text-xs font-bold text-amber-950 dark:text-amber-100 leading-snug">
+                  {buildDuplicateOtReminderText(
+                    proposal.date,
+                    todayISO,
+                    existingDuplicateOtForProposal.approvedHours,
+                    lang
+                  )}
+                </p>
+                {!canAddDupOtHours && (
+                  <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                    {lang === 'bn'
+                      ? `যোগ করলে ${formatExactHours(combinedDupOtHours, 'bn')} হবে (সর্বোচ্চ ১৬ ঘণ্টা)।`
+                      : `Adding would reach ${formatExactHours(combinedDupOtHours, 'en')} (max 16h).`}
+                  </p>
+                )}
+                <div className="grid grid-cols-3 gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="voice-ot-dup-replace-btn"
+                    onClick={() => void handleConfirmSave('replace')}
+                    className="min-h-[42px] px-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                  >
+                    {lang === 'bn' ? 'বদলান' : 'Replace'}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="voice-ot-dup-add-btn"
+                    disabled={!canAddDupOtHours}
+                    onClick={() => void handleConfirmSave('add')}
+                    className="min-h-[42px] px-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-400 dark:border-emerald-700 text-emerald-900 dark:text-emerald-200 text-xs font-bold disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
+                  >
+                    {lang === 'bn' ? 'যোগ করুন' : 'Add'}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="voice-ot-dup-keep-btn"
+                    onClick={() => {
+                      const keptHrs = existingDuplicateOtForProposal.approvedHours;
+                      setProposal(null);
+                      onSuccessToast(
+                        lang === 'bn'
+                          ? `আগের ${formatExactHours(keptHrs, 'bn')} OT ঠিক রাখা হয়েছে।`
+                          : `Kept existing ${formatExactHours(keptHrs, 'en')} OT unchanged.`
+                      );
+                    }}
+                    className="min-h-[42px] px-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-800 dark:text-slate-100 text-xs font-bold cursor-pointer whitespace-nowrap"
+                  >
+                    {lang === 'bn' ? 'রাখুন' : 'Keep'}
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="flex items-center justify-between gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
               <button
                 type="button"
@@ -913,16 +1018,18 @@ export const VoiceEntryModal: React.FC<VoiceEntryModalProps> = ({
                 <RotateCcw className="w-3.5 h-3.5" />
                 <span>{lang === 'bn' ? 'আবার বলুন' : 'Speak Again'}</span>
               </button>
-              <button
-                type="button"
-                data-testid="voice-confirm-save-btn"
-                disabled={Boolean(isFutureBlockedForProposal)}
-                onClick={handleConfirmSave}
-                className="min-h-[44px] px-5 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-45 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap transition-colors"
-              >
-                <Check className="w-4 h-4" />
-                <span>{lang === 'bn' ? 'সংরক্ষণ করুন' : 'Save'}</span>
-              </button>
+              {!existingDuplicateOtForProposal && (
+                <button
+                  type="button"
+                  data-testid="voice-confirm-save-btn"
+                  disabled={Boolean(isFutureBlockedForProposal)}
+                  onClick={() => void handleConfirmSave()}
+                  className="min-h-[44px] px-5 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-45 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap transition-colors"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>{lang === 'bn' ? 'সংরক্ষণ করুন' : 'Save'}</span>
+                </button>
+              )}
             </div>
           </div>
         )}
