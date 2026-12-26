@@ -398,7 +398,7 @@ const StructuredBlockView: React.FC<{ block: XonaRichBlock; index: number }> = (
                   </span>
                 )}
                 {block.centerValue && (
-                  <span className="text-[11px] font-extrabold text-[#064E3B] dark:text-emerald-300 tabular-nums leading-tight mt-0.5 truncate max-w-[54px]">
+                  <span className="text-[10.5px] font-extrabold text-[#064E3B] dark:text-emerald-300 tabular-nums leading-tight mt-0.5 whitespace-nowrap">
                     {block.centerValue}
                   </span>
                 )}
@@ -451,11 +451,11 @@ const StructuredBlockView: React.FC<{ block: XonaRichBlock; index: number }> = (
         style={{ gridTemplateColumns: `repeat(${Math.max(1, Math.min(block.items.length, 5))}, minmax(0, 1fr))` }}
       >
         {block.items.slice(0, 5).map((item, ii) => {
-          const pct = Math.max(8, Math.min(100, Math.round(item.percent)));
+          const pct = Number(item.value) <= 0 ? 0 : Math.max(8, Math.min(100, Math.round(item.percent)));
           const barClass = CHART_TONE_BAR[item.tone || 'emerald'];
           return (
             <div key={`bc-${index}-${ii}`} className="flex flex-col items-center min-w-0">
-              <span className="text-[10.5px] font-extrabold text-slate-800 dark:text-slate-100 tabular-nums truncate max-w-full mb-1">
+              <span className="text-[10px] font-extrabold text-slate-800 dark:text-slate-100 tabular-nums whitespace-nowrap mb-1">
                 {item.valueLabel}
               </span>
               <div className="w-full max-w-[36px] h-[64px] rounded-xl bg-slate-200/70 dark:bg-slate-800 flex items-end justify-center p-1 overflow-hidden">

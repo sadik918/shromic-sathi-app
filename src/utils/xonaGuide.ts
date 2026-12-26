@@ -765,7 +765,6 @@ export function answerXonaFromInAppGuide(params: {
 
   // Never guess numeric wage/legal/medical/political questions outside the app guide
   const outOfScopeHints = [
-    'ন্যূনতম মজুরি কত',
     'সরকারি বেতন কত',
     'টাকা কত পাবো',
     'আবহাওয়া',
@@ -1638,6 +1637,44 @@ export function isXonaGuideQuestion(question: string): boolean {
   return /(কীভাবে|কিভাবে|কী\s*করে|কি\s*করে|কেমনে|বুঝিয়ে|বুঝিয়ে|বুঝাও|শেখাও|শিখাও|কী\s*করব|কি\s*করব|কী\s*কাজ|কি\s*কাজ|কাজ\s*করব|ব্যবহার|জানতে\s*চাই|ব্যাখ্যা|গাইড|কী\s*হয়|কি\s*হয়|কী\s*হয়|কি\s*হয়|সম্পর্কে|অ্যাপে\s*(?:কী|কি)\s*(?:কী|কি)|এই\s*(?:পাতায়|পাতায়|ট্যাবে|tab-?এ)\s*(?:কী|কি)|(?:tab|ট্যাব|পেজ|page)\s*(?:কী|কি)|how\s*to|how\s*do|how\s*can|how\s*does|what\s*(?:is|does|can)|explain|tutorial|guide)/.test(
     q
   );
+}
+
+/**
+ * True when a user asks a general law/rule/wage/bonus/leave/formula/Friday knowledge question
+ * (NEVER creates an entry card, NEVER deflects to personal saved data).
+ * Leaves personal data queries ("আমার বেতন কত?", "এই মাসে আমার ওটি কত?") returning false.
+ */
+export function isXonaGeneralKnowledgeQuestion(question: string): boolean {
+  const q = normalizeBanglishForIntent(String(question || '').trim()).toLowerCase();
+  if (!q) return false;
+  // Weather/sports/etc. stay out of scope
+  if (/(আবহাওয়া|weather|ক্রিকেট|cricket|রাজনীতি|ডাক্তার|ওষুধ)/.test(q)) return false;
+  // Explicit navigation commands (e.g. "শ্রম আইন খোলো") belong to navigate intent, not knowledge answer
+  if (
+    /(খোলো|খুলো|খুলে\s*দাও|যাও|ওপেন\s*কর|\bopen\b|\bgo\s+to\b|\bnavigate\b)/.test(q) &&
+    !/(\?|কী|কি(?:\s|$)|কেন|কত|কয়দিন|কয়দিন|কোন\s*দিন|নিয়ম|নিয়ম|সূত্র)/.test(q)
+  ) {
+    return false;
+  }
+  // Personal saved-data statements or queries belong to data query / entry flow
+  const hasPersonalScope =
+    /(আমার|আমি|এই\s*মাসে|চলতি\s*মাসে|গত\s*মাসে|আজকে|আজ|গতকাল|কালকে|পেয়েছি|পেয়েছি|দিলাম|দিয়েছি|দিয়েছি|করেছি|করলাম|নিয়েছি|নিয়েছি|ছিলাম|my\s+|i\s+took|i\s+worked|this\s+month|last\s+month|today\s+i|yesterday\s+i)/.test(
+      q
+    );
+  const asksLawOrRuleExplicit =
+    /(আইন|নিয়ম|নিয়ম|বিধি|ধারা|গেজেট|সূত্র|ফর্মুলা|ন্যূনতম\s*মজুরি|সর্বনিম্ন\s*মজুরি|ন্যূনতম\s*বেতন|সর্বনিম্ন\s*বেতন|মাতৃত্বকালীন|গ্র্যাচুইটি|গ্রাচুইটি|অর্জিত\s*ছুটি|নৈমিত্তিক\s*ছুটি|অসুস্থ\s*ছুটি|উৎসব\s*ছুটি|উৎসব\s*বোনাস|ঈদ\s*বোনাস|সাপ্তাহিক\s*ছুটি|ওভারটাইম\s*রেট|ওটি\s*রেট|অনুপস্থিতি\s*কর্তন|হেল্পলাইন|অ্যাডমিন\s*নোট|minimum\s*wage|labour\s*law|labor\s*law|festival\s*bonus|eid\s*bonus|weekly\s*holiday|earned\s*leave|casual\s*leave|sick\s*leave|maternity|gratuity|formula|ot\s*rate|rule\s*\d+|sec\s*\d+)/.test(
+      q
+    );
+  if (asksLawOrRuleExplicit) {
+    // Allow even if user says "আমার কারখানায় ন্যূনতম মজুরি কত?" only if NOT asking own monthly total
+    const asksOwnMonthlyTotal =
+      /(এই\s*মাসে|গত\s*মাসে|চলতি\s*মাসে|আজকের?)\s*(আমার\s*)?(ওভারটাইম|ওটি|খরচ|হাজিরা|বেতন|আয়|আয়)\s*(কত|দেখাও)/.test(q);
+    if (!asksOwnMonthlyTotal) return true;
+  }
+  if (!hasPersonalScope && /(কয়দিন|কতদিন|কোন\s*দিন|কেন\s|how\s*many\s*days|why\s)/.test(q) && /(ছুটি|বোনাস|ওভারটাইম|ওটি|বেতন|শুক্রবার|leave|bonus|friday|overtime|salary)/.test(q)) {
+    return true;
+  }
+  return false;
 }
 
 /** Rejects short navigation stubs such as "Opened Attendance." so they are never treated or cached as guide answers. */
@@ -2708,7 +2745,7 @@ export function buildXonaBanglaFallback(
   if (/(কীভাবে|কিভাবে|কাজ|ব্যবহার|শেখাও|বুঝাও)/.test(q)) {
     return `${guide.labelBn} পাতায় ${guide.whatIsBn}\nআরও ধাপ জানতে "বিস্তারিত বলো" লিখুন।`;
   }
-  return 'হ্যাঁ, শুনছি! এখন একটু ব্যস্ত থাকায় বিস্তারিত উত্তর আসতে দেরি হচ্ছে — প্রশ্নটি আরেকবার ছোট করে লিখলে অথবা হাজিরা, ওভারটাইম, বেতন বা বাজারের হিসাব জানতে চাইলে এখনই সাহায্য করতে পারবো।';
+  return 'হ্যাঁ, শুনছি! আপনার প্রশ্নটি এই মুহূর্তে পুরোপুরি আনতে পারিনি — আরেকবার ছোট করে লিখলে অথবা হাজিরা, ওভারটাইম, বেতন, শ্রম আইন বা বাজারের হিসাব জানতে চাইলে এখনই স্পষ্ট উত্তর দিতে পারবো।';
 }
 
 /**

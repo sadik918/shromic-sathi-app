@@ -80,6 +80,7 @@ import {
   isRawXonaTechError,
   isXonaBnVoiceNoteDismissed,
   isXonaDetailedRequest,
+  isXonaGeneralKnowledgeQuestion,
   isXonaGuideQuestion,
   isXonaNavStubReply,
   isXonaUnintelligibleInput,
@@ -876,6 +877,11 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       const preferredName = readXonaAdminDeviceVoice() || undefined;
 
       setSpeakingMsgId(msgId);
+      const safetyResetTimer = window.setTimeout(() => {
+        if (ttsSessionRef.current === sessionToken) {
+          setSpeakingMsgId((prev) => (prev === msgId ? null : prev));
+        }
+      }, 40_000);
       void playXonaSpeechWithFallback({
         text,
         lang: targetLang,
@@ -887,13 +893,14 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         signal: controller.signal,
         bypassWorkerCooldown: true,
         onAudioStart: () => {
-          if (ttsSessionRef.current === sessionToken) {
+          if (ttsSessionRef.current === sessionToken && !controller.signal.aborted) {
             setSpeakingMsgId(msgId);
             setShowBnVoiceNote(false);
           }
         },
         onMissingBnVoiceTextOnly: triggerBnVoiceNoteOnce,
       }).finally(() => {
+        window.clearTimeout(safetyResetTimer);
         if (ttsAbortRef.current === controller) {
           ttsAbortRef.current = null;
         }
@@ -2156,8 +2163,9 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         return;
       }
 
-      // RULE 1 (HIGHEST PRIORITY): GUIDE / HOW-TO questions ALWAYS return built-in guide answers (cached + streamed).
-      const isGuideIntent = isXonaGuideQuestion(question);
+      // RULE 1 (HIGHEST PRIORITY): GUIDE / HOW-TO / GENERAL LAW-RULE questions ALWAYS return built-in pack answers (never entry card, never personal data deflect).
+      const isGuideIntent =
+        isXonaGuideQuestion(question) || isXonaGeneralKnowledgeQuestion(question);
       if (isGuideIntent) {
         setPendingClarification(null);
         setPendingProposal(null);
@@ -2583,7 +2591,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         if (isEnglishReplyToBanglaInput(out, replyLang)) {
           let regenerated = '';
           try {
-            const regenResp = await fetch(`${targetWorkerUrl}/xona/chat`, {
+            const regenResp = await fetch('/api/xona/chat', {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
@@ -2593,6 +2601,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                 message: `নিচের উত্তরটি সহজ, আন্তরিক ও ছোট বাংলায় (২-৩ লাইনে) লিখে দিন — ইংরেজি লিখবেন না:\n"${out.slice(0, 320)}"\nমূল প্রশ্ন: ${question.slice(0, 260)}`,
                 lang: 'bn',
                 strictBangla: true,
+                skipLocalGuide: true,
                 stream: false,
                 maxTokens,
                 max_output_tokens: maxTokens,

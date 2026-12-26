@@ -37,6 +37,7 @@ import {
 } from './calculations';
 import { formatDateWithWeekday, getWeekdayName } from './i18n';
 import {
+  isXonaGeneralKnowledgeQuestion,
   isXonaGuideQuestion,
   isXonaSmallTalkOrGreeting,
   normalizeBanglishForIntent,
@@ -951,6 +952,7 @@ function buildQueryResponse(
     /(কত|কয়দিন|কয়দিন|কতগুলো|কতটা|হিসাব\s*বল|কত\s*টাকা|কত\s*ঘণ্টা|কত\s*ঘন্টা|how\s*much|how\s*many|total\s*|balance)/.test(
       normalized
     );
+  if (isXonaGeneralKnowledgeQuestion(normalized)) return null;
   if (!isQuery) return null;
 
   const isTodayScope = /(আজকে|আজকের|আজ\b|today)/.test(normalized);
@@ -1011,16 +1013,19 @@ function buildQueryResponse(
     const prevTotalExp = roundCurrency(prevMonthExp.reduce((acc, e) => acc + (Number(e.amount) || 0), 0));
     const hasPrevData = prevMonthAtt.length > 0 || prevMonthOt.length > 0 || prevMonthExp.length > 0;
 
+    const estNetPay = salSummary ? roundCurrency(salSummary.totals.estimatedNetPayable) : 0;
+    const otEarnings = roundCurrency(otSum.monthlyEarnings);
+
     const overviewRows: string[][] = [
       ['উপস্থিত', `${toBengaliDigits(att.presentDays)} দিন`],
       ['অনুপস্থিত ও দেরি', `${toBengaliDigits(att.absentDays)} অনু · ${toBengaliDigits(att.lateDays)} দেরি`],
       [
         'ওভারটাইম',
-        `${formatExactHours(otSum.monthlyHours, 'bn')} (${formatBDT(otSum.monthlyEarnings, 'bn')})`,
+        `${formatExactHours(otSum.monthlyHours, 'bn')} (${formatBDT(otEarnings, 'bn')})`,
       ],
     ];
     if (salSummary) {
-      overviewRows.push(['আনুমানিক বেতন', formatBDT(salSummary.totals.estimatedNetPayable, 'bn')]);
+      overviewRows.push(['আনুমানিক বেতন', formatBDT(estNetPay, 'bn')]);
     }
     if (totalReceived > 0) {
       overviewRows.push(['বেতন প্রাপ্তি', formatBDT(totalReceived, 'bn')]);
@@ -1103,25 +1108,25 @@ function buildQueryResponse(
       valueLabel: string;
       tone: 'emerald' | 'teal' | 'amber' | 'sky' | 'rose';
     }> = [];
-    if (salSummary && salSummary.totals.estimatedNetPayable > 0) {
+    if (salSummary && estNetPay > 0) {
       moneyChartItems.push({
-        label: 'বেতন',
-        value: salSummary.totals.estimatedNetPayable,
-        valueLabel: formatBDT(salSummary.totals.estimatedNetPayable, 'bn'),
+        label: 'আনুমানিক বেতন',
+        value: estNetPay,
+        valueLabel: formatBDT(estNetPay, 'bn'),
         tone: 'emerald',
       });
     }
-    if (otSum.monthlyEarnings > 0) {
+    if (otEarnings > 0) {
       moneyChartItems.push({
         label: 'ওটি আয়',
-        value: otSum.monthlyEarnings,
-        valueLabel: formatBDT(otSum.monthlyEarnings, 'bn'),
+        value: otEarnings,
+        valueLabel: formatBDT(otEarnings, 'bn'),
         tone: 'teal',
       });
     }
     if (totalReceived > 0) {
       moneyChartItems.push({
-        label: 'প্রাপ্ত',
+        label: 'বেতন প্রাপ্তি',
         value: totalReceived,
         valueLabel: formatBDT(totalReceived, 'bn'),
         tone: 'sky',
@@ -1129,7 +1134,7 @@ function buildQueryResponse(
     }
     if (totalExp > 0) {
       moneyChartItems.push({
-        label: 'খরচ',
+        label: 'মোট খরচ',
         value: totalExp,
         valueLabel: formatBDT(totalExp, 'bn'),
         tone: 'amber',
@@ -1144,7 +1149,7 @@ function buildQueryResponse(
         title: `${monthLabelBn} — আয়, ওভারটাইম ও খরচ (বার চার্ট)`,
         items: moneyChartItems.map((it) => ({
           ...it,
-          percent: Math.max(8, Math.round((it.value / maxMoney) * 100)),
+          percent: it.value > 0 ? Math.max(8, Math.round((it.value / maxMoney) * 100)) : 0,
         })),
       });
     } else if (monthAtt.length > 0 || otSum.monthlyHours > 0) {
@@ -1199,20 +1204,37 @@ function buildQueryResponse(
         'sky',
         'rose',
       ];
-      const sorted = Array.from(catMap.entries())
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, 5);
+      const sortedAll = Array.from(catMap.entries()).sort((a, b) => b[1] - a[1]);
+      const donutEntries: Array<{ label: string; amt: number }> = [];
+      if (sortedAll.length <= 5) {
+        for (const [cat, amt] of sortedAll) {
+          donutEntries.push({ label: getExpenseCategoryLabel(cat, 'bn'), amt: roundCurrency(amt) });
+        }
+      } else {
+        for (const [cat, amt] of sortedAll.slice(0, 4)) {
+          donutEntries.push({ label: getExpenseCategoryLabel(cat, 'bn'), amt: roundCurrency(amt) });
+        }
+        const restSum = roundCurrency(sortedAll.slice(4).reduce((s, [, amt]) => s + amt, 0));
+        if (restSum > 0) {
+          const existingOther = donutEntries.find((entry) => entry.label === 'অন্যান্য');
+          if (existingOther) {
+            existingOther.amt = roundCurrency(existingOther.amt + restSum);
+          } else {
+            donutEntries.push({ label: 'অন্যান্য', amt: restSum });
+          }
+        }
+      }
       reportBlocks.push({
         type: 'mini_chart',
         variant: 'donut',
         title: 'খরচের খাতভিত্তিক চিত্র',
         centerLabel: 'মোট খরচ',
         centerValue: formatBDT(totalExp, 'bn'),
-        items: sorted.map(([cat, amt], idx) => ({
-          label: getExpenseCategoryLabel(cat, 'bn'),
-          value: amt,
-          valueLabel: formatBDT(amt, 'bn'),
-          percent: Math.round((amt / totalExp) * 100),
+        items: donutEntries.map((entry, idx) => ({
+          label: entry.label,
+          value: entry.amt,
+          valueLabel: formatBDT(entry.amt, 'bn'),
+          percent: Math.round((entry.amt / totalExp) * 100),
           tone: tones[idx % tones.length],
         })),
       });
@@ -1493,19 +1515,34 @@ function buildQueryResponse(
         'sky',
         'rose',
       ];
+      const sortedCats = Array.from(catMap.entries()).sort((a, b) => b[1] - a[1]);
+      const topCats = sortedCats.length > 5 ? sortedCats.slice(0, 4) : sortedCats;
+      const overflowAmt =
+        sortedCats.length > 5
+          ? roundCurrency(sortedCats.slice(4).reduce((acc, [, amt]) => acc + amt, 0))
+          : 0;
+      const chartEntries: Array<{ label: string; amt: number }> = topCats.map(([cat, amt]) => ({
+        label: getExpenseCategoryLabel(cat, 'bn'),
+        amt,
+      }));
+      if (overflowAmt > 0) {
+        const existingOther = chartEntries.find((entry) => entry.label === 'অন্যান্য');
+        if (existingOther) {
+          existingOther.amt = roundCurrency(existingOther.amt + overflowAmt);
+        } else {
+          chartEntries.push({ label: 'অন্যান্য', amt: overflowAmt });
+        }
+      }
       expBlocks.push({
         type: 'mini_chart',
         title: isTodayScope ? 'আজকের খরচের খাত' : `${monthLabelBn} — খরচের খাত`,
-        items: Array.from(catMap.entries())
-          .sort((a, b) => b[1] - a[1])
-          .slice(0, 5)
-          .map(([cat, amt], idx) => ({
-            label: getExpenseCategoryLabel(cat, 'bn'),
-            value: amt,
-            valueLabel: formatBDT(amt, 'bn'),
-            percent: Math.round((amt / total) * 100),
-            tone: tones[idx % tones.length],
-          })),
+        items: chartEntries.map(({ label, amt }, idx) => ({
+          label,
+          value: amt,
+          valueLabel: formatBDT(amt, 'bn'),
+          percent: total > 0 ? Math.round((amt / total) * 100) : 0,
+          tone: tones[idx % tones.length],
+        })),
       });
     }
 
@@ -1672,9 +1709,13 @@ export function parseXonaIntent(
 
   const normalized = normalizeBanglishForIntent(toEnglishDigits(text).toLowerCase().trim());
 
-  // RULE 1 (HIGHEST PRIORITY): GUIDE / HOW-TO questions and greetings/smalltalk
+  // RULE 1 (HIGHEST PRIORITY): GUIDE / HOW-TO / GENERAL LAW-RULE questions and greetings/smalltalk
   // ALWAYS route to built-in local answers (NEVER entry, clarification, or navigation).
-  if (isXonaGuideQuestion(normalized) || isXonaSmallTalkOrGreeting(text)) {
+  if (
+    isXonaGuideQuestion(normalized) ||
+    isXonaGeneralKnowledgeQuestion(normalized) ||
+    isXonaSmallTalkOrGreeting(text)
+  ) {
     return { type: 'none' };
   }
 
@@ -2177,15 +2218,40 @@ export function parseXonaIntent(
     };
   }
 
-  // 8. ATTENDANCE intent (ENTRY only if user states own fact or explicit attendance action — never bare questions)
+  // 8. ATTENDANCE intent (ENTRY only if user states own fact or explicit attendance action — NEVER questions!)
   if (/(হাজিরা|হাজির|উপস্থিত|অনুপস্থিত|দেরি|ছুটি|সাপ্তাহিক\s*ছুটি|সরকারি\s*ছুটি|attendance|present|absent|late|leave)/.test(normalized)) {
-    // If phrase ends with '?' and has no concrete attendance status fact, treat as guide/ambiguous — never entry!
-    const hasExplicitStatusFact =
-      /(অনুপস্থিত|absent|অ্যাবসেন্ট|দেরি|লেট|late|সরকারি\s*ছুটি|public\s*holiday|সাপ্তাহিক\s*ছুটি|weekly\s*holiday|ছুটি|leave|উপস্থিত|present|প্রেজেন্ট|ডিউটি\s*কর|(?:আজ(?:কে)?|গতকাল|কাল|আমি)\s*হাজির(?![\u0980-\u09FF])|হাজির\s*(?:আছি|ছিলাম|হয়েছি|হয়েছি|দিলাম|দিয়েছি|দিয়েছি|দিছি))/.test(
+    const looksLikeQuestion =
+      /\?/.test(normalized) ||
+      /(কী|কি(?:\s|$|\?)|কেন|কয়দিন|কয়দিন|কতদিন|কোন\s*দিন|কবে|কত\b|আইন|নিয়ম|নিয়ম|বিধি|ধারা|সূত্র|tab|ট্যাব|পেজ|page|\bwhy\b|\bwhat\b|\bwhen\b|how\s*many|\blaw\b|\brule\b)/.test(
         normalized
       );
-    if (!hasExplicitStatusFact && (/\?/.test(normalized) || /(tab|ট্যাব|পেজ|page)/.test(normalized))) {
-      return { type: 'none' };
+    const hasPersonalFactVerb =
+      /(নিয়েছি|নিয়েছি|নিলাম|নিয়েছিলাম|নিয়েছিলাম|দিয়েছি|দিয়েছি|দিলাম|দিছি|করেছি|করলাম|হয়েছি|হয়েছি|ছিলাম|আছি|ছিল|মার্ক|সেভ|লিখ|যোগ\s*কর|mark\s+me|i\s+took|i\s+was|i\s+am\s+(?:present|absent|late|on\s+leave)|set\s+today|log\s+)/.test(
+        normalized
+      );
+    const isShortFactPhrase =
+      !looksLikeQuestion &&
+      /^(?:আজ(?:কে)?|গতকাল|কাল(?:কে)?|পরশু)?\s*(?:আমি\s*)?(উপস্থিত|হাজির|অনুপস্থিত|দেরি|লেট|সাপ্তাহিক\s*ছুটি|সরকারি\s*ছুটি|ছুটি|present|absent|late|weekly\s*holiday|public\s*holiday|leave)$/.test(
+        normalized
+      );
+    const isBareAttendanceKeyword =
+      !looksLikeQuestion &&
+      /^(?:আজ(?:কে)?|গতকাল|কাল(?:কে)?|পরশু)?\s*(?:হাজিরা|attendance)$/.test(normalized);
+    if (
+      (looksLikeQuestion && !hasPersonalFactVerb) ||
+      (!hasPersonalFactVerb && !isShortFactPhrase && !isBareAttendanceKeyword && !isDelete)
+    ) {
+      const hasLegacyStatusWithDate =
+        !looksLikeQuestion &&
+        /(আজ(?:কে)?|গতকাল|কাল(?:কে)?|পরশু|\d{1,2}\s*(?:তারিখ|জানু|ফেব|মার্চ|এপ্রি|মে|জুন|জুলাই|আগস্ট|সেপ্টে|অক্টো|নভে|ডিসে))/.test(
+          normalized
+        ) &&
+        /(উপস্থিত|হাজির|অনুপস্থিত|দেরি|লেট|সাপ্তাহিক\s*ছুটি|সরকারি\s*ছুটি|ছুটি|present|absent|late|leave)/.test(
+          normalized
+        );
+      if (!hasLegacyStatusWithDate) {
+        return { type: 'none' };
+      }
     }
     const dateInfo = parseExplicitDateFromText(normalized, snapshot.todayISO, false);
     if (dateInfo.isFutureRejected) {

@@ -572,98 +572,141 @@ async function startServer() {
       });
     };
 
-    // Fast single-attempt Worker call (3.5s) — never stalls on 3x retry loop
-    // If Worker chat recently timed out, jump straight to fast Gemini fallback for 45s
+    // Fast Worker-first with 1.5s hedged Gemini fallback so slow Worker never triggers busy fallback
     const skipWorkerNow = Date.now() < xonaWorkerChatBackoffUntil;
-    const result: Awaited<ReturnType<typeof generateXonaReply>> = skipWorkerNow
-      ? {
-          ok: true,
-          reply: '',
-          matchedTabId: null,
-          isUnknown: false,
-          source: 'worker_error',
-          retriedCount: 0,
-        }
-      : await generateXonaReply(xonaState, {
-          question,
-          activeTab,
-          moreSubView,
-          lang,
-          inputType,
-          eventId,
-          skipLocalGuide,
-          maxRetries: XONA_FAST_MAX_RETRIES,
-          timeoutMs: XONA_WORKER_FAST_TIMEOUT_MS,
-          history,
-          userSummary,
-          systemPrompt,
-          userId: authUser?.uid || null,
-          userEmail: authUser?.email || null,
-        });
-
-    if (!skipWorkerNow && result.source === 'external_xona' && result.ok) {
-      xonaWorkerChatBackoffUntil = 0;
-    }
-
-    // Reliable fast server-side Gemini Interactions fallback if external Cloudflare Worker is slow/down
-    if (result.source === 'worker_error') {
-      if (!skipWorkerNow) {
-        xonaWorkerChatBackoffUntil = Date.now() + 45_000;
-      }
+    const callFastGemini = async (): Promise<{ text: string; model: string } | null> => {
       const ai = getGenAIClient();
-      if (ai) {
-        try {
-          const formattedHistory = history
-            .map((t) => `${t.role === 'user' ? 'User' : 'Xona'}: ${t.text}`)
-            .join('\n');
-          const promptInput = formattedHistory
-            ? `Recent conversation:\n${formattedHistory}\n\nUser now says: ${question}`
-            : question;
-
-          const callGeminiWithTimeout = async (modelName: string, sys: string, inputText: string, ms: number) => {
-            return await Promise.race([
-              ai.interactions.create({
-                model: modelName,
-                system_instruction: sys,
-                input: inputText,
-                generation_config: {
-                  max_output_tokens: maxTokens,
-                  thinking_level: 'minimal',
-                } as Record<string, unknown>,
-                store: false,
-              }),
-              new Promise<never>((_, reject) =>
-                setTimeout(() => reject(new Error('GEMINI_FAST_TIMEOUT')), ms)
-              ),
-            ]);
-          };
-
-          const interaction = await callGeminiWithTimeout(
-            'gemini-3.5-flash-lite',
-            systemPrompt,
-            promptInput,
-            4000
-          );
-          let aiText = extractGeminiInteractionText(interaction);
-          if (aiText && isEnglishReplyToBanglaInput(aiText, lang)) {
-            aiText = buildXonaBanglaFallback(question, activeTab, moreSubView);
-          }
-          if (aiText) {
-            aiText = coerceShortXonaReply(aiText, detailed);
-            sendFastReply(aiText, 'gemini-3.5-flash-lite', 'external_xona', result.retriedCount || 0);
-            return;
-          }
-        } catch {
-          // Fall through immediately to warm local Bangla answer
+      if (!ai) return null;
+      try {
+        const formattedHistory = history
+          .map((t) => `${t.role === 'user' ? 'User' : 'Xona'}: ${t.text}`)
+          .join('\n');
+        const promptInput = formattedHistory
+          ? `Recent conversation:\n${formattedHistory}\n\nUser now says: ${question}`
+          : question;
+        const interaction = await Promise.race([
+          ai.interactions.create({
+            model: 'gemini-3.5-flash-lite',
+            system_instruction: systemPrompt,
+            input: promptInput,
+            generation_config: {
+              max_output_tokens: maxTokens,
+              thinking_level: 'minimal',
+            } as Record<string, unknown>,
+            store: false,
+          }),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('GEMINI_FAST_TIMEOUT')), 6000)
+          ),
+        ]);
+        let aiText = extractGeminiInteractionText(interaction);
+        if (aiText && isEnglishReplyToBanglaInput(aiText, lang)) {
+          return null;
         }
+        if (aiText) {
+          aiText = coerceShortXonaReply(aiText, detailed);
+          return { text: aiText, model: 'gemini-3.5-flash-lite' };
+        }
+      } catch {
+        // ignore
       }
+      return null;
+    };
 
-      // Guaranteed warm Bangla answer — NEVER return dead "server সাড়া দিচ্ছে না" error loop on slow server!
-      if (lang === 'bn') {
-        const safeBn = buildXonaBanglaFallback(question, activeTab, moreSubView);
-        sendFastReply(safeBn, 'local-fallback', 'external_xona', result.retriedCount || 0);
+    if (skipWorkerNow) {
+      const gRes = await callFastGemini();
+      if (gRes) {
+        sendFastReply(gRes.text, gRes.model, 'external_xona', 0);
         return;
       }
+      if (lang === 'bn') {
+        const safeBn = buildXonaBanglaFallback(question, activeTab, moreSubView);
+        sendFastReply(safeBn, 'local-fallback', 'external_xona', 0);
+        return;
+      }
+    }
+
+    const workerPromise = generateXonaReply(xonaState, {
+      question,
+      activeTab,
+      moreSubView,
+      lang,
+      inputType,
+      eventId,
+      skipLocalGuide,
+      maxRetries: XONA_FAST_MAX_RETRIES,
+      timeoutMs: XONA_WORKER_FAST_TIMEOUT_MS,
+      history,
+      userSummary,
+      systemPrompt,
+      userId: authUser?.uid || null,
+      userEmail: authUser?.email || null,
+    });
+
+    const raceWinner = await new Promise<
+      | { kind: 'worker'; result: Awaited<ReturnType<typeof generateXonaReply>> }
+      | { kind: 'gemini'; text: string; model: string }
+    >((resolve) => {
+      let settled = false;
+      let geminiStarted = false;
+      let workerDone = false;
+      let workerRes: Awaited<ReturnType<typeof generateXonaReply>> | null = null;
+      let hedgeTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const startGemini = () => {
+        if (geminiStarted || settled) return;
+        geminiStarted = true;
+        void callFastGemini().then((gRes) => {
+          if (settled) return;
+          if (gRes) {
+            settled = true;
+            if (hedgeTimer) clearTimeout(hedgeTimer);
+            resolve({ kind: 'gemini', text: gRes.text, model: gRes.model });
+          } else if (workerDone && workerRes) {
+            settled = true;
+            resolve({ kind: 'worker', result: workerRes });
+          }
+        });
+      };
+
+      hedgeTimer = setTimeout(startGemini, 1500);
+
+      void workerPromise
+        .then((res) => {
+          workerDone = true;
+          workerRes = res;
+          if (settled) return;
+          if (res.source !== 'worker_error' && res.ok && res.reply) {
+            xonaWorkerChatBackoffUntil = 0;
+            settled = true;
+            if (hedgeTimer) clearTimeout(hedgeTimer);
+            resolve({ kind: 'worker', result: res });
+          } else {
+            xonaWorkerChatBackoffUntil = Date.now() + 45_000;
+            if (hedgeTimer) clearTimeout(hedgeTimer);
+            if (!geminiStarted) {
+              startGemini();
+            }
+          }
+        })
+        .catch(() => {
+          workerDone = true;
+          xonaWorkerChatBackoffUntil = Date.now() + 45_000;
+          if (hedgeTimer) clearTimeout(hedgeTimer);
+          if (!geminiStarted) startGemini();
+        });
+    });
+
+    if (raceWinner.kind === 'gemini') {
+      sendFastReply(raceWinner.text, raceWinner.model, 'external_xona', 0);
+      return;
+    }
+
+    const result = raceWinner.result;
+    if (result.source === 'worker_error' && lang === 'bn') {
+      const safeBn = buildXonaBanglaFallback(question, activeTab, moreSubView);
+      sendFastReply(safeBn, 'local-fallback', 'external_xona', result.retriedCount || 0);
+      return;
     }
 
     if (result.ok && result.source === 'external_xona' && wantsStream && result.reply) {

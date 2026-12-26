@@ -693,12 +693,20 @@ async function playAudioViaAudioContext(
     }
 
     return await new Promise<{ ok: boolean; blocked?: boolean }>((resolve) => {
+      let watchdogTimer: number | null = null;
       const finish = (ok: boolean, blocked = false) => {
         if (resolved) return;
         resolved = true;
+        if (watchdogTimer !== null) {
+          window.clearTimeout(watchdogTimer);
+          watchdogTimer = null;
+        }
         if (signal) signal.removeEventListener('abort', onAbort);
         try {
-          source?.stop();
+          if (source) {
+            source.onended = null;
+            source.stop();
+          }
         } catch {
           // ignore
         }
@@ -718,9 +726,16 @@ async function playAudioViaAudioContext(
         signal.addEventListener('abort', onAbort, { once: true });
       }
 
+      const safeRate = clampXonaVoiceRate(rate);
+      const maxPlayMs = Math.min(
+        35_000,
+        Math.max(2500, Math.ceil(((audioBuffer?.duration || 10) / safeRate) * 1000) + 1200)
+      );
+      watchdogTimer = window.setTimeout(() => finish(true), maxPlayMs);
+
       source = ctx!.createBufferSource();
       source.buffer = audioBuffer;
-      source.playbackRate.value = clampXonaVoiceRate(rate);
+      source.playbackRate.value = safeRate;
       source.connect(ctx!.destination);
       source.onended = () => finish(true);
       try {
@@ -780,6 +795,8 @@ async function playAudioBytesDetailed(
           try {
             audio.onended = null;
             audio.onerror = null;
+            audio.onloadedmetadata = null;
+            audio.ontimeupdate = null;
             audio.pause();
             audio.removeAttribute('src');
             audio.load?.();
@@ -807,13 +824,19 @@ async function playAudioBytesDetailed(
 
       const onAbort = () => finish({ ok: false });
 
+      const scheduleWatchdog = (ms: number, resolveOkOnTimeout: boolean) => {
+        if (watchdogTimer !== null) window.clearTimeout(watchdogTimer);
+        watchdogTimer = window.setTimeout(() => finish({ ok: resolveOkOnTimeout }), ms);
+      };
+
       try {
+        const safeRate = clampXonaVoiceRate(opts.rate);
         const safeBytes = new Uint8Array(normalized.bytes.byteLength);
         safeBytes.set(normalized.bytes);
         const blob = new Blob([safeBytes], { type: normalized.mimeType || 'audio/wav' });
         objectUrl = URL.createObjectURL(blob);
         audio = new Audio(objectUrl);
-        audio.playbackRate = clampXonaVoiceRate(opts.rate);
+        audio.playbackRate = safeRate;
 
         if (opts.signal) {
           if (opts.signal.aborted) {
@@ -825,8 +848,23 @@ async function playAudioBytesDetailed(
 
         audio.onended = () => finish({ ok: true });
         audio.onerror = () => finish({ ok: false, formatFailed: !started });
+        audio.onloadedmetadata = () => {
+          if (!audio || settled) return;
+          if (Number.isFinite(audio.duration) && audio.duration > 0) {
+            const tightMs = Math.min(35_000, Math.max(1800, Math.ceil((audio.duration / safeRate) * 1000) + 1200));
+            scheduleWatchdog(tightMs, started);
+          }
+        };
+        audio.ontimeupdate = () => {
+          if (!audio || settled) return;
+          if (Number.isFinite(audio.duration) && audio.duration > 0 && audio.currentTime >= audio.duration - 0.05) {
+            finish({ ok: true });
+          }
+        };
 
-        watchdogTimer = window.setTimeout(() => finish({ ok: false }), 35_000);
+        // Initial byte-size bound (24 kHz 16-bit mono PCM ~ 48 bytes/ms)
+        const estMs = Math.min(35_000, Math.max(5000, Math.ceil((normalized.bytes.byteLength / 48) / safeRate) + 2500));
+        scheduleWatchdog(estMs, false);
 
         const playPromise = audio.play();
         if (playPromise && typeof playPromise.then === 'function') {

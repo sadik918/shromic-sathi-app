@@ -46,6 +46,7 @@ import {
   isFullEnglishSentence,
   isXonaBnVoiceNoteDismissed,
   isXonaDetailedRequest,
+  isXonaGeneralKnowledgeQuestion,
   isXonaGuideQuestion,
   isXonaNavStubReply,
   isXonaSmallTalkOrGreeting,
@@ -2088,7 +2089,7 @@ test('Prompt 80: full app knowledge pack answers 12 Bangla questions accurately,
 
   // Honest unknown refusal — never invent out-of-scope numbers
   const unknown = answerXonaFromInAppGuide({
-    question: 'আমার কারখানায় ন্যূনতম মজুরি কত টাকা?',
+    question: 'আগামীকাল ঢাকার আবহাওয়া কেমন হবে?',
     activeTab: 'dashboard',
     lang: 'bn',
   });
@@ -2135,6 +2136,118 @@ test('Prompt 80: full app knowledge pack answers 12 Bangla questions accurately,
   assert.ok(adminUiSrc.includes('data-testid="xona-knowledge-version"'));
   assert.ok(adminUiSrc.includes('data-testid="xona-knowledge-note-input"'));
   assert.ok(rulesSrc.includes("'knowledgeNote', 'knowledgeVersion'"));
+});
+
+test('Prompt 81: law/knowledge questions never create leave cards or deflect, free chat avoids busy fallback, voice watchdog guards reset, and chart values match summary exactly', () => {
+  const snapshot = {
+    todayISO: '2026-12-26',
+    selectedMonth: '2026-12',
+    profile: {
+      fullName: 'রফিক',
+      basicSalary: 6700,
+      grossSalary: 12500,
+      overtimeRatePerHour: 64.42,
+      monthlyBudgetTarget: 15000,
+    },
+    attendance: [
+      { id: 'a1', date: '2026-12-01', month: '2026-12', status: 'present' as const },
+      { id: 'a2', date: '2026-12-02', month: '2026-12', status: 'present' as const },
+    ],
+    overtime: [
+      { id: 'o1', date: '2026-12-01', month: '2026-12', approvedHours: 2, calculatedHours: 2, overtimeRateSnapshot: 64.42, estimatedEarnings: 128.84 },
+    ],
+    salaryRecords: [],
+    payments: [
+      { id: 's1', date: '2026-12-05', month: '2026-12', amount: 5000, method: 'cash' as const },
+    ],
+    expenses: [
+      { id: 'e1', date: '2026-12-02', month: '2026-12', category: 'food' as const, amount: 3000, description: 'বাজার' },
+      { id: 'e2', date: '2026-12-03', month: '2026-12', category: 'rent' as const, amount: 2500, description: 'বাসা ভাড়া' },
+      { id: 'e3', date: '2026-12-04', month: '2026-12', category: 'transport' as const, amount: 800, description: 'যাতায়াত' },
+      { id: 'e4', date: '2026-12-05', month: '2026-12', category: 'utilities' as const, amount: 600, description: 'বিদ্যুৎ বিল' },
+      { id: 'e5', date: '2026-12-06', month: '2026-12', category: 'medical' as const, amount: 400, description: 'ওষুধ' },
+      { id: 'e6', date: '2026-12-07', month: '2026-12', category: 'mobile' as const, amount: 200, description: 'রিচার্জ' },
+    ],
+    loans: [],
+    reminders: [],
+  };
+
+  // 1) Law & knowledge questions must classify as general knowledge, NEVER entry action, NEVER personal deflect
+  const knowledgeCases: Array<{ q: string; expectRe: RegExp }> = [
+    { q: 'ন্যূনতম মজুরি কত?', expectRe: /১২,৫০০|৬,৭০০/ },
+    { q: 'ঈদ বোনাসের নিয়ম কী?', expectRe: /২টি উৎসব বোনাস|বিধি ১১১/ },
+    { q: 'ওভারটাইম রেট আইন কী?', expectRe: /২০৮|ধারা ১০৮|দ্বিগুণ/ },
+    { q: 'সাপ্তাহিক ছুটি কোন দিন?', expectRe: /সাপ্তাহিক ছুটি|শুক্রবার/ },
+    { q: 'বছরে কয়দিন ছুটি?', expectRe: /ধারা ১১৭|১৮ কর্মদিবসে/ },
+    { q: 'মাতৃত্বকালীন ছুটি কত দিন?', expectRe: /১৬ সপ্তাহ|১১২ দিন/ },
+  ];
+
+  for (const tc of knowledgeCases) {
+    assert.equal(isXonaGeneralKnowledgeQuestion(tc.q), true, `Should be general knowledge: ${tc.q}`);
+    const intent = parseXonaIntent(tc.q, snapshot as any);
+    assert.equal(intent.type, 'none', `Question must NOT produce entry/query card: ${tc.q} -> ${JSON.stringify(intent)}`);
+    const ans = answerXonaFromInAppGuide({ question: tc.q, activeTab: 'dashboard', lang: 'bn' });
+    assert.equal(ans.isUnknown, false, `Should answer from pack: ${tc.q}`);
+    assert.match(ans.reply, tc.expectRe, `Expected law fact for: ${tc.q} -> ${ans.reply}`);
+    assert.ok(!/তথ্য নেই|প্রোফাইলে/.test(ans.reply), `Must not deflect to personal data for: ${tc.q} -> ${ans.reply}`);
+  }
+
+  // Personal monthly question must NOT be treated as general knowledge
+  assert.equal(isXonaGeneralKnowledgeQuestion('এই মাসে আমার বেতন কত?'), false);
+
+  // Own fact statements must STILL create entry confirmation cards
+  const factPresent = parseXonaIntent('আজকে উপস্থিত', snapshot as any);
+  assert.equal(factPresent.type, 'action', 'Own attendance fact must still trigger confirm card');
+  const factLeave = parseXonaIntent('গতকাল ছুটি নিয়েছি', snapshot as any);
+  assert.equal(factLeave.type, 'action', 'Own leave fact must still trigger confirm card');
+
+  // 2) Monthly report donut total == summary totalExp and bar chart values match overviewRows verbatim
+  const reportRes = parseXonaIntent('এই মাসের রিপোর্ট দেখাও', snapshot as any);
+  assert.equal(reportRes.type, 'query');
+  if (reportRes.type === 'query' && reportRes.richBlocks) {
+    const expectedTotalExp = 3000 + 2500 + 800 + 600 + 400 + 200; // 7500 across 6 categories
+    const overviewBlock = reportRes.richBlocks.find((b) => b.type === 'table');
+    const donutBlock = reportRes.richBlocks.find((b) => b.type === 'mini_chart' && b.variant === 'donut');
+    const barBlock = reportRes.richBlocks.find((b) => b.type === 'mini_chart' && b.variant === 'bar');
+    assert.ok(overviewBlock && overviewBlock.type === 'table');
+    assert.ok(donutBlock && donutBlock.type === 'mini_chart');
+    assert.ok(barBlock && barBlock.type === 'mini_chart');
+
+    const donutSum = donutBlock.items.reduce((acc, item) => acc + item.value, 0);
+    assert.equal(donutSum, expectedTotalExp, `Donut sum (${donutSum}) must equal totalExp (${expectedTotalExp})`);
+    assert.ok(donutBlock.items.some((item) => item.label === 'অন্যান্য'), '6th+ categories must roll into অন্যান্য');
+
+    const overviewRows = overviewBlock.rows;
+    for (const barItem of barBlock.items) {
+      if (barItem.label === 'ওটি আয়') {
+        const otRow = overviewRows.find((row) => String(row[0]) === 'ওভারটাইম');
+        assert.ok(otRow, 'Summary table must include ওভারটাইম row');
+        assert.ok(
+          String(otRow[1]).includes(barItem.valueLabel),
+          `ওভারটাইম summary row "${otRow[1]}" must include bar valueLabel "${barItem.valueLabel}"`
+        );
+      } else {
+        const matchedRow = overviewRows.find((row) => String(row[0]) === barItem.label);
+        assert.ok(matchedRow, `Bar chart label "${barItem.label}" must match a summary row label`);
+        assert.equal(barItem.valueLabel, String(matchedRow[1]), `Bar valueLabel for "${barItem.label}" must match summary row value`);
+      }
+    }
+  }
+
+  // 3) Free-chat fallback wording must never claim "এখন একটু ব্যস্ত"
+  const fallbackBn = buildXonaBanglaFallback('একটা সাধারণ প্রশ্ন', 'dashboard');
+  assert.ok(!fallbackBn.includes('এখন একটু ব্যস্ত'), `Fallback must not say busy: ${fallbackBn}`);
+
+  // 4) Voice playback watchdogs and UI reset guards exist
+  const ttsSrc = fs.readFileSync(path.join(process.cwd(), 'src/utils/xonaTts.ts'), 'utf8');
+  const widgetSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/XonaAssistantWidget.tsx'), 'utf8');
+  const serverSrc = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8');
+  assert.ok(ttsSrc.includes('onloadedmetadata'), 'HTMLAudioElement must attach onloadedmetadata watchdog');
+  assert.ok(ttsSrc.includes('ontimeupdate'), 'HTMLAudioElement must attach ontimeupdate end detection');
+  assert.ok(ttsSrc.includes('audioBuffer?.duration'), 'AudioContext playback must have duration-aware watchdog');
+  assert.ok(widgetSrc.includes('safetyResetTimer'), 'Widget speakText must guard with safetyResetTimer');
+  assert.ok(widgetSrc.includes('isXonaGeneralKnowledgeQuestion'), 'Widget must route general knowledge questions to local pack');
+  assert.ok(serverSrc.includes('1500'), 'Server /api/xona/chat must hedge Worker with fast Gemini');
 });
 
 

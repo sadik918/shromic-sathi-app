@@ -90,6 +90,33 @@ export const XONA_KNOWLEDGE_ENTRIES: XonaKnowledgeEntry[] = [
       'Per Bangladesh Labor Act (Sec 108), Hourly OT Rate = (Basic ÷ 208) × 2. Working on a weekly or public holiday generally carries 2x holiday rate or compensatory leave. You can also set a custom rate inside Overtime. (General info, not legal advice.)',
   },
   {
+    id: 'minimum_wage_rule',
+    category: 'law_helpline',
+    tabId: 'calculator',
+    titleBn: 'গার্মেন্টস ন্যূনতম মজুরি কাঠামো (গেজেট ২০২৩)',
+    titleEn: 'Garment Minimum Wage Structure (Gazette 2023)',
+    keywords: [
+      'ন্যূনতম মজুরি',
+      'সর্বনিম্ন মজুরি',
+      'সর্বনিম্ন বেতন',
+      'ন্যূনতম বেতন',
+      'মজুরি গেজেট',
+      'গ্রেড ৪',
+      'গ্রেড ৩',
+      'গ্রেড ২',
+      'গ্রেড ১',
+      'minimum wage',
+      'min wage',
+      '12500',
+      '১২৫০০',
+      '১২,৫০০',
+    ],
+    answerBn:
+      'বাংলাদেশ গার্মেন্টস ন্যূনতম মজুরি গেজেট ২০২৩ অনুযায়ী:\n• গ্রেড ৪ (মেশিন অপারেটর — ন্যূনতম): মোট ৳ ১২,৫০০ (মূল ৳ ৬,৭০০ + বাড়ি ভাড়া ৳ ৩,৩৫০ + চিকিৎসা ৳ ৭৫০ + যাতায়াত ৳ ৪৫০ + খাদ্য ৳ ১,২৫০)।\n• গ্রেড ৩: মোট ৳ ১৩,০২৫ (মূল ৳ ৭,০৫০) | গ্রেড ২: মোট ৳ ১৪,১৫০ (মূল ৳ ৭,৮০০) | গ্রেড ১: মোট ৳ ১৪,৭৫০ (মূল ৳ ৮,২০০)।\n(এটা সাধারণ তথ্য, আইনি পরামর্শ নয়।)',
+    answerEn:
+      'Per Bangladesh RMG Minimum Wage Gazette 2023:\n• Grade 4 (minimum operator): Total BDT 12,500 (Basic 6,700 + House Rent 3,350 + Medical 750 + Transport 450 + Food 1,250).\n• Grade 3: Total BDT 13,025 (Basic 7,050) | Grade 2: Total BDT 14,150 (Basic 7,800) | Grade 1: Total BDT 14,750 (Basic 8,200).\n(General info, not legal advice.)',
+  },
+  {
     id: 'festival_bonus_rule',
     category: 'rules',
     tabId: 'salary',
@@ -100,9 +127,12 @@ export const XONA_KNOWLEDGE_ENTRIES: XonaKnowledgeEntry[] = [
       'উৎসব বোনাস',
       'বোনাসের নিয়ম',
       'বোনাস নিয়ম',
+      'বোনাস আইন',
       'কয়টি বোনাস',
       'ঈদ বোনাস কত',
       'উৎসব বোনাস কত',
+      'ঈদে কত বোনাস',
+      'বোনাস কীভাবে',
       'festival bonus',
       'eid bonus',
       'bonus rule',
@@ -110,7 +140,7 @@ export const XONA_KNOWLEDGE_ENTRIES: XonaKnowledgeEntry[] = [
       'বিধি ১১১',
     ],
     answerBn:
-      'বাংলাদেশ শ্রম বিধিমালা (বিধি ১১১) অনুযায়ী একটানা ১ বছর চাকরি পূর্ণ হলে বছরে ২টি উৎসব বোনাস প্রাপ্য। প্রতিটি বোনাস কমপক্ষে ১ মাসের মূল বেতনের (Basic) সমান হতে হবে। আপনার নির্দিষ্ট বোনাসের অঙ্ক জানতে প্রোফাইলে মূল বেতন সংরক্ষণ করুন। (এটা সাধারণ তথ্য, আইনি পরামর্শ নয়।)',
+      'বাংলাদেশ শ্রম বিধিমালা (বিধি ১১১) অনুযায়ী একটানা ১ বছর চাকরি পূর্ণ হলে বছরে ২টি উৎসব বোনাস প্রাপ্য। প্রতিটি বোনাস কমপক্ষে ১ মাসের মূল বেতনের (Basic) সমান হতে হবে। (এটা সাধারণ তথ্য, আইনি পরামর্শ নয়।)',
     answerEn:
       'Under Bangladesh Labour Rules (Rule 111), after 1 year of continuous service workers are entitled to 2 festival bonuses per year. Each bonus must be at least 1 full month of Basic Salary. (General info, not legal advice.)',
   },
@@ -148,11 +178,16 @@ export const XONA_KNOWLEDGE_ENTRIES: XonaKnowledgeEntry[] = [
       'সিক লিভ',
       'উৎসব ছুটি',
       'বছরে কত ছুটি',
+      'বছরে কয়দিন ছুটি',
+      'কয়দিন ছুটি',
+      'কতদিন ছুটি',
+      'ছুটির আইন',
       'earned leave',
       'casual leave',
       'sick leave',
       'festival leave',
       'leave rule',
+      'leave law',
       'chuti',
     ],
     answerBn:
@@ -234,7 +269,10 @@ export const XONA_KNOWLEDGE_ENTRIES: XonaKnowledgeEntry[] = [
       'শুক্রবার',
       'শুক্র বার',
       'সাপ্তাহিক ছুটি',
+      'সাপ্তাহিক ছুটি কোন দিন',
+      'সাপ্তাহিক ছুটি কয়দিন',
       'ছুটির দিনে কাজ',
+      'ছুটির দিন আইন',
       'friday',
       'shukrobar',
       'shukro',
@@ -500,12 +538,12 @@ export function buildXonaKnowledgeSummaryForPrompt(params: {
       ? [
           `অ্যাপ নলেজ প্যাক (${XONA_KNOWLEDGE_VERSION}) — শুধু এই তথ্য ও ব্যবহারকারীর আসল ডেটা থেকে উত্তর দিন, কিছু বানিয়ে বলবেন না:`,
           'ট্যাব: হোম (সারাংশ ও ক্যালেন্ডার), হাজিরা (উপস্থিত/অনুপস্থিত/দেরি/ছুটি/শিফট), ওভারটাইম (ঘণ্টা ও রেট), বেতন (মূল+ভাতা+ওটি+বোনাস−কর্তন), হিসাব ও খরচ (বাজার/বাজেট/সঞ্চয়), ধার-দেনা (পাওনা/দেনা/কিস্তি), ক্যালকুলেটর ও শ্রম আইন, ডকুমেন্ট ভল্ট, রিপোর্ট (৫ অংশ: সংক্ষিপ্তসার/হাজিরা/আয়-ব্যয়/ক্যারিয়ার/এক্সপোর্ট), সাবস্ক্রিপশন (বন্ধ থাকলে ফ্রি; TrxID যাচাই হলেই চালু ও রসিদ), কন্টাক্ট বুক, কারখানা ইতিহাস, অ্যালার্ম, সাপোর্ট ও নোটিশ, প্রোফাইল ও সেটিংস।',
-          'নিয়ম ও সূত্র (সাধারণ তথ্য, আইনি পরামর্শ নয়): OT=(মূল বেতন÷২০৮)×২; শুক্রবার সাপ্তাহিক ছুটি (অ্যাপে ব্লক নয়); উৎসব বোনাস বিধি ১১১ (১ বছরে ২টি, প্রতিটি≥১ মাসের মূল বেতন); অর্জিত ছুটি ধারা ১১৭ (দিন÷১৮), নৈমিত্তিক ১০, অসুস্থ ১৪, উৎসব ১১+; মাতৃত্বকালীন ১৬ সপ্তাহ/১১২ দিন (৬+ মাস চাকরি, <২ সন্তান); অনুপস্থিতি কর্তন মূল বেতন÷৩০; গ্র্যাচুইটি ৫–৯ বছর ১৪ দিন/বছর, ১০+ বছর ৩০ দিন/বছর; হেল্পলাইন ১৬৩৫৭ ও ৯৯৯; অফলাইন ডেটা নিরাপদ ও অ্যাকাউন্ট আলাদা।',
+          'নিয়ম ও সূত্র (সাধারণ তথ্য, আইনি পরামর্শ নয়): ন্যূনতম মজুরি গেজেট ২০২৩ গ্রেড ৪ মোট ১২,৫০০ (মূল ৬,৭০০); OT=(মূল বেতন÷২০৮)×২; শুক্রবার সাপ্তাহিক ছুটি (অ্যাপে ব্লক নয়); উৎসব বোনাস বিধি ১১১ (১ বছরে ২টি, প্রতিটি≥১ মাসের মূল বেতন); অর্জিত ছুটি ধারা ১১৭ (দিন÷১৮), নৈমিত্তিক ১০, অসুস্থ ১৪, উৎসব ১১+; মাতৃত্বকালীন ১৬ সপ্তাহ/১১২ দিন (৬+ মাস চাকরি, <২ সন্তান); অনুপস্থিতি কর্তন মূল বেতন÷৩০; গ্র্যাচুইটি ৫–৯ বছর ১৪ দিন/বছর, ১০+ বছর ৩০ দিন/বছর; হেল্পলাইন ১৬৩৫৭ ও ৯৯৯।',
         ]
       : [
           `App Knowledge Pack (${XONA_KNOWLEDGE_VERSION}) — answer ONLY from this pack and real user data, never invent:`,
           'Tabs: Home, Attendance, Overtime, Salary, Expenses/Budget/Savings, Loans/Debts, Calculator & Labor Law, Document Vault, Reports (Overview/Attendance/Cashflow/Career/Export), Subscriptions (free when off; TrxID requires server verification before activation & receipt), Contacts, Factory History, Alarms, Support & Notices, Profile & Settings.',
-          'Rules/Formulas (general info, not legal advice): OT=(Basic÷208)×2; Friday weekly holiday (never blocked); Eid bonus Rule 111 (1+ yr = 2×≥1 mo Basic); Earned leave Sec 117 (days÷18), Casual 10, Sick 14, Festival 11+; Maternity 16 wks/112 days (6+ mo, <2 children); Absence deduction Basic÷30; Gratuity 5–9 yrs 14d/yr, 10+ yrs 30d/yr; Helplines 16357 & 999; Offline safe, account-isolated.',
+          'Rules/Formulas (general info, not legal advice): RMG Min Wage 2023 Grade 4=BDT 12,500 (Basic 6,700); OT=(Basic÷208)×2; Friday weekly holiday (never blocked); Eid bonus Rule 111 (1+ yr = 2×≥1 mo Basic); Earned leave Sec 117 (days÷18), Casual 10, Sick 14, Festival 11+; Maternity 16 wks/112 days (6+ mo, <2 children); Absence deduction Basic÷30; Gratuity 5–9 yrs 14d/yr, 10+ yrs 30d/yr; Helplines 16357 & 999.',
         ];
 
   if (adminNote) {
