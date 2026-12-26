@@ -9,6 +9,7 @@ import {
   XONA_KNOWLEDGE_VERSION,
   answerFromXonaKnowledgePack,
   buildXonaKnowledgeSummaryForPrompt,
+  isOvertimeDoubleRateLawQuestion,
   normalizeXonaAdminKnowledgeNote,
 } from './xonaKnowledgePack.ts';
 
@@ -1652,8 +1653,10 @@ export function isXonaGeneralKnowledgeQuestion(question: string): boolean {
     /(আমার|আমি|এই\s*মাসে|চলতি\s*মাসে|গত\s*মাসে|আজকে|আজ|গতকাল|কালকে|পেয়েছি|পেয়েছি|দিলাম|দিয়েছি|দিয়েছি|করেছি|করলাম|নিয়েছি|নিয়েছি|ছিলাম|my\s+|i\s+took|i\s+worked|this\s+month|last\s+month|today\s+i|yesterday\s+i)/.test(
       q
     );
+  // Direct OT legal rate / multiplier ("ওভারটাইমের হার কত গুণ?", "ওটি হার কত?", etc.)
+  if (isOvertimeDoubleRateLawQuestion(q)) return true;
   const asksLawOrRuleExplicit =
-    /(আইন|নিয়ম|নিয়ম|বিধি|ধারা|গেজেট|সূত্র|ফর্মুলা|ন্যূনতম\s*মজুরি|সর্বনিম্ন\s*মজুরি|ন্যূনতম\s*বেতন|সর্বনিম্ন\s*বেতন|মাতৃত্বকালীন|গ্র্যাচুইটি|গ্রাচুইটি|অর্জিত\s*ছুটি|নৈমিত্তিক\s*ছুটি|অসুস্থ\s*ছুটি|উৎসব\s*ছুটি|উৎসব\s*বোনাস|ঈদ\s*বোনাস|সাপ্তাহিক\s*ছুটি|ওভারটাইম\s*রেট|ওটি\s*রেট|ওভারটাইম\s*কত\s*গুণ|ওভারটাইম\s*কত\s*টাকা|ওভারটাইমের\s*আইন|ওটি\s*আইন|দ্বিগুণ|অনুপস্থিতি\s*কর্তন|হেল্পলাইন|অ্যাডমিন\s*নোট|minimum\s*wage|labour\s*law|labor\s*law|festival\s*bonus|eid\s*bonus|weekly\s*holiday|earned\s*leave|casual\s*leave|sick\s*leave|maternity|gratuity|formula|ot\s*rate|ot\s*law|overtime\s*rate|overtime\s*law|double\s*rate|rule\s*\d+|sec\s*\d+)/.test(
+    /(আইন|নিয়ম|নিয়ম|বিধি|ধারা|গেজেট|সূত্র|ফর্মুলা|ন্যূনতম\s*মজুরি|সর্বনিম্ন\s*মজুরি|ন্যূনতম\s*বেতন|সর্বনিম্ন\s*বেতন|মাতৃত্বকালীন|গ্র্যাচুইটি|গ্রাচুইটি|অর্জিত\s*ছুটি|নৈমিত্তিক\s*ছুটি|অসুস্থ\s*ছুটি|উৎসব\s*ছুটি|উৎসব\s*বোনাস|ঈদ\s*বোনাস|সাপ্তাহিক\s*ছুটি|ওভারটাইম(?:ের)?\s*(?:রেট|হার)|ওটি(?:র)?\s*(?:রেট|হার)|ওভারটাইম(?:ের)?\s*কত\s*গুণ|ওভারটাইম\s*কত\s*টাকা|ওভারটাইমের\s*আইন|ওটি\s*আইন|দ্বিগুণ|অনুপস্থিতি\s*কর্তন|হেল্পলাইন|অ্যাডমিন\s*নোট|minimum\s*wage|labour\s*law|labor\s*law|festival\s*bonus|eid\s*bonus|weekly\s*holiday|earned\s*leave|casual\s*leave|sick\s*leave|maternity|gratuity|formula|ot\s*rate|ot\s*law|overtime\s*rate|overtime\s*law|double\s*rate|rule\s*\d+|sec\s*\d+)/.test(
       q
     );
   if (asksLawOrRuleExplicit) {
@@ -2759,8 +2762,8 @@ export function buildXonaBanglaFallback(
   if (/(ছুটির\s*দিন|শুক্রবার|সাপ্তাহিক\s*ছুটি|holiday|friday)/.test(q)) {
     return 'বাংলাদেশ শ্রম আইন অনুযায়ী সপ্তাহে ১ দিন পূর্ণ সাপ্তাহিক ছুটি প্রাপ্য (সাধারণত শুক্রবার)। ছুটির দিনে কাজ করলে সাধারণত বিকল্প ছুটি বা দ্বিগুণ হারের মজুরি প্রযোজ্য হয় — নিশ্চিত হতে আপনার নিয়োগপত্র বা এইচআর থেকে জেনে নিন।';
   }
-  if (/(ওভারটাইম|ওটি|overtime|\bot\b)/.test(q) && /(আইন|নিয়ম|নিয়ম|রেট|হার|সূত্র|গুণ|কত|rate|law|rule|formula)/.test(q)) {
-    return 'বাংলাদেশ শ্রম আইন (ধারা ১০৮) অনুযায়ী ওভারটাইম হার সাধারণ মূল ঘণ্টা হারের দ্বিগুণ (2×) — সূত্র: (মূল বেতন ÷ ২০৮) × ২। উদাহরণ: মূল বেতন ৳ ৬,৭০০ হলে ঘণ্টায় সাধারণ হার ৳ ৩২.২১, তাই ওভারটাইম হার ৳ ৬৪.৪২/ঘণ্টা (২ ঘণ্টায় আনুমানিক ৳ ১২৮.৮৫)।';
+  if (isOvertimeDoubleRateLawQuestion(q) || (/(ওভারটাইম|ওটি|overtime|\bot\b)/.test(q) && /(আইন|নিয়ম|নিয়ম|রেট|হার|সূত্র|গুণ|কত|rate|law|rule|formula)/.test(q))) {
+    return 'আইনে ওভারটাইম দ্বিগুণ (2×) হারে হিসাব হয়।\nমূল ঘণ্টা হার × ২ = (মূল বেতন ÷ ২০৮) × ২ (বাংলাদেশ শ্রম আইন, ধারা ১০৮)।\nউদাহরণ: মূল বেতন ৳ ৬,৭০০ → ৬,৭০০ ÷ ২০৮ = ৳ ৩২.২১/ঘণ্টা → ওভারটাইম হার ৳ ৬৪.৪২/ঘণ্টা (২ ঘণ্টায় আনুমানিক ৳ ১২৮.৮৫)।';
   }
   if (/(কীভাবে|কিভাবে|কী\s*করে|কি\s*করে|শেখাও|শিখাও|বুঝাও|গাইড|ট্যাব\s*ব্যবহার|কী\s*কাজ)/.test(q)) {
     return `${guide.labelBn} পাতায় ${guide.whatIsBn}\nআরও ধাপ জানতে "বিস্তারিত বলো" লিখুন।`;

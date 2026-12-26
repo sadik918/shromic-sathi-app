@@ -104,6 +104,7 @@ import {
 } from '../utils/xonaGuide';
 import {
   XONA_KNOWLEDGE_VERSION,
+  isOvertimeDoubleRateLawQuestion,
   readCachedXonaKnowledgeNote,
 } from '../utils/xonaKnowledgePack';
 import {
@@ -2232,9 +2233,21 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           lang: replyLang,
           adminNote: effectiveAdminNote,
         });
+        const isDirectLawQuestion = isXonaGeneralKnowledgeQuestion(question);
+        const isOtLawDoubleRate = isOvertimeDoubleRateLawQuestion(question);
         const guideNavTarget = !guideAns.isUnknown
-          ? resolveGuideNavTarget(guideAns.matchedTabId)
+          ? isOtLawDoubleRate
+            ? {
+                tab: 'more' as const,
+                sub: 'calculator' as const,
+                labelBn: 'ক্যালকুলেটর খুলুন',
+                labelEn: 'Open Calculator',
+              }
+            : resolveGuideNavTarget(guideAns.matchedTabId)
           : undefined;
+        const effectiveDemoTourTabId = isDirectLawQuestion
+          ? undefined
+          : guideAns.matchedTabId || currentGuide.id;
         const noteSig = effectiveAdminNote ? `n${effectiveAdminNote.length}_${effectiveAdminNote.slice(0, 16)}` : 'n0';
         const guideCacheKey = `${replyLang}::${publicConfig.knowledgeVersion || XONA_KNOWLEDGE_VERSION}::${noteSig}::${currentGuide.id}::${normalizeCacheQuestion(question)}`;
         const cachedGuide = readXonaGuideCache(guideCacheKey);
@@ -2253,7 +2266,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             fullText: cachedGuide,
             replyLang,
             navTarget: guideNavTarget,
-            demoTourTabId: guideAns.matchedTabId || currentGuide.id,
+            demoTourTabId: effectiveDemoTourTabId,
             fromCall,
           });
           return;
@@ -2274,7 +2287,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             fullText: guideAns.reply,
             replyLang,
             navTarget: guideNavTarget,
-            demoTourTabId: guideAns.matchedTabId || currentGuide.id,
+            demoTourTabId: effectiveDemoTourTabId,
             fromCall,
           });
           return;

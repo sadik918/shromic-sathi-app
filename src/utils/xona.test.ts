@@ -103,6 +103,7 @@ import {
   playXonaSpeechWithFallback,
 } from './xonaTts.ts';
 import { buildXonaUserDataSummary, parseXonaIntent } from './xonaActions.ts';
+import { isOvertimeDoubleRateLawQuestion } from './xonaKnowledgePack.ts';
 
 test('Xona assistant name is জোনা and TTS normalizes pronunciation away from সোনা/Xona', () => {
   assert.equal(XONA_ASSISTANT_NAME_BN, 'জোনা');
@@ -2333,6 +2334,75 @@ test('Prompt 83: short replies use 1 TTS call, long replies chunk on sentence bo
   assert.ok(widgetSrc.includes('prefetchAhead(q);\n      if (q.speaking) return;'), 'pumpTtsQueue must prefetch newly arrived chunks even while speaking');
   assert.ok(widgetSrc.includes('const chunks = buildXonaTtsChunks(text, targetLang);'), 'speakText must reuse chunked prefetch queue');
   assert.ok(widgetSrc.includes('Resume cleanly with next chunk'), 'speakText must resume on chunk error');
+});
+
+test('Prompt 84: OT double-rate law questions ("ওভারটাইমের হার/কত গুণ") answer double (2x) rate on line 1 with 6700 formula example and optional Calculator CTA, never a generic guide card', () => {
+  assert.equal(XONA_KNOWLEDGE_VERSION, '2026.12.26-v2');
+
+  const snapshot = {
+    todayIso: '2026-12-26',
+    activeMonth: '2026-12',
+    basicSalary: 6700,
+    grossSalary: 12500,
+    otRatePerHour: 64.42,
+    attendance: [],
+    overtime: [],
+    expenses: [],
+    loans: [],
+    reminders: [],
+  };
+
+  const lawQueries = [
+    'ওভারটাইমের হার কত?',
+    'ওভারটাইমের হার কত গুণ?',
+    'ওভারটাইম কত গুণ?',
+    'ওভারটাইম হার কত?',
+    'আইনে ওভারটাইম কত গুণ?',
+    'শ্রম আইনে ওভারটাইমের হার কত?',
+    'ওভারটাইম কত গুণ হারে?',
+    'ওভারটাইমের হার কী?',
+    'ওভারটাইম হার নিয়ম কী?',
+    'ওটি হার কত গুণ?',
+    'overtime rate koto gun?',
+    'OT double rate law',
+    'আইন অনুযায়ী ওভারটাইম কত?',
+    'ওভারটাইম কি দ্বিগুণ?',
+  ];
+
+  for (const q of lawQueries) {
+    assert.equal(isOvertimeDoubleRateLawQuestion(q), true, `Must match OT double-rate law: ${q}`);
+    assert.equal(isXonaGeneralKnowledgeQuestion(q), true, `Must be general knowledge: ${q}`);
+    const intent = parseXonaIntent(q, snapshot as any);
+    assert.equal(intent.type, 'none', `Law question must NOT produce entry/query card: ${q} -> ${JSON.stringify(intent)}`);
+
+    const ans = answerXonaFromInAppGuide({ question: q, activeTab: 'calculator', lang: 'bn' });
+    assert.equal(ans.isUnknown, false, `Should answer from knowledge pack: ${q}`);
+    const firstLine = ans.reply.split(/\r?\n/)[0].trim();
+    assert.match(firstLine, /^আইনে ওভারটাইম দ্বিগুণ \(2×\) হারে/, `Line 1 must state double (2x) rate for "${q}", got: ${firstLine}`);
+    assert.match(ans.reply, /২০৮/, `Must include 208 divisor for "${q}"`);
+    assert.match(ans.reply, /৬,৭০০/, `Must include 6700 basic example for "${q}"`);
+    assert.match(ans.reply, /৩২\.২১/, `Must include hourly basic rate 32.21 for "${q}"`);
+    assert.match(ans.reply, /৬৪\.৪২/, `Must include 2x OT rate 64.42 for "${q}"`);
+    assert.ok(!/###\s*ক্যালকুলেটর|###\s*ওভারটাইম/.test(ans.reply), `Must never dump generic guide header for "${q}": ${ans.reply}`);
+  }
+
+  // Negative cases: personal facts, personal totals, navigation, and how-to tutorials
+  const nonLawQueries = [
+    'আজ ২ ঘণ্টা ওভারটাইম করেছি',
+    'এই মাসে আমার ওটি কত?',
+    'ওভারটাইম ট্যাব খোলো',
+    'ওভারটাইম ট্যাবে কীভাবে যোগ করবো?',
+  ];
+  for (const q of nonLawQueries) {
+    assert.equal(isOvertimeDoubleRateLawQuestion(q), false, `Must NOT match OT double-rate law: ${q}`);
+  }
+
+  // Widget wiring: suppress demo tour card for direct law questions and show optional Calculator button
+  const widgetSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/XonaAssistantWidget.tsx'), 'utf8');
+  assert.ok(widgetSrc.includes('isOvertimeDoubleRateLawQuestion'), 'Widget must import and check isOvertimeDoubleRateLawQuestion');
+  assert.ok(widgetSrc.includes('effectiveDemoTourTabId'), 'Widget must suppress demoTourTabId on direct law questions');
+  assert.ok(widgetSrc.includes("labelBn: 'ক্যালকুলেটর খুলুন'"), 'Widget must provide optional Calculator CTA button for OT law answers');
+  assert.ok(widgetSrc.includes("sub: 'calculator'"), 'Calculator CTA button must navigate to calculator sub-view');
 });
 
 

@@ -6,7 +6,49 @@
  * Zero runtime imports — safe for browser bundles and Node.js v22 native ESM.
  */
 
-export const XONA_KNOWLEDGE_VERSION = '2026.12.25-v1';
+export const XONA_KNOWLEDGE_VERSION = '2026.12.26-v2';
+
+/**
+ * High-priority matcher for direct OT legal rate / multiplier questions
+ * (e.g. "ওভারটাইমের হার কত?", "ওভারটাইম কত গুণ?", "শ্রম আইনে ওভারটাইমের হার কত?",
+ * "OT double rate law") while excluding personal totals, entry statements,
+ * explicit tab-navigation commands, and how-to tab guide questions.
+ */
+export function isOvertimeDoubleRateLawQuestion(question: string): boolean {
+  const q = String(question || '').trim().toLowerCase();
+  if (!q) return false;
+  // Weather/sports/etc. stay out of scope
+  if (/(আবহাওয়া|weather|ক্রিকেট|cricket|রাজনীতি)/.test(q)) return false;
+  // Explicit navigation commands ("ওভারটাইম ট্যাব খোলো", "শ্রম আইন খোলো")
+  if (
+    /(খোলো|খুলো|খুলে\s*দাও|যাও|ওপেন\s*কর|\bopen\b|\bgo\s+to\b|\bnavigate\b)/.test(q) &&
+    !/(\?|কী|কি(?:\s|$)|কত|গুণ|হার|রেট)/.test(q)
+  ) {
+    return false;
+  }
+  // Personal entry facts ("আজ ২ ঘণ্টা ওভারটাইম করেছি") or personal monthly totals ("এই মাসে আমার ওটি কত?")
+  if (
+    /(করেছি|করলাম|হয়েছে|হয়েছে|হইছে|দিলাম|দিছি|লিখ|সেভ|যোগ\s*কর|মুছ|ডিলিট|i\s+worked|log\s+|add\s+)/.test(q) ||
+    /(এই\s*মাসে|গত\s*মাসে|চলতি\s*মাসে|আজকের?|আজ)\s*(?:আমার\s*)?(?:ওভারটাইম|ওটি|overtime|\bot\b)\s*(?:কত|দেখাও)/.test(q)
+  ) {
+    return false;
+  }
+  // How-to app UI tutorial ("ওভারটাইম ট্যাবে কীভাবে যোগ করবো?")
+  if (/(ট্যাবে?|tab-?এ?)\s*(?:কীভাবে|কিভাবে|কেমনে|কী\s*করে|কি\s*করে)/.test(q)) {
+    return false;
+  }
+
+  const mentionsOt = /(ওভারটাইম(?:ের)?|অভারটাইম(?:ের)?|ওটি(?:র)?|overtime|\bot\b)/.test(q);
+  if (!mentionsOt) return false;
+
+  const asksRateOrLaw =
+    /(হার|রেট|গুণ|দ্বিগুণ|কত\s*গুণ|আইন|আইনে|নিয়ম|নিয়ম|সূত্র|ধারা|ফর্মুলা|হিসাব\s*(?:কীভাবে|কিভাবে|কী|কি)|rate|double|2x|law|rule|formula|multiplier|how\s+(?:is|much).*calculated|koto\s*gun|gun|har\b)/.test(
+      q
+    );
+  const asksLawAndHowMuch =
+    /(আইন|নিয়ম|নিয়ম|ধারা|শ্রম\s*আইন|law|rule)/.test(q) && /(কত|কী|কি(?:\s|$|\?)|what|how)/.test(q);
+  return asksRateOrLaw || asksLawAndHowMuch;
+}
 export const XONA_KNOWLEDGE_UPDATED_DATE = '2026-12-25';
 export const XONA_KNOWLEDGE_MAX_NOTE_LENGTH = 1200;
 export const XONA_KNOWLEDGE_NOTE_CACHE_KEY = 'shromik_sathi_xona_admin_knowledge_note_v1';
@@ -69,6 +111,13 @@ export const XONA_KNOWLEDGE_ENTRIES: XonaKnowledgeEntry[] = [
     titleBn: 'ওভারটাইম নিয়ম ও সূত্র',
     titleEn: 'Overtime Rule & Formula',
     keywords: [
+      'ওভারটাইমের হার',
+      'ওভারটাইম হার',
+      'ওটি হার',
+      'ওটির হার',
+      'ওভারটাইমের হার কত',
+      'ওভারটাইমের হার কত গুণ',
+      'ওভারটাইম কত গুণ',
       'ওভারটাইমের নিয়ম',
       'ওভারটাইম নিয়ম',
       'ওভারটাইমের আইন',
@@ -77,7 +126,6 @@ export const XONA_KNOWLEDGE_ENTRIES: XonaKnowledgeEntry[] = [
       'ওটি আইন',
       'ওভারটাইম সূত্র',
       'ওটি সূত্র',
-      'ওভারটাইম কত গুণ',
       'ওভারটাইম কত টাকা',
       'ওভারটাইম হিসাব',
       'ওভারটাইম রেট',
@@ -100,11 +148,12 @@ export const XONA_KNOWLEDGE_ENTRIES: XonaKnowledgeEntry[] = [
       'ot law',
       'ot koto',
       'overtime koto',
+      'koto gun',
     ],
     answerBn:
-      'বাংলাদেশ শ্রম আইন (ধারা ১০৮) অনুযায়ী ওভারটাইম হার সাধারণ মূল ঘণ্টা হারের দ্বিগুণ (2×) — সূত্র: (মূল বেতন ÷ ২০৮) × ২।\nউদাহরণ: মূল বেতন ৳ ৬,৭০০ হলে সাধারণ ঘণ্টা হার = ৬,৭০০ ÷ ২০৮ = ৳ ৩২.২১; তাই দ্বিগুণ ওভারটাইম হার = ৳ ৬৪.৪২/ঘণ্টা (২ ঘণ্টায় আনুমানিক ৳ ১২৮.৮৫)।\nসাপ্তাহিক বা সরকারি ছুটির দিনে কাজ করলে সাধারণত দ্বিগুণ হার বা বিকল্প ছুটি প্রযোজ্য হয়। (এটা সাধারণ তথ্য, আইনি পরামর্শ নয়।)',
+      'আইনে ওভারটাইম দ্বিগুণ (2×) হারে হিসাব হয়।\nমূল ঘণ্টা হার × ২ = (মূল বেতন ÷ ২০৮) × ২ (বাংলাদেশ শ্রম আইন, ধারা ১০৮)।\nউদাহরণ: মূল বেতন ৳ ৬,৭০০ → সাধারণ ঘণ্টা হার = ৬,৭০০ ÷ ২০৮ = ৳ ৩২.২১ → ওভারটাইম হার = ৳ ৩২.২১ × ২ = ৳ ৬৪.৪২/ঘণ্টা (২ ঘণ্টায় আনুমানিক ৳ ১২৮.৮৫)।\n(এটা সাধারণ তথ্য, আইনি পরামর্শ নয়।)',
     answerEn:
-      'Per Bangladesh Labor Act (Sec 108), Overtime Rate is DOUBLE (2×) the regular basic hourly rate: (Basic ÷ 208) × 2.\nExample: With Basic BDT 6,700, regular hourly = 6,700 ÷ 208 = BDT 32.21, so 2× OT rate = BDT 64.42/hr (2 hrs ≈ BDT 128.85).\nWeekly/public holiday work generally carries double rate or compensatory leave. (General info, not legal advice.)',
+      'By law, overtime is paid at DOUBLE (2×) the regular basic hourly rate.\nFormula: Basic hourly × 2 = (Basic ÷ 208) × 2 (Bangladesh Labor Act, Sec 108).\nExample: Basic BDT 6,700 → regular hourly = 6,700 ÷ 208 = BDT 32.21 → OT rate = BDT 32.21 × 2 = BDT 64.42/hr (2 hrs ≈ BDT 128.85).\n(General info, not legal advice.)',
   },
   {
     id: 'minimum_wage_rule',
@@ -504,6 +553,18 @@ export function answerFromXonaKnowledgePack(params: {
       matchedTabId: 'support',
       matchedKnowledgeId: 'admin_note',
     };
+  }
+
+  // Highest-priority direct match: OT double-rate law question (never shadowed by generic tab guides)
+  if (isOvertimeDoubleRateLawQuestion(q)) {
+    const otEntry = XONA_KNOWLEDGE_ENTRIES.find((e) => e.id === 'overtime_rules');
+    if (otEntry) {
+      return {
+        reply: isBn ? otEntry.answerBn : otEntry.answerEn,
+        matchedTabId: otEntry.tabId,
+        matchedKnowledgeId: otEntry.id,
+      };
+    }
   }
 
   let best: XonaKnowledgeEntry | null = null;
