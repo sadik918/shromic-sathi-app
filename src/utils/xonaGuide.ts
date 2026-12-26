@@ -752,16 +752,7 @@ export function answerXonaFromInAppGuide(params: {
     };
   }
 
-  if (q.includes('ওভারটাইম রেট') || (q.includes('ওটি') && q.includes('হিসাব')) || q.includes('ot rate')) {
-    return {
-      reply:
-        lang === 'bn'
-          ? 'অ্যাপের সাহায্য গাইড অনুযায়ী বাংলাদেশ শ্রম আইন (ধারা ১০৮) অনুসারে ঘণ্টার ওভারটাইম হার = (মূল বেতন ÷ ২০৮) × ২। চাইলে ওভারটাইম ট্যাব থেকে নিজের কাস্টম রেটও বসাতে পারবেন। (এটা সাধারণ তথ্য, আইনি পরামর্শ নয়।)'
-          : 'Per the app help guide (Bangladesh Labor Act Sec 108), Hourly OT Rate = (Basic ÷ 208) × 2. You can also set a custom rate inside Overtime. (General info, not legal advice.)',
-      matchedTabId: 'overtime',
-      isUnknown: false,
-    };
-  }
+  // OT rate & law queries route directly to xonaKnowledgePack.ts (overtime_rules) for single source of truth.
 
   // Never guess numeric wage/legal/medical/political questions outside the app guide
   const outOfScopeHints = [
@@ -1662,7 +1653,7 @@ export function isXonaGeneralKnowledgeQuestion(question: string): boolean {
       q
     );
   const asksLawOrRuleExplicit =
-    /(আইন|নিয়ম|নিয়ম|বিধি|ধারা|গেজেট|সূত্র|ফর্মুলা|ন্যূনতম\s*মজুরি|সর্বনিম্ন\s*মজুরি|ন্যূনতম\s*বেতন|সর্বনিম্ন\s*বেতন|মাতৃত্বকালীন|গ্র্যাচুইটি|গ্রাচুইটি|অর্জিত\s*ছুটি|নৈমিত্তিক\s*ছুটি|অসুস্থ\s*ছুটি|উৎসব\s*ছুটি|উৎসব\s*বোনাস|ঈদ\s*বোনাস|সাপ্তাহিক\s*ছুটি|ওভারটাইম\s*রেট|ওটি\s*রেট|অনুপস্থিতি\s*কর্তন|হেল্পলাইন|অ্যাডমিন\s*নোট|minimum\s*wage|labour\s*law|labor\s*law|festival\s*bonus|eid\s*bonus|weekly\s*holiday|earned\s*leave|casual\s*leave|sick\s*leave|maternity|gratuity|formula|ot\s*rate|rule\s*\d+|sec\s*\d+)/.test(
+    /(আইন|নিয়ম|নিয়ম|বিধি|ধারা|গেজেট|সূত্র|ফর্মুলা|ন্যূনতম\s*মজুরি|সর্বনিম্ন\s*মজুরি|ন্যূনতম\s*বেতন|সর্বনিম্ন\s*বেতন|মাতৃত্বকালীন|গ্র্যাচুইটি|গ্রাচুইটি|অর্জিত\s*ছুটি|নৈমিত্তিক\s*ছুটি|অসুস্থ\s*ছুটি|উৎসব\s*ছুটি|উৎসব\s*বোনাস|ঈদ\s*বোনাস|সাপ্তাহিক\s*ছুটি|ওভারটাইম\s*রেট|ওটি\s*রেট|ওভারটাইম\s*কত\s*গুণ|ওভারটাইম\s*কত\s*টাকা|ওভারটাইমের\s*আইন|ওটি\s*আইন|দ্বিগুণ|অনুপস্থিতি\s*কর্তন|হেল্পলাইন|অ্যাডমিন\s*নোট|minimum\s*wage|labour\s*law|labor\s*law|festival\s*bonus|eid\s*bonus|weekly\s*holiday|earned\s*leave|casual\s*leave|sick\s*leave|maternity|gratuity|formula|ot\s*rate|ot\s*law|overtime\s*rate|overtime\s*law|double\s*rate|rule\s*\d+|sec\s*\d+)/.test(
       q
     );
   if (asksLawOrRuleExplicit) {
@@ -1895,6 +1886,44 @@ export function splitReadySentences(
   }
 
   return { ready, nextConsumed: safeStart + cursor };
+}
+
+/** Replies up to this length use ONE single TTS call for gapless natural prosody. */
+export const XONA_TTS_SINGLE_CALL_MAX_CHARS = 220;
+
+/**
+ * Prepares a complete reply for TTS playback:
+ * - Short replies (<= 220 chars) -> ONE single chunk (one TTS call, zero gap).
+ * - Long replies (> 220 chars) -> clean sentence chunks merged up to ~200 chars
+ *   so chunk 1 starts playing immediately while chunk 2+ prefetch in parallel.
+ */
+export function buildXonaTtsChunks(
+  fullText: string,
+  spokenLang: 'bn' | 'en' = 'bn',
+  singleCallMaxChars = XONA_TTS_SINGLE_CALL_MAX_CHARS
+): string[] {
+  const normalized = normalizeTextForXonaTts(String(fullText || ''), spokenLang);
+  if (normalized.length < 2) return [];
+  if (normalized.length <= singleCallMaxChars) return [normalized];
+
+  const { ready } = splitReadySentences(String(fullText || ''), 0, true, spokenLang);
+  if (ready.length <= 1) return [normalized];
+
+  const merged: string[] = [];
+  let buf = '';
+  const targetMax = Math.max(160, singleCallMaxChars - 20);
+  for (const part of ready) {
+    if (!buf) {
+      buf = part;
+    } else if (`${buf} ${part}`.length <= targetMax) {
+      buf = `${buf} ${part}`;
+    } else {
+      merged.push(buf);
+      buf = part;
+    }
+  }
+  if (buf) merged.push(buf);
+  return merged.length > 0 ? merged : [normalized];
 }
 
 const FEMALE_VOICE_HINT =
@@ -2728,24 +2757,15 @@ export function buildXonaBanglaFallback(
   const q = String(question || '').trim().toLowerCase();
 
   if (/(ছুটির\s*দিন|শুক্রবার|সাপ্তাহিক\s*ছুটি|holiday|friday)/.test(q)) {
-    return 'ছুটির দিনে কাজ করলে আপনার কারখানার নীতি ও শ্রম আইন অনুযায়ী সাধারণত বিকল্প ছুটি বা দ্বিগুণ মজুরি প্রযোজ্য হয় — নিশ্চিত হতে আপনার নিয়োগপত্র বা এইচআর থেকে জেনে নিন। অ্যাপে "ওভারটাইম" ও "হাজিরা" ট্যাবে দিনটির কাজ সহজে লিখে রাখতে পারবেন।';
+    return 'বাংলাদেশ শ্রম আইন অনুযায়ী সপ্তাহে ১ দিন পূর্ণ সাপ্তাহিক ছুটি প্রাপ্য (সাধারণত শুক্রবার)। ছুটির দিনে কাজ করলে সাধারণত বিকল্প ছুটি বা দ্বিগুণ হারের মজুরি প্রযোজ্য হয় — নিশ্চিত হতে আপনার নিয়োগপত্র বা এইচআর থেকে জেনে নিন।';
   }
-  if (/(ওভারটাইম|ওটি|overtime|\bot\b)/.test(q)) {
-    return 'ওভারটাইম হিসাব করতে আপনার প্রোফাইলের মূল বেতন ও ঘণ্টা অনুযায়ী অ্যাপ নিজেই আনুমানিক আয় দেখায়। "আজ ২ ঘণ্টা ওভারটাইম করেছি" লিখলে আমি সরাসরি কার্ড তৈরি করে দেবো!';
+  if (/(ওভারটাইম|ওটি|overtime|\bot\b)/.test(q) && /(আইন|নিয়ম|নিয়ম|রেট|হার|সূত্র|গুণ|কত|rate|law|rule|formula)/.test(q)) {
+    return 'বাংলাদেশ শ্রম আইন (ধারা ১০৮) অনুযায়ী ওভারটাইম হার সাধারণ মূল ঘণ্টা হারের দ্বিগুণ (2×) — সূত্র: (মূল বেতন ÷ ২০৮) × ২। উদাহরণ: মূল বেতন ৳ ৬,৭০০ হলে ঘণ্টায় সাধারণ হার ৳ ৩২.২১, তাই ওভারটাইম হার ৳ ৬৪.৪২/ঘণ্টা (২ ঘণ্টায় আনুমানিক ৳ ১২৮.৮৫)।';
   }
-  if (/(বেতন|বোনাস|ইনক্রিমেন্ট|মজুরি|salary|bonus)/.test(q)) {
-    return 'বেতন, ভাতা বা বোনাসের হিসাব আপনার সংরক্ষিত তথ্য দিয়েই অ্যাপ হিসাব করে। "এই মাসের বেতন কত?" লিখলে এখনই চার্ট ও টেবিলসহ দেখিয়ে দেবো!';
-  }
-  if (/(খরচ|বাজার|হিসাব|টাকা|expense|bazar)/.test(q)) {
-    return 'খরচ বা বাজারের হিসাব লিখতে শুধু বলুন যেমন: "আজ ৫০০ টাকা বাজার করছি" — আমি সঠিক তারিখে সেভ করে হিসাবের পাতায় দেখিয়ে দেবো।';
-  }
-  if (/(হাজিরা|উপস্থিত|অনুপস্থিত|দেরি|attendance|present|absent)/.test(q)) {
-    return 'হাজিরা দিতে "আজকে উপস্থিত" বা "গতকাল ছুটি ছিল" লিখলেই আমি নিশ্চিত করার কার্ড দেখাবো — হ্যাঁ চাপলেই সেভ হয়ে যাবে।';
-  }
-  if (/(কীভাবে|কিভাবে|কাজ|ব্যবহার|শেখাও|বুঝাও)/.test(q)) {
+  if (/(কীভাবে|কিভাবে|কী\s*করে|কি\s*করে|শেখাও|শিখাও|বুঝাও|গাইড|ট্যাব\s*ব্যবহার|কী\s*কাজ)/.test(q)) {
     return `${guide.labelBn} পাতায় ${guide.whatIsBn}\nআরও ধাপ জানতে "বিস্তারিত বলো" লিখুন।`;
   }
-  return 'হ্যাঁ, শুনছি! আপনার প্রশ্নটি এই মুহূর্তে পুরোপুরি আনতে পারিনি — আরেকবার ছোট করে লিখলে অথবা হাজিরা, ওভারটাইম, বেতন, শ্রম আইন বা বাজারের হিসাব জানতে চাইলে এখনই স্পষ্ট উত্তর দিতে পারবো।';
+  return 'দুঃখিত, এই মুহূর্তে উত্তরটা আনা যায়নি — আরেকবার একটু ছোট করে জিজ্ঞেস করবেন?';
 }
 
 /**

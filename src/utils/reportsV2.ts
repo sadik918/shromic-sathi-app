@@ -312,7 +312,11 @@ export function buildCanonicalReportYear(params: {
   let bestMonth: ReportMonthSnapshot | null = null;
   if (fullRealMonths.length >= 2) {
     bestMonth = [...fullRealMonths].sort(
-      (a, b) => b.netEarned - a.netEarned || b.presentDays - a.presentDays
+      (a, b) =>
+        b.netEarned - a.netEarned ||
+        b.presentDays - a.presentDays ||
+        b.overtimeHours - a.overtimeHours ||
+        b.month.localeCompare(a.month)
     )[0];
   }
 

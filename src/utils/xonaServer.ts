@@ -804,8 +804,9 @@ export async function generateXonaReply(
 // Prompt 72: Server / Worker TTS Route (POST /xona/tts -> Gemini Flash TTS)
 // =============================================================================
 
-export const XONA_TTS_PRIMARY_MODEL = 'gemini-3.8-flash-lite-tts';
-export const XONA_TTS_FALLBACK_MODEL = 'gemini-3.8-flash-tts';
+export const XONA_TTS_PRIMARY_MODEL = 'gemini-3.8-flash-tts';
+export const XONA_TTS_FALLBACK_MODEL = 'gemini-3.8-flash-lite-tts';
+const ttsModelCooldownUntil = new Map<string, number>();
 
 interface CachedServerTtsAudio {
   buffer: Buffer;
@@ -916,7 +917,7 @@ export async function synthesizeXonaSpeech(
   // Step 1: Try Cloudflare Worker POST /xona/tts { text, lang }
   if (cleanWorker && (input.bypassCooldown || Date.now() > workerTtsNotImplementedUntil)) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15_000);
+    const timer = setTimeout(() => controller.abort(), 2500);
     try {
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
@@ -950,7 +951,14 @@ export async function synthesizeXonaSpeech(
             spokenText,
           };
         }
-      } else if (resp.status === 404 || resp.status === 405 || resp.status === 501) {
+      } else if (
+        resp.status === 404 ||
+        resp.status === 405 ||
+        resp.status === 501 ||
+        resp.status === 502 ||
+        resp.status === 503 ||
+        resp.status === 504
+      ) {
         workerTtsNotImplementedUntil = Date.now() + 60_000;
       }
     } catch {
@@ -967,34 +975,41 @@ export async function synthesizeXonaSpeech(
         ? 'Warm, soft, polite young Bangladeshi female voice named জোনা (Xona). Speak clear natural conversational Bengali with gentle sentence pauses and accurate Bangla pronunciation of numbers, taka amounts, and dates.'
         : 'Warm, soft, polite female voice named Xona. Speak clear friendly conversational English at a steady natural pace.';
 
-    const modelsToTry = [XONA_TTS_PRIMARY_MODEL, XONA_TTS_FALLBACK_MODEL];
-    for (const model of modelsToTry) {
+    const callTtsModel = async (model: string): Promise<XonaSynthesizeTtsResult | null> => {
+      if ((ttsModelCooldownUntil.get(model) || 0) > Date.now()) {
+        return null;
+      }
       try {
-        const interaction = (await input.audioAi.interactions.create({
-          model,
-          input: [
-            {
-              type: 'text',
-              text: spokenText,
-              annotations: [
+        const interaction = (await Promise.race([
+          input.audioAi!.interactions.create({
+            model,
+            input: [
+              {
+                type: 'text',
+                text: spokenText,
+                annotations: [
+                  {
+                    type: 'speech_metadata',
+                    style,
+                  },
+                ],
+              },
+            ],
+            response_format: { type: 'audio' },
+            generation_config: {
+              speech_config: [
                 {
-                  type: 'speech_metadata',
-                  style,
+                  language: input.lang === 'bn' ? 'bn-BD' : 'en-US',
+                  voice: 'Kore',
                 },
               ],
             },
-          ],
-          response_format: { type: 'audio' },
-          generation_config: {
-            speech_config: [
-              {
-                language: input.lang === 'bn' ? 'bn-BD' : 'en-US',
-                voice: 'Kore',
-              },
-            ],
-          },
-          store: false,
-        })) as { output_audio?: { data?: string; mime_type?: string } };
+            store: false,
+          }),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('TTS_MODEL_TIMEOUT')), 12_000)
+          ),
+        ])) as { output_audio?: { data?: string; mime_type?: string } };
 
         const audioData = interaction?.output_audio?.data;
         if (typeof audioData === 'string' && audioData.trim().length > 0) {
@@ -1024,9 +1039,71 @@ export async function synthesizeXonaSpeech(
             };
           }
         }
-      } catch {
-        // Try next TTS model cleanly
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err || '');
+        if (/429|rate\s*limit|quota/i.test(msg)) {
+          ttsModelCooldownUntil.set(model, Date.now() + 10 * 60_000);
+        }
       }
+      return null;
+    };
+
+    const hedgedResult = await new Promise<XonaSynthesizeTtsResult | null>((resolve) => {
+      let settled = false;
+      let fallbackStarted = false;
+      let primaryDone = false;
+      let fallbackDone = false;
+      let hedgeTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const maybeResolveNull = () => {
+        if (!settled && primaryDone && fallbackDone) {
+          settled = true;
+          if (hedgeTimer) clearTimeout(hedgeTimer);
+          resolve(null);
+        }
+      };
+
+      const startFallback = () => {
+        if (fallbackStarted || settled) return;
+        fallbackStarted = true;
+        if ((ttsModelCooldownUntil.get(XONA_TTS_FALLBACK_MODEL) || 0) > Date.now()) {
+          fallbackDone = true;
+          maybeResolveNull();
+          return;
+        }
+        void callTtsModel(XONA_TTS_FALLBACK_MODEL).then((res) => {
+          fallbackDone = true;
+          if (settled) return;
+          if (res?.ok) {
+            settled = true;
+            if (hedgeTimer) clearTimeout(hedgeTimer);
+            resolve(res);
+          } else {
+            maybeResolveNull();
+          }
+        });
+      };
+
+      hedgeTimer = setTimeout(startFallback, 5500);
+
+      void callTtsModel(XONA_TTS_PRIMARY_MODEL).then((res) => {
+        primaryDone = true;
+        if (settled) return;
+        if (res?.ok) {
+          settled = true;
+          if (hedgeTimer) clearTimeout(hedgeTimer);
+          resolve(res);
+        } else if (!fallbackStarted) {
+          if (hedgeTimer) clearTimeout(hedgeTimer);
+          startFallback();
+        } else {
+          maybeResolveNull();
+        }
+      });
+    });
+
+    if (hedgedResult?.ok) {
+      return hedgedResult;
     }
   }
 

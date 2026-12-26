@@ -669,7 +669,7 @@ async function startServer() {
         });
       };
 
-      hedgeTimer = setTimeout(startGemini, 1500);
+      hedgeTimer = setTimeout(startGemini, 2800);
 
       void workerPromise
         .then((res) => {

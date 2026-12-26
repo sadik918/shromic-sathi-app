@@ -1263,6 +1263,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ onOpenAttendance }) =>
                   <div className="grid grid-cols-12 gap-2 min-w-[600px] lg:min-w-0 items-end pt-4">
                     {yearSummary.months.map((m) => {
                       const isSelected = selectedBarMonth === m.month;
+                      const isBestMonth = yearSummary.bestMonth?.month === m.month;
                       const heightPct = m.hasRealData
                         ? Math.max(10, Math.round((m.netEarned / maxYearBarVal) * 100))
                         : 0;
@@ -1275,14 +1276,27 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ onOpenAttendance }) =>
                               onClick={() =>
                                 setSelectedBarMonth((prev) => (prev === m.month ? null : m.month))
                               }
-                              aria-label={`${formatMonthLabel(m.month, lang)}: ${formatBDT(m.netEarned, lang)}`}
-                              className="w-full h-[148px] flex flex-col justify-end items-center group cursor-pointer focus:outline-none"
+                              aria-label={`${formatMonthLabel(m.month, lang)}: ${formatBDT(m.netEarned, lang)}${
+                                isBestMonth ? (isBn ? ' (সেরা মাস)' : ' (Best Month)') : ''
+                              }`}
+                              className="w-full h-[148px] flex flex-col justify-end items-center group cursor-pointer focus:outline-none relative"
                             >
+                              {isBestMonth && (
+                                <span
+                                  data-testid="reports-best-month-bar-badge"
+                                  className="mb-1 inline-flex items-center gap-0.5 text-[10px] font-bold text-[#B45309] dark:text-amber-300"
+                                >
+                                  <Award className="w-3 h-3 text-[#F59E0B]" aria-hidden="true" />
+                                  {isBn ? 'সেরা' : 'Best'}
+                                </span>
+                              )}
                               <div
                                 className={`w-full max-w-[38px] rounded-t-[10px] transition-all duration-500 ${
                                   isSelected
                                     ? 'bg-[#F59E0B]'
-                                    : 'bg-[#059669] group-hover:bg-[#064E3B] dark:bg-emerald-500'
+                                    : isBestMonth
+                                      ? 'bg-[#047857] ring-2 ring-[#F59E0B]/70 dark:bg-emerald-400'
+                                      : 'bg-[#059669] group-hover:bg-[#064E3B] dark:bg-emerald-500'
                                 }`}
                                 style={{
                                   height: chartMounted ? `${heightPct}%` : '4%',
@@ -1556,9 +1570,17 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ onOpenAttendance }) =>
                           <span>{isBn ? 'সেরা মাস' : 'Best Month'}</span>
                         </p>
                         {yearSummary.bestMonth ? (
-                          <p className="text-[14px] font-extrabold text-[#064E3B] dark:text-emerald-300">
-                            {formatMonthLabel(yearSummary.bestMonth.month, lang)}
-                          </p>
+                          <div>
+                            <p
+                              data-testid="reports-best-month-label"
+                              className="text-[14px] font-extrabold text-[#064E3B] dark:text-emerald-300"
+                            >
+                              {formatMonthLabel(yearSummary.bestMonth.month, lang)}
+                            </p>
+                            <p className="text-[12px] font-semibold text-[#374151] dark:text-slate-300 tabular-nums">
+                              {formatBDT(yearSummary.bestMonth.netEarned, lang)}
+                            </p>
+                          </div>
                         ) : (
                           <p className="text-[13px] text-[#374151] dark:text-slate-400">
                             {isBn ? 'অন্তত ২টি পূর্ণ মাস দরকার' : 'Needs 2+ full months'}

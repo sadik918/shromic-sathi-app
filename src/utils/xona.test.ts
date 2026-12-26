@@ -63,6 +63,8 @@ import {
   resolveActiveXonaGuide,
   resolveGuideNavTarget,
   sanitizeXonaErrorForUser,
+  XONA_TTS_SINGLE_CALL_MAX_CHARS,
+  buildXonaTtsChunks,
   splitReadySentences,
   writeXonaAdminDeviceVoice,
   writeXonaHiddenPreference,
@@ -1741,7 +1743,7 @@ test('Prompt 75: Bangla-first default always, normal duty/small talk, and automa
     });
     assert.equal(hasBengaliScript(safeFallbackRes.reply), true);
     assert.equal(
-      safeFallbackRes.reply.includes('খরচ') || safeFallbackRes.reply.includes('শুনছি'),
+      safeFallbackRes.reply.includes('দুঃখিত') || safeFallbackRes.reply.includes('উত্তরটা'),
       true
     );
     assert.ok(hasBengaliScript(buildXonaBanglaFallback('টেস্ট', 'dashboard')));
@@ -2034,9 +2036,9 @@ test('Prompt 79: fast reply constants, 6-turn history cap, zero retry loop, cach
   // 4. Slow/down server Bangla fallback gives helpful natural answer without dead retry error
   for (const [q, expectedRe] of [
     ['গার্মেন্টসে ছুটির দিনে কাজ করলে কীভাবে হিসাব হয়?', /ছুটির দিনে/],
-    ['ওভারটাইম হিসাব কীভাবে করবো?', /ওভারটাইম/],
-    ['আজ বাজারের খরচ কীভাবে রাখবো?', /বাজার/],
-    ['সাধারণ একটি প্রশ্ন করছি', /শুনছি/],
+    ['ওভারটাইম হিসাব কীভাবে করবো?', /ওভারটাইম|দ্বিগুণ/],
+    ['আজ বাজারের খরচ কীভাবে রাখবো?', /পাতায়|বিস্তারিত|উত্তরটা/],
+    ['সাধারণ একটি প্রশ্ন করছি', /দুঃখিত|উত্তরটা/],
   ] as const) {
     const fb = buildXonaBanglaFallback(q, 'dashboard');
     assert.match(fb, expectedRe);
@@ -2245,9 +2247,92 @@ test('Prompt 81: law/knowledge questions never create leave cards or deflect, fr
   assert.ok(ttsSrc.includes('onloadedmetadata'), 'HTMLAudioElement must attach onloadedmetadata watchdog');
   assert.ok(ttsSrc.includes('ontimeupdate'), 'HTMLAudioElement must attach ontimeupdate end detection');
   assert.ok(ttsSrc.includes('audioBuffer?.duration'), 'AudioContext playback must have duration-aware watchdog');
-  assert.ok(widgetSrc.includes('safetyResetTimer'), 'Widget speakText must guard with safetyResetTimer');
+  assert.ok(!widgetSrc.includes('40_000'), 'Widget must not kill long multi-chunk replies with a 40s cutoff');
   assert.ok(widgetSrc.includes('isXonaGeneralKnowledgeQuestion'), 'Widget must route general knowledge questions to local pack');
-  assert.ok(serverSrc.includes('1500'), 'Server /api/xona/chat must hedge Worker with fast Gemini');
+  assert.ok(serverSrc.includes('2800') || serverSrc.includes('1500'), 'Server /api/xona/chat must hedge Worker with fast Gemini');
+});
+
+test('Prompt 82: OT law gives exact 2x basic hourly rate + example, fallback never redirects general questions to tabs, TTS unlocks gesture & cools down 502, and bestMonth stays consistent', () => {
+  // 1) OT law queries return exact 2x basic hourly rate + RMG Grade 4 example
+  const otQueries = [
+    'ওভারটাইম রেট কত?',
+    'ওভারটাইমের আইন কী?',
+    'ওভারটাইম কত গুণ?',
+    'OT rate law formula',
+  ];
+  for (const q of otQueries) {
+    assert.equal(isXonaGeneralKnowledgeQuestion(q), true, `Should be general knowledge: ${q}`);
+    const ans = answerXonaFromInAppGuide({ question: q, activeTab: 'dashboard', lang: 'bn' });
+    assert.equal(ans.isUnknown, false, `Expected knowledge pack answer for: ${q}`);
+    assert.match(ans.reply, /দ্বিগুণ|2×/, `OT law answer must state double (2x) rate: ${ans.reply}`);
+    assert.match(ans.reply, /২০৮/, `OT law answer must include 208 divisor: ${ans.reply}`);
+    assert.match(ans.reply, /৬,৭০০.*৬৪\.৪২/s, `OT law answer must include worked example: ${ans.reply}`);
+  }
+
+  // 2) Fallback MUST NEVER redirect unrelated general questions containing "কাজ" to tabs
+  const stressFallback = buildXonaBanglaFallback('কাজের চাপে মন খারাপ লাগলে কী করব?', 'attendance');
+  assert.ok(!stressFallback.includes('হাজিরা'), `Fallback must NOT redirect general question to active tab: ${stressFallback}`);
+  assert.ok(!stressFallback.includes('পাতায়'), `Fallback must NOT dump tab lecture: ${stressFallback}`);
+  assert.ok(!stressFallback.includes('কার্ড'), `Fallback must NOT push entry card: ${stressFallback}`);
+
+  const otFallback = buildXonaBanglaFallback('ওভারটাইম রেট কত?', 'dashboard');
+  assert.match(otFallback, /দ্বিগুণ|2×/);
+  assert.match(otFallback, /৬৪\.৪২/);
+
+  // 3) TTS gesture unlock + 502 cooldown + AudioContext autoplay fallback
+  const ttsSrc = fs.readFileSync(path.join(process.cwd(), 'src/utils/xonaTts.ts'), 'utf8');
+  const serverModSrc = fs.readFileSync(path.join(process.cwd(), 'src/utils/xonaServer.ts'), 'utf8');
+  const widgetSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/XonaAssistantWidget.tsx'), 'utf8');
+  assert.ok(ttsSrc.includes('export function unlockXonaAudioForGesture'), 'xonaTts must export unlockXonaAudioForGesture');
+  assert.ok(ttsSrc.includes('resp.status === 502'), 'xonaTts must cool down Worker TTS on 502');
+  assert.ok(ttsSrc.includes('htmlResult.formatFailed || htmlResult.blocked'), 'xonaTts must fall back to unlocked AudioContext on NotAllowedError');
+  assert.ok(serverModSrc.includes('resp.status === 502'), 'xonaServer must cool down Worker TTS on 502');
+  assert.ok(widgetSrc.includes('unlockXonaAudioForGesture()'), 'Widget must unlock audio synchronously on tap');
+  assert.ok(widgetSrc.includes('data-testid="xona-listen-btn"'), 'Listen button must have test id');
+  assert.ok(!widgetSrc.includes('bypassWorkerCooldown: true'), 'speakText must respect Worker TTS cooldown');
+
+  // 4) Year bestMonth deterministic tie-breaking + bar/card parity
+  const reportsSrc = fs.readFileSync(path.join(process.cwd(), 'src/utils/reportsV2.ts'), 'utf8');
+  const reportsUiSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/ReportsView.tsx'), 'utf8');
+  assert.ok(reportsSrc.includes('b.month.localeCompare(a.month)'), 'bestMonth sort must have deterministic month tie-breaker');
+  assert.ok(reportsUiSrc.includes('data-testid="reports-best-month-bar-badge"'), 'Yearly bar chart must highlight matching bestMonth');
+  assert.ok(reportsUiSrc.includes('formatBDT(yearSummary.bestMonth.netEarned, lang)'), 'Year Review card must show bestMonth netEarned matching share card');
+});
+
+test('Prompt 83: short replies use 1 TTS call, long replies chunk on sentence boundaries with parallel prefetch, transient retry, resume-on-error, and no premature cutoff', () => {
+  assert.equal(XONA_TTS_SINGLE_CALL_MAX_CHARS, 220);
+
+  // 1) Short multi-sentence reply -> ONE single TTS call
+  const shortReply = 'ওয়ালাইকুম আসসালাম! আজকের দিনটা কেমন কাটছে? কোনো হিসাব রাখতে চাইলে বলুন।';
+  const shortChunks = buildXonaTtsChunks(shortReply, 'bn');
+  assert.equal(shortChunks.length, 1, `Short reply must use 1 TTS call, got ${shortChunks.length}`);
+  assert.ok(!/[*#/]/.test(shortChunks[0]), 'TTS chunk must be clean of markdown symbols');
+
+  // 2) Long reply -> multiple sentence-aligned chunks, never cutting mid-sentence
+  const longReply =
+    'বাংলাদেশ শ্রম আইন অনুযায়ী ওভারটাইম হার সাধারণ মূল ঘণ্টা হারের দ্বিগুণ হয়। ' +
+    'সূত্রটি হলো মূল বেতন ভাগ দুই শত আট গুণ দুই। ' +
+    'উদাহরণস্বরূপ মূল বেতন ৬,৭০০ টাকা হলে সাধারণ ঘণ্টা হার ৩২ টাকা ২১ পয়সা হয়। ' +
+    'তাই দ্বিগুণ ওভারটাইম হার হবে ঘণ্টায় ৬৪ টাকা ৪২ পয়সা। ' +
+    'সাপ্তাহিক বা সরকারি ছুটির দিনে কাজ করলে সাধারণত দ্বিগুণ হার অথবা বিকল্প ছুটি প্রযোজ্য হতে পারে।';
+  const longChunks = buildXonaTtsChunks(longReply, 'bn');
+  assert.ok(longChunks.length >= 2, `Long reply must split into 2+ chunks, got ${longChunks.length}`);
+  for (const ch of longChunks) {
+    assert.ok(ch.trim().length > 0);
+    assert.ok(ch.length <= 260, `Chunk too long (${ch.length}): ${ch}`);
+    assert.match(ch.trim(), /[।!?]$/, `Chunk must end on a complete sentence boundary: ${ch}`);
+  }
+
+  // 3) In-flight deduplication, 90s ceiling (no 16kHz/MP3 cutoff), transient retry, and t=0 eager prefetch wiring
+  const ttsSrc = fs.readFileSync(path.join(process.cwd(), 'src/utils/xonaTts.ts'), 'utf8');
+  const widgetSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/XonaAssistantWidget.tsx'), 'utf8');
+  assert.ok(ttsSrc.includes('inFlightTtsRequests'), 'xonaTts must deduplicate concurrent prefetch + playback requests');
+  assert.ok(ttsSrc.includes('90_000'), 'xonaTts watchdogs must allow up to 90s per chunk');
+  assert.ok(ttsSrc.includes("fetchedBn.reason === 'unavailable'"), 'xonaTts must retry transient unavailable chunk fetch once');
+  assert.ok(widgetSrc.includes('const preChunks = buildXonaTtsChunks(safeText, replyLang);'), 'streamAssistantReply must start TTS chunks at t=0');
+  assert.ok(widgetSrc.includes('prefetchAhead(q);\n      if (q.speaking) return;'), 'pumpTtsQueue must prefetch newly arrived chunks even while speaking');
+  assert.ok(widgetSrc.includes('const chunks = buildXonaTtsChunks(text, targetLang);'), 'speakText must reuse chunked prefetch queue');
+  assert.ok(widgetSrc.includes('Resume cleanly with next chunk'), 'speakText must resume on chunk error');
 });
 
 

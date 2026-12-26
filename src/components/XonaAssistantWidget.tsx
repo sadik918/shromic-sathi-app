@@ -92,6 +92,7 @@ import {
   resolveActiveXonaGuide,
   resolveGuideNavTarget,
   sanitizeXonaErrorForUser,
+  buildXonaTtsChunks,
   splitReadySentences,
   writeXonaHiddenPreference,
   writeXonaVoicePrefs,
@@ -105,7 +106,11 @@ import {
   XONA_KNOWLEDGE_VERSION,
   readCachedXonaKnowledgeNote,
 } from '../utils/xonaKnowledgePack';
-import { playXonaSpeechWithFallback, prefetchXonaTtsAudio } from '../utils/xonaTts';
+import {
+  playXonaSpeechWithFallback,
+  prefetchXonaTtsAudio,
+  unlockXonaAudioForGesture,
+} from '../utils/xonaTts';
 import { isSafeHttpsGatewayUrl } from '../utils/payverify';
 import {
   buildXonaUserDataSummary,
@@ -857,9 +862,20 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
 
   const speakText = useCallback(
     (msgId: string, text: string, spokenLang?: 'bn' | 'en', onFinished?: () => void) => {
+      if (!String(text || '').trim()) {
+        onFinished?.();
+        return;
+      }
+      unlockXonaAudioForGesture();
       const targetLang: 'bn' | 'en' =
         spokenLang || detectXonaReplyLanguage(text, sessionReplyLang);
       stopSpeaking();
+
+      const chunks = buildXonaTtsChunks(text, targetLang);
+      if (chunks.length === 0) {
+        onFinished?.();
+        return;
+      }
 
       const controller = new AbortController();
       ttsAbortRef.current = controller;
@@ -877,30 +893,55 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       const preferredName = readXonaAdminDeviceVoice() || undefined;
 
       setSpeakingMsgId(msgId);
-      const safetyResetTimer = window.setTimeout(() => {
-        if (ttsSessionRef.current === sessionToken) {
-          setSpeakingMsgId((prev) => (prev === msgId ? null : prev));
+
+      // Prefetch chunk 1 and chunk 2 immediately so long replies play gapless (short replies = 1 call)
+      if (targetLang === 'bn') {
+        for (const ahead of chunks.slice(0, 2)) {
+          void prefetchXonaTtsAudio({
+            text: ahead,
+            lang: targetLang,
+            workerUrl: publicConfig.workerUrl,
+          });
         }
-      }, 40_000);
-      void playXonaSpeechWithFallback({
-        text,
-        lang: targetLang,
-        profileId: publicConfig.voiceProfile,
-        rate: userVoiceRate || profile.rate,
-        preferredDeviceVoice: preferredName,
-        workerUrl: publicConfig.workerUrl,
-        voices: availableVoices,
-        signal: controller.signal,
-        bypassWorkerCooldown: true,
-        onAudioStart: () => {
-          if (ttsSessionRef.current === sessionToken && !controller.signal.aborted) {
-            setSpeakingMsgId(msgId);
-            setShowBnVoiceNote(false);
+      }
+
+      void (async () => {
+        for (let idx = 0; idx < chunks.length; idx += 1) {
+          if (controller.signal.aborted || ttsSessionRef.current !== sessionToken) break;
+          // Keep prefetching 2 chunks ahead while current chunk plays
+          if (targetLang === 'bn') {
+            for (const ahead of chunks.slice(idx + 1, idx + 3)) {
+              void prefetchXonaTtsAudio({
+                text: ahead,
+                lang: targetLang,
+                workerUrl: publicConfig.workerUrl,
+              });
+            }
           }
-        },
-        onMissingBnVoiceTextOnly: triggerBnVoiceNoteOnce,
-      }).finally(() => {
-        window.clearTimeout(safetyResetTimer);
+          try {
+            await playXonaSpeechWithFallback({
+              text: chunks[idx],
+              lang: targetLang,
+              profileId: publicConfig.voiceProfile,
+              rate: userVoiceRate || profile.rate,
+              preferredDeviceVoice: preferredName,
+              workerUrl: publicConfig.workerUrl,
+              voices: availableVoices,
+              signal: controller.signal,
+              onAudioStart: () => {
+                if (ttsSessionRef.current === sessionToken && !controller.signal.aborted) {
+                  setSpeakingMsgId(msgId);
+                  setShowBnVoiceNote(false);
+                }
+              },
+              onMissingBnVoiceTextOnly:
+                idx === chunks.length - 1 ? triggerBnVoiceNoteOnce : undefined,
+            });
+          } catch {
+            // Resume cleanly with next chunk instead of stopping mid-reply
+          }
+        }
+      })().finally(() => {
         if (ttsAbortRef.current === controller) {
           ttsAbortRef.current = null;
         }
@@ -1162,11 +1203,27 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     [autoSpeak, maybeResumeCallListen, speakText]
   );
 
-  // Pumps sentence-by-sentence TTS queue smoothly while text streams, prefetching next chunk
+  // Pumps sentence-by-sentence TTS queue smoothly while text streams, eagerly prefetching next 2 chunks
+  // and resuming cleanly to the next chunk if any single chunk errors (stops ONLY on user tap).
   const pumpTtsQueue = useCallback(() => {
+    const prefetchAhead = (q: NonNullable<typeof ttsQueueRef.current>) => {
+      if (q.lang !== 'bn' || q.cancelled || q.controller.signal.aborted) return;
+      for (const ahead of q.items.slice(0, 2)) {
+        void prefetchXonaTtsAudio({
+          text: ahead,
+          lang: q.lang,
+          workerUrl: publicConfig.workerUrl,
+        });
+      }
+    };
+
     const runNext = () => {
       const q = ttsQueueRef.current;
-      if (!q || q.cancelled || q.controller.signal.aborted || q.speaking) return;
+      if (!q || q.cancelled || q.controller.signal.aborted) return;
+
+      // Always prefetch newly arrived chunks even while the current chunk is actively playing
+      prefetchAhead(q);
+      if (q.speaking) return;
 
       const nextSentence = q.items.shift();
       if (!nextSentence) {
@@ -1195,14 +1252,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       setSpeakingMsgId(q.msgId);
       if (q.fromCall && callModeRef.current) setCallPhase('speaking');
 
-      if (q.lang === 'bn' && q.items.length > 0) {
-        void prefetchXonaTtsAudio({
-          text: q.items[0],
-          lang: q.lang,
-          workerUrl: publicConfig.workerUrl,
-          signal: q.controller.signal,
-        });
-      }
+      // Prefetch upcoming chunks in parallel while current chunk fetches/plays
+      prefetchAhead(q);
 
       void playXonaSpeechWithFallback({
         text: nextSentence,
@@ -1213,13 +1264,23 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         workerUrl: publicConfig.workerUrl,
         voices: availableVoices,
         signal: q.controller.signal,
-        onAudioStart: () => setShowBnVoiceNote(false),
-        onMissingBnVoiceTextOnly: triggerBnVoiceNoteOnce,
-      }).finally(() => {
-        if (q.cancelled || q.controller.signal.aborted || ttsQueueRef.current !== q) return;
-        q.speaking = false;
-        runNext();
-      });
+        onAudioStart: () => {
+          if (!q.cancelled && !q.controller.signal.aborted && ttsQueueRef.current === q) {
+            setSpeakingMsgId(q.msgId);
+            setShowBnVoiceNote(false);
+          }
+        },
+        onMissingBnVoiceTextOnly:
+          q.streamDone && q.items.length === 0 ? triggerBnVoiceNoteOnce : undefined,
+      })
+        .catch(() => {
+          // Resume cleanly on next chunk instead of cutting off mid-reply
+        })
+        .finally(() => {
+          if (q.cancelled || q.controller.signal.aborted || ttsQueueRef.current !== q) return;
+          q.speaking = false;
+          runNext();
+        });
     };
 
     runNext();
@@ -1297,7 +1358,15 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       // Preserve whitespace & line breaks cleanly while revealing word-by-word
       const tokens = safeText.match(/\S+\s*|\n+/g) || [safeText];
       const ttsQueue = autoSpeakRef.current ? initStreamingTts(id, replyLang, fromCall) : null;
-      let consumedLen = 0;
+      // Start TTS immediately at t=0 (short reply = 1 call, long reply = chunk 1 plays while chunk 2+ prefetch)
+      if (ttsQueue && !ttsQueue.cancelled) {
+        const preChunks = buildXonaTtsChunks(safeText, replyLang);
+        if (preChunks.length > 0) {
+          ttsQueue.items.push(...preChunks);
+        }
+        ttsQueue.streamDone = true;
+        pumpTtsQueue();
+      }
 
       const initialMsg: XonaChatMessage = {
         id,
@@ -1365,23 +1434,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           });
         }
 
-        if (ttsQueue && !ttsQueue.cancelled) {
-          const { ready, nextConsumed } = splitReadySentences(
-            isDone ? safeText : partial,
-            consumedLen,
-            isDone,
-            replyLang
-          );
-          consumedLen = nextConsumed;
-          if (ready.length > 0) {
-            ttsQueue.items.push(...ready);
-            pumpTtsQueue();
-          }
-          if (isDone) {
-            ttsQueue.streamDone = true;
-            pumpTtsQueue();
-          }
-        } else if (isDone && fromCall) {
+        if (isDone && !ttsQueue && fromCall) {
           maybeResumeCallListen();
         }
 
@@ -3750,12 +3803,26 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                               <div className="flex items-center gap-3">
                                 <button
                                   type="button"
-                                  onClick={() =>
+                                  data-testid="xona-listen-btn"
+                                  aria-label={
                                     speakingMsgId === msg.id
-                                      ? stopSpeaking()
-                                      : speakText(msg.id, msg.text, msgLang)
+                                      ? msgLang === 'bn'
+                                        ? 'ভয়েস থামান'
+                                        : 'Stop audio'
+                                      : msgLang === 'bn'
+                                      ? 'উত্তর শুনুন'
+                                      : 'Listen to reply'
                                   }
-                                  className="min-h-[32px] text-[12.5px] font-bold text-[#059669] dark:text-emerald-400 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                  disabled={!msg.text.trim()}
+                                  onClick={() => {
+                                    if (speakingMsgId === msg.id) {
+                                      stopSpeaking();
+                                    } else {
+                                      unlockXonaAudioForGesture();
+                                      speakText(msg.id, msg.text, msgLang);
+                                    }
+                                  }}
+                                  className="min-h-[32px] text-[12.5px] font-bold text-[#059669] dark:text-emerald-400 inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 whitespace-nowrap"
                                 >
                                   {speakingMsgId === msg.id ? (
                                     <>

@@ -71,23 +71,40 @@ export const XONA_KNOWLEDGE_ENTRIES: XonaKnowledgeEntry[] = [
     keywords: [
       'ওভারটাইমের নিয়ম',
       'ওভারটাইম নিয়ম',
+      'ওভারটাইমের আইন',
+      'ওভারটাইম আইন',
       'ওটি নিয়ম',
+      'ওটি আইন',
       'ওভারটাইম সূত্র',
       'ওটি সূত্র',
+      'ওভারটাইম কত গুণ',
+      'ওভারটাইম কত টাকা',
+      'ওভারটাইম হিসাব',
+      'ওভারটাইম রেট',
+      'ওভারটাইম রেট কত',
+      'ওটি রেট কত',
+      'ঘণ্টায় কত ওটি',
+      'দ্বিগুণ',
+      'double rate',
+      '2x',
       '208',
       '২০৮',
       'ধারা ১০৮',
       'sec 108',
       'overtime formula',
       'overtime rule',
+      'overtime law',
+      'overtime rate',
       'ot formula',
       'ot rate',
-      'ওভারটাইম রেট',
+      'ot law',
+      'ot koto',
+      'overtime koto',
     ],
     answerBn:
-      'বাংলাদেশ শ্রম আইন (ধারা ১০৮) অনুযায়ী ঘণ্টার ওভারটাইম হার = (মূল বেতন ÷ ২০৮) × ২। সাপ্তাহিক বা সরকারি ছুটির দিনে কাজ করলে সাধারণত দ্বিগুণ হার অথবা বিকল্প ছুটি প্রযোজ্য হয়। চাইলে ওভারটাইম ট্যাবে নিজের কাস্টম রেটও সেট করতে পারবেন। (এটা সাধারণ তথ্য, আইনি পরামর্শ নয়।)',
+      'বাংলাদেশ শ্রম আইন (ধারা ১০৮) অনুযায়ী ওভারটাইম হার সাধারণ মূল ঘণ্টা হারের দ্বিগুণ (2×) — সূত্র: (মূল বেতন ÷ ২০৮) × ২।\nউদাহরণ: মূল বেতন ৳ ৬,৭০০ হলে সাধারণ ঘণ্টা হার = ৬,৭০০ ÷ ২০৮ = ৳ ৩২.২১; তাই দ্বিগুণ ওভারটাইম হার = ৳ ৬৪.৪২/ঘণ্টা (২ ঘণ্টায় আনুমানিক ৳ ১২৮.৮৫)।\nসাপ্তাহিক বা সরকারি ছুটির দিনে কাজ করলে সাধারণত দ্বিগুণ হার বা বিকল্প ছুটি প্রযোজ্য হয়। (এটা সাধারণ তথ্য, আইনি পরামর্শ নয়।)',
     answerEn:
-      'Per Bangladesh Labor Act (Sec 108), Hourly OT Rate = (Basic ÷ 208) × 2. Working on a weekly or public holiday generally carries 2x holiday rate or compensatory leave. You can also set a custom rate inside Overtime. (General info, not legal advice.)',
+      'Per Bangladesh Labor Act (Sec 108), Overtime Rate is DOUBLE (2×) the regular basic hourly rate: (Basic ÷ 208) × 2.\nExample: With Basic BDT 6,700, regular hourly = 6,700 ÷ 208 = BDT 32.21, so 2× OT rate = BDT 64.42/hr (2 hrs ≈ BDT 128.85).\nWeekly/public holiday work generally carries double rate or compensatory leave. (General info, not legal advice.)',
   },
   {
     id: 'minimum_wage_rule',
@@ -538,12 +555,12 @@ export function buildXonaKnowledgeSummaryForPrompt(params: {
       ? [
           `অ্যাপ নলেজ প্যাক (${XONA_KNOWLEDGE_VERSION}) — শুধু এই তথ্য ও ব্যবহারকারীর আসল ডেটা থেকে উত্তর দিন, কিছু বানিয়ে বলবেন না:`,
           'ট্যাব: হোম (সারাংশ ও ক্যালেন্ডার), হাজিরা (উপস্থিত/অনুপস্থিত/দেরি/ছুটি/শিফট), ওভারটাইম (ঘণ্টা ও রেট), বেতন (মূল+ভাতা+ওটি+বোনাস−কর্তন), হিসাব ও খরচ (বাজার/বাজেট/সঞ্চয়), ধার-দেনা (পাওনা/দেনা/কিস্তি), ক্যালকুলেটর ও শ্রম আইন, ডকুমেন্ট ভল্ট, রিপোর্ট (৫ অংশ: সংক্ষিপ্তসার/হাজিরা/আয়-ব্যয়/ক্যারিয়ার/এক্সপোর্ট), সাবস্ক্রিপশন (বন্ধ থাকলে ফ্রি; TrxID যাচাই হলেই চালু ও রসিদ), কন্টাক্ট বুক, কারখানা ইতিহাস, অ্যালার্ম, সাপোর্ট ও নোটিশ, প্রোফাইল ও সেটিংস।',
-          'নিয়ম ও সূত্র (সাধারণ তথ্য, আইনি পরামর্শ নয়): ন্যূনতম মজুরি গেজেট ২০২৩ গ্রেড ৪ মোট ১২,৫০০ (মূল ৬,৭০০); OT=(মূল বেতন÷২০৮)×২; শুক্রবার সাপ্তাহিক ছুটি (অ্যাপে ব্লক নয়); উৎসব বোনাস বিধি ১১১ (১ বছরে ২টি, প্রতিটি≥১ মাসের মূল বেতন); অর্জিত ছুটি ধারা ১১৭ (দিন÷১৮), নৈমিত্তিক ১০, অসুস্থ ১৪, উৎসব ১১+; মাতৃত্বকালীন ১৬ সপ্তাহ/১১২ দিন (৬+ মাস চাকরি, <২ সন্তান); অনুপস্থিতি কর্তন মূল বেতন÷৩০; গ্র্যাচুইটি ৫–৯ বছর ১৪ দিন/বছর, ১০+ বছর ৩০ দিন/বছর; হেল্পলাইন ১৬৩৫৭ ও ৯৯৯।',
+          'নিয়ম ও সূত্র (সাধারণ তথ্য, আইনি পরামর্শ নয়): ন্যূনতম মজুরি গেজেট ২০২৩ গ্রেড ৪ মোট ১২,৫০০ (মূল ৬,৭০০); OT দ্বিগুণ=(মূল÷২০৮)×২ (উদাঃ ৬,৭০০ হলে ৬৪.৪২/ঘণ্টা); শুক্রবার সাপ্তাহিক ছুটি (অ্যাপে ব্লক নয়); উৎসব বোনাস বিধি ১১১ (১ বছরে ২টি, প্রতিটি≥১ মাসের মূল বেতন); অর্জিত ছুটি ধারা ১১৭ (দিন÷১৮), নৈমিত্তিক ১০, অসুস্থ ১৪, উৎসব ১১+; মাতৃত্বকালীন ১৬ সপ্তাহ/১১২ দিন (৬+ মাস চাকরি, <২ সন্তান); অনুপস্থিতি কর্তন মূল বেতন÷৩০; গ্র্যাচুইটি ৫–৯ বছর ১৪ দিন/বছর, ১০+ বছর ৩০ দিন/বছর; হেল্পলাইন ১৬৩৫৭ ও ৯৯৯।',
         ]
       : [
           `App Knowledge Pack (${XONA_KNOWLEDGE_VERSION}) — answer ONLY from this pack and real user data, never invent:`,
           'Tabs: Home, Attendance, Overtime, Salary, Expenses/Budget/Savings, Loans/Debts, Calculator & Labor Law, Document Vault, Reports (Overview/Attendance/Cashflow/Career/Export), Subscriptions (free when off; TrxID requires server verification before activation & receipt), Contacts, Factory History, Alarms, Support & Notices, Profile & Settings.',
-          'Rules/Formulas (general info, not legal advice): RMG Min Wage 2023 Grade 4=BDT 12,500 (Basic 6,700); OT=(Basic÷208)×2; Friday weekly holiday (never blocked); Eid bonus Rule 111 (1+ yr = 2×≥1 mo Basic); Earned leave Sec 117 (days÷18), Casual 10, Sick 14, Festival 11+; Maternity 16 wks/112 days (6+ mo, <2 children); Absence deduction Basic÷30; Gratuity 5–9 yrs 14d/yr, 10+ yrs 30d/yr; Helplines 16357 & 999.',
+          'Rules/Formulas (general info, not legal advice): RMG Min Wage 2023 Grade 4=BDT 12,500 (Basic 6,700); OT 2x=(Basic÷208)×2 (ex: 6,700 -> 64.42/hr); Friday weekly holiday (never blocked); Eid bonus Rule 111 (1+ yr = 2×≥1 mo Basic); Earned leave Sec 117 (days÷18), Casual 10, Sick 14, Festival 11+; Maternity 16 wks/112 days (6+ mo, <2 children); Absence deduction Basic÷30; Gratuity 5–9 yrs 14d/yr, 10+ yrs 30d/yr; Helplines 16357 & 999.',
         ];
 
   if (adminNote) {

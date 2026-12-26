@@ -62,11 +62,53 @@ const SESSION_CACHE_PREFIX = 'shromik_xona_tts_v2_';
 const SESSION_CACHE_INDEX_KEY = 'shromik_xona_tts_v2_index';
 const MAX_SESSION_CACHE_ITEMS = 12;
 const MAX_SESSION_CACHE_BYTES = 64 * 1024;
-const WORKER_TTS_TIMEOUT_MS = 15_000;
-const SERVER_TTS_TIMEOUT_MS = 16_000;
+const WORKER_TTS_TIMEOUT_MS = 3_000;
+const SERVER_TTS_TIMEOUT_MS = 20_000;
 
 const memoryTtsCache = new Map<string, { bytes: Uint8Array; mimeType: string }>();
+const inFlightTtsRequests = new Map<
+  string,
+  Promise<
+    | ({ ok: true } & XonaTtsAudioPayload)
+    | {
+        ok: false;
+        aborted?: boolean;
+        reason: 'empty' | 'aborted' | 'offline' | 'unavailable';
+        detailReason?: string;
+        spokenText: string;
+      }
+  >
+>();
 let directWorkerTtsCooldownUntil = 0;
+let sharedGestureAudioCtx: AudioContext | null = null;
+
+/**
+ * Unlocks Web Audio synchronously inside a user tap/click gesture so async TTS
+ * fetched 1-4 seconds later still plays reliably on mobile Safari/Chrome.
+ */
+export function unlockXonaAudioForGesture(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const AudioCtx =
+      (window as unknown as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext })
+        .AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    if (!sharedGestureAudioCtx || sharedGestureAudioCtx.state === 'closed') {
+      sharedGestureAudioCtx = new AudioCtx();
+    }
+    if (sharedGestureAudioCtx.state === 'suspended') {
+      void sharedGestureAudioCtx.resume().catch(() => {});
+    }
+    const buf = sharedGestureAudioCtx.createBuffer(1, 1, 22_050);
+    const src = sharedGestureAudioCtx.createBufferSource();
+    src.buffer = buf;
+    src.connect(sharedGestureAudioCtx.destination);
+    src.start(0);
+  } catch {
+    // ignore unlock failures on restricted browsers
+  }
+}
 
 /** Common short phrases prioritized for cross-turn reuse in sessionStorage cache. */
 export const XONA_COMMON_PHRASE_HINTS = [
@@ -517,113 +559,168 @@ export async function fetchXonaTtsAudio(params: {
   const cleanWorker =
     rawWorker && isSafeHttpsGatewayUrl(rawWorker) ? rawWorker.replace(/\/+$/, '') : '';
 
-  let lastDetailReason = 'worker_unreachable';
+  const runCoreFetch = async (
+    effectiveSignal?: AbortSignal
+  ): Promise<
+    | ({ ok: true } & XonaTtsAudioPayload)
+    | {
+        ok: false;
+        aborted?: boolean;
+        reason: 'empty' | 'aborted' | 'offline' | 'unavailable';
+        detailReason?: string;
+        spokenText: string;
+      }
+  > => {
+    let lastDetailReason = 'worker_unreachable';
 
-  // 1. Worker route POST /xona/tts { text, lang }
-  if (
-    cleanWorker &&
-    (params.bypassWorkerCooldown || Date.now() > directWorkerTtsCooldownUntil)
-  ) {
-    const linked = linkTimeoutSignal(params.signal, WORKER_TTS_TIMEOUT_MS);
-    try {
-      const resp = await doFetch(`${cleanWorker}/xona/tts`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json, audio/wav, audio/mpeg',
-        },
-        body: JSON.stringify({ text: spokenText, lang: params.lang }),
-        signal: linked.signal,
-      });
-      if (params.signal?.aborted) {
-        return { ok: false, aborted: true, reason: 'aborted', detailReason: 'aborted', spokenText };
-      }
-      if (resp.ok) {
-        const decoded = await decodeTtsAudioResponse(resp);
-        if (decoded) {
-          directWorkerTtsCooldownUntil = 0;
-          saveCachedAudio(cacheKey, spokenText, decoded);
-          return {
-            ok: true,
-            bytes: decoded.bytes,
-            mimeType: decoded.mimeType,
-            source: 'worker',
-            spokenText,
-          };
+    // 1. Worker route POST /xona/tts { text, lang }
+    if (
+      cleanWorker &&
+      (params.bypassWorkerCooldown || Date.now() > directWorkerTtsCooldownUntil)
+    ) {
+      const linked = linkTimeoutSignal(effectiveSignal, WORKER_TTS_TIMEOUT_MS);
+      try {
+        const resp = await doFetch(`${cleanWorker}/xona/tts`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json, audio/wav, audio/mpeg',
+          },
+          body: JSON.stringify({ text: spokenText, lang: params.lang }),
+          signal: linked.signal,
+        });
+        if (effectiveSignal?.aborted) {
+          return { ok: false, aborted: true, reason: 'aborted', detailReason: 'aborted', spokenText };
         }
-        lastDetailReason = 'invalid_audio_payload';
-      } else {
-        lastDetailReason = `worker_http_${resp.status}`;
-        if (resp.status === 404 || resp.status === 405 || resp.status === 501) {
-          directWorkerTtsCooldownUntil = Date.now() + 60_000;
+        if (resp.ok) {
+          const decoded = await decodeTtsAudioResponse(resp);
+          if (decoded) {
+            directWorkerTtsCooldownUntil = 0;
+            saveCachedAudio(cacheKey, spokenText, decoded);
+            return {
+              ok: true,
+              bytes: decoded.bytes,
+              mimeType: decoded.mimeType,
+              source: 'worker',
+              spokenText,
+            };
+          }
+          lastDetailReason = 'invalid_audio_payload';
+        } else {
+          lastDetailReason = `worker_http_${resp.status}`;
+          if (
+            resp.status === 404 ||
+            resp.status === 405 ||
+            resp.status === 501 ||
+            resp.status === 502 ||
+            resp.status === 503 ||
+            resp.status === 504
+          ) {
+            directWorkerTtsCooldownUntil = Date.now() + 60_000;
+          }
         }
+      } catch {
+        if (effectiveSignal?.aborted) {
+          return { ok: false, aborted: true, reason: 'aborted', detailReason: 'aborted', spokenText };
+        }
+        lastDetailReason = linked.didTimeout() ? 'worker_timeout' : 'network_or_cors';
+      } finally {
+        linked.cleanup();
       }
-    } catch {
-      if (params.signal?.aborted) {
-        return { ok: false, aborted: true, reason: 'aborted', detailReason: 'aborted', spokenText };
-      }
-      lastDetailReason = linked.didTimeout() ? 'worker_timeout' : 'network_or_cors';
-    } finally {
-      linked.cleanup();
     }
-  }
 
-  // 2. App server route /api/xona/tts (Gemini Flash TTS / server-side Worker proxy)
-  if (!params.signal?.aborted) {
-    const linked = linkTimeoutSignal(params.signal, SERVER_TTS_TIMEOUT_MS);
-    try {
-      const resp = await doFetch('/api/xona/tts', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json, audio/wav, audio/mpeg',
-        },
-        body: JSON.stringify({
-          text: spokenText,
-          lang: params.lang,
-          workerUrl: cleanWorker || undefined,
-        }),
-        signal: linked.signal,
-      });
-      if (params.signal?.aborted) {
-        return { ok: false, aborted: true, reason: 'aborted', detailReason: 'aborted', spokenText };
-      }
-      if (resp.ok) {
-        const decoded = await decodeTtsAudioResponse(resp);
-        if (decoded) {
-          saveCachedAudio(cacheKey, spokenText, decoded);
-          return {
-            ok: true,
-            bytes: decoded.bytes,
-            mimeType: decoded.mimeType,
-            source: 'server_gemini',
-            spokenText,
-          };
+    // 2. App server route /api/xona/tts (Gemini Flash TTS / server-side Worker proxy)
+    if (!effectiveSignal?.aborted) {
+      const linked = linkTimeoutSignal(effectiveSignal, SERVER_TTS_TIMEOUT_MS);
+      try {
+        const resp = await doFetch('/api/xona/tts', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json, audio/wav, audio/mpeg',
+          },
+          body: JSON.stringify({
+            text: spokenText,
+            lang: params.lang,
+            workerUrl: cleanWorker || undefined,
+          }),
+          signal: linked.signal,
+        });
+        if (effectiveSignal?.aborted) {
+          return { ok: false, aborted: true, reason: 'aborted', detailReason: 'aborted', spokenText };
         }
-        lastDetailReason = 'invalid_audio_payload';
-      } else if (resp.status !== 404 || lastDetailReason === 'worker_unreachable') {
-        lastDetailReason = `http_${resp.status}`;
+        if (resp.ok) {
+          const decoded = await decodeTtsAudioResponse(resp);
+          if (decoded) {
+            saveCachedAudio(cacheKey, spokenText, decoded);
+            return {
+              ok: true,
+              bytes: decoded.bytes,
+              mimeType: decoded.mimeType,
+              source: 'server_gemini',
+              spokenText,
+            };
+          }
+          lastDetailReason = 'invalid_audio_payload';
+        } else if (resp.status !== 404 || lastDetailReason === 'worker_unreachable') {
+          lastDetailReason = `http_${resp.status}`;
+        }
+      } catch {
+        if (effectiveSignal?.aborted) {
+          return { ok: false, aborted: true, reason: 'aborted', detailReason: 'aborted', spokenText };
+        }
+        if (linked.didTimeout()) {
+          lastDetailReason = 'timeout';
+        } else if (lastDetailReason === 'worker_unreachable') {
+          lastDetailReason = 'network_or_cors';
+        }
+      } finally {
+        linked.cleanup();
       }
-    } catch {
-      if (params.signal?.aborted) {
-        return { ok: false, aborted: true, reason: 'aborted', detailReason: 'aborted', spokenText };
-      }
-      if (linked.didTimeout()) {
-        lastDetailReason = 'timeout';
-      } else if (lastDetailReason === 'worker_unreachable') {
-        lastDetailReason = 'network_or_cors';
-      }
-    } finally {
-      linked.cleanup();
     }
-  }
 
-  return {
-    ok: false,
-    reason: 'unavailable',
-    detailReason: lastDetailReason,
-    spokenText,
+    return {
+      ok: false,
+      reason: 'unavailable',
+      detailReason: lastDetailReason,
+      spokenText,
+    };
   };
+
+  // Deduplicate concurrent live prefetch + playback calls for the exact same sentence
+  if (!params.fetchImpl) {
+    let shared = inFlightTtsRequests.get(cacheKey);
+    if (!shared) {
+      shared = runCoreFetch(undefined).finally(() => {
+        if (inFlightTtsRequests.get(cacheKey) === shared) {
+          inFlightTtsRequests.delete(cacheKey);
+        }
+      });
+      inFlightTtsRequests.set(cacheKey, shared);
+    }
+    if (!params.signal) return shared;
+    return await new Promise((resolve) => {
+      let settled = false;
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        resolve({ ok: false, aborted: true, reason: 'aborted', detailReason: 'aborted', spokenText });
+      };
+      if (params.signal!.aborted) {
+        onAbort();
+        return;
+      }
+      params.signal!.addEventListener('abort', onAbort, { once: true });
+      void shared!.then((res) => {
+        params.signal?.removeEventListener('abort', onAbort);
+        if (settled) return;
+        settled = true;
+        resolve(res);
+      });
+    });
+  }
+
+  return runCoreFetch(params.signal);
 }
 
 /** Pre-fetches the next queued sentence silently into cache while the previous one plays. */
@@ -657,11 +754,17 @@ async function playAudioViaAudioContext(
   if (!AudioCtx) return { ok: false };
 
   let ctx: AudioContext | null = null;
+  let ownsCtx = false;
   let source: AudioBufferSourceNode | null = null;
   let resolved = false;
 
   try {
-    ctx = new AudioCtx();
+    if (sharedGestureAudioCtx && sharedGestureAudioCtx.state !== 'closed') {
+      ctx = sharedGestureAudioCtx;
+    } else {
+      ctx = new AudioCtx();
+      ownsCtx = true;
+    }
     if (ctx.state === 'suspended') {
       await ctx.resume().catch(() => {});
     }
@@ -688,7 +791,7 @@ async function playAudioViaAudioContext(
     }
 
     if (!audioBuffer || signal?.aborted) {
-      await ctx.close().catch(() => {});
+      if (ownsCtx) await ctx.close().catch(() => {});
       return { ok: false };
     }
 
@@ -710,10 +813,12 @@ async function playAudioViaAudioContext(
         } catch {
           // ignore
         }
-        try {
-          void ctx?.close().catch(() => {});
-        } catch {
-          // ignore
+        if (ownsCtx) {
+          try {
+            void ctx?.close().catch(() => {});
+          } catch {
+            // ignore
+          }
         }
         resolve({ ok, blocked });
       };
@@ -728,8 +833,8 @@ async function playAudioViaAudioContext(
 
       const safeRate = clampXonaVoiceRate(rate);
       const maxPlayMs = Math.min(
-        35_000,
-        Math.max(2500, Math.ceil(((audioBuffer?.duration || 10) / safeRate) * 1000) + 1200)
+        90_000,
+        Math.max(4000, Math.ceil(((audioBuffer?.duration || 12) / safeRate) * 1000) + 2500)
       );
       watchdogTimer = window.setTimeout(() => finish(true), maxPlayMs);
 
@@ -851,19 +956,29 @@ async function playAudioBytesDetailed(
         audio.onloadedmetadata = () => {
           if (!audio || settled) return;
           if (Number.isFinite(audio.duration) && audio.duration > 0) {
-            const tightMs = Math.min(35_000, Math.max(1800, Math.ceil((audio.duration / safeRate) * 1000) + 1200));
+            const tightMs = Math.min(
+              90_000,
+              Math.max(2000, Math.ceil((audio.duration / safeRate) * 1000) + 2500)
+            );
             scheduleWatchdog(tightMs, started);
           }
         };
         audio.ontimeupdate = () => {
           if (!audio || settled) return;
-          if (Number.isFinite(audio.duration) && audio.duration > 0 && audio.currentTime >= audio.duration - 0.05) {
+          if (
+            Number.isFinite(audio.duration) &&
+            audio.duration > 0.25 &&
+            audio.currentTime >= audio.duration - 0.04
+          ) {
             finish({ ok: true });
           }
         };
 
-        // Initial byte-size bound (24 kHz 16-bit mono PCM ~ 48 bytes/ms)
-        const estMs = Math.min(35_000, Math.max(5000, Math.ceil((normalized.bytes.byteLength / 48) / safeRate) + 2500));
+        // Generous fallback bound before metadata loads (never cuts 16kHz PCM or MP3 mid-sentence)
+        const estMs = Math.min(
+          90_000,
+          Math.max(12_000, Math.ceil((normalized.bytes.byteLength / 16) / safeRate) + 4000)
+        );
         scheduleWatchdog(estMs, false);
 
         const playPromise = audio.play();
@@ -895,10 +1010,10 @@ async function playAudioBytesDetailed(
 
   if (htmlResult.ok) return { ok: true };
   if (opts.signal?.aborted) return { ok: false };
-  if (htmlResult.blocked) return { ok: false, reason: 'playback_blocked' };
 
-  // Fallback to Web Audio API (AudioContext) if HTMLAudioElement rejected format/blob
-  if (htmlResult.formatFailed) {
+  // Fallback to Web Audio API (gesture-unlocked AudioContext) when HTMLAudioElement
+  // is blocked by async autoplay policy OR rejected the audio container/blob.
+  if (htmlResult.formatFailed || htmlResult.blocked) {
     const ctxRes = await playAudioViaAudioContext(
       normalized.bytes,
       normalized.mimeType,
@@ -907,7 +1022,7 @@ async function playAudioBytesDetailed(
       opts.onStart
     );
     if (ctxRes.ok) return { ok: true };
-    if (ctxRes.blocked) return { ok: false, reason: 'playback_blocked' };
+    if (ctxRes.blocked || htmlResult.blocked) return { ok: false, reason: 'playback_blocked' };
   }
 
   return { ok: false, reason: 'playback_error' };
@@ -1119,9 +1234,9 @@ export async function playXonaSpeechWithFallback(params: {
     };
   }
 
-  // Bangla path (Prompt 72 / Prompt 78 strict order):
-  // 1) Worker POST /xona/tts (or /api/xona/tts Gemini Flash TTS)
-  const fetchedBn = await fetchXonaTtsAudio({
+  // Bangla path (Prompt 72 / Prompt 78 / Prompt 83 strict order):
+  // 1) Worker POST /xona/tts (or /api/xona/tts Gemini Flash TTS), with 1 quick transient retry
+  let fetchedBn = await fetchXonaTtsAudio({
     text: spokenText,
     lang: 'bn',
     workerUrl: params.workerUrl,
@@ -1130,6 +1245,20 @@ export async function playXonaSpeechWithFallback(params: {
     isOnline: params.isOnline,
     bypassWorkerCooldown: params.bypassWorkerCooldown,
   });
+  if (!fetchedBn.ok && !fetchedBn.aborted && fetchedBn.reason === 'unavailable' && !params.signal?.aborted) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    if (!params.signal?.aborted) {
+      fetchedBn = await fetchXonaTtsAudio({
+        text: spokenText,
+        lang: 'bn',
+        workerUrl: params.workerUrl,
+        signal: params.signal,
+        fetchImpl: params.fetchImpl,
+        isOnline: params.isOnline,
+        bypassWorkerCooldown: params.bypassWorkerCooldown,
+      });
+    }
+  }
   if (params.signal?.aborted || (!fetchedBn.ok && fetchedBn.aborted)) {
     return { ok: false, aborted: true, used: 'text_only', spokenText, reason: 'aborted' };
   }
