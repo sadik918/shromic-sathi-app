@@ -69,12 +69,10 @@ import {
   buildXonaPoliteUnknownReply,
   buildXonaSavedReply,
   buildXonaTabContext,
-  buildXonaTtsFailureNote,
   buildXonaWorkerSystemPrompt,
   clearXonaQueue,
   coerceShortXonaReply,
   detectXonaReplyLanguage,
-  dismissXonaBnVoiceNote,
   enqueueXonaMessage,
   evaluateCallModeSilenceStep,
   fetchWithXonaRetry,
@@ -83,7 +81,6 @@ import {
   hasBengaliScript,
   isEnglishReplyToBanglaInput,
   isRawXonaTechError,
-  isXonaBnVoiceNoteDismissed,
   isXonaDetailedRequest,
   isXonaGeneralKnowledgeQuestion,
   isXonaGuideQuestion,
@@ -420,8 +417,6 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const [isListening, setIsListening] = useState(false);
   const [voiceError, setVoiceError] = useState('');
-  const [showBnVoiceNote, setShowBnVoiceNote] = useState(false);
-  const [bnVoiceNoteReason, setBnVoiceNoteReason] = useState<string | undefined>(undefined);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [activeTour, setActiveTour] = useState<{
     tour: XonaTourDefinition;
@@ -442,8 +437,6 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   } | null>(null);
   const recognitionRef = useRef<any>(null);
   const voiceLangFallbackRef = useRef(false);
-  const bnVoiceNoteShownRef = useRef(false);
-  const lastFailedTtsRef = useRef<{ msgId: string; text: string; lang: 'bn' | 'en' } | null>(null);
   const voicesRef = useRef<SpeechSynthesisVoice[]>([]);
   const callModeRef = useRef(false);
   const autoSpeakRef = useRef(autoSpeak);
@@ -785,26 +778,6 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     }
   }, []);
 
-  const triggerBnVoiceNoteOnce = useCallback((reason?: string, forceShow = false) => {
-    // On explicit manual Listen failure, always surface the real diagnostic reason.
-    // On background auto-voice, show once per session unless dismissed.
-    if (!forceShow) {
-      const alreadySeenNote =
-        bnVoiceNoteShownRef.current ||
-        (typeof sessionStorage !== 'undefined' &&
-          sessionStorage.getItem('shromik_sathi_xona_bn_voice_note_seen') === '1');
-      if (alreadySeenNote || isXonaBnVoiceNoteDismissed()) return;
-    }
-    bnVoiceNoteShownRef.current = true;
-    try {
-      sessionStorage.setItem('shromik_sathi_xona_bn_voice_note_seen', '1');
-    } catch {
-      // ignore
-    }
-    setBnVoiceNoteReason(reason);
-    setShowBnVoiceNote(true);
-  }, []);
-
   const stopSpeaking = useCallback(() => {
     ttsSessionRef.current += 1;
     if (ttsWatchdogTimerRef.current !== null) {
@@ -986,9 +959,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
               onAudioStart: () => {
                 anyChunkPlayed = true;
                 if (ttsSessionRef.current === sessionToken && !controller.signal.aborted) {
-                  lastFailedTtsRef.current = null;
                   setSpeakingMsgId(msgId);
-                  setShowBnVoiceNote(false);
                 }
               },
               onMissingBnVoiceTextOnly: (r) => {
@@ -997,8 +968,6 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             });
             if (playRes.ok) {
               anyChunkPlayed = true;
-              lastFailedTtsRef.current = null;
-              setShowBnVoiceNote(false);
             } else if (!playRes.aborted && playRes.reason) {
               lastFailureReason = playRes.reason;
             }
@@ -1006,14 +975,15 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             if (!lastFailureReason) lastFailureReason = 'playback_error';
           }
         }
-        // Show failure banner ONLY when zero audio actually played (real failure, not partial chunk glitches).
+        // Keep user UI completely clean (no error strip over card); log status only for admin diagnostics
         if (
           !anyChunkPlayed &&
           !controller.signal.aborted &&
-          ttsSessionRef.current === sessionToken
+          ttsSessionRef.current === sessionToken &&
+          lastFailureReason &&
+          typeof console !== 'undefined'
         ) {
-          lastFailedTtsRef.current = { msgId, text, lang: targetLang };
-          triggerBnVoiceNoteOnce(lastFailureReason, true);
+          console.warn('[xona/tts] silent text fallback:', lastFailureReason);
         }
       })().finally(() => {
         if (ttsAbortRef.current === controller) {
@@ -1032,7 +1002,6 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       publicConfig.workerUrl,
       sessionReplyLang,
       stopSpeaking,
-      triggerBnVoiceNoteOnce,
       userVoiceRate,
     ]
   );
@@ -1341,11 +1310,13 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         onAudioStart: () => {
           if (!q.cancelled && !q.controller.signal.aborted && ttsQueueRef.current === q) {
             setSpeakingMsgId(q.msgId);
-            setShowBnVoiceNote(false);
           }
         },
-        onMissingBnVoiceTextOnly:
-          q.streamDone && q.items.length === 0 ? triggerBnVoiceNoteOnce : undefined,
+        onMissingBnVoiceTextOnly: (reason) => {
+          if (reason && typeof console !== 'undefined') {
+            console.warn('[xona/tts] queue silent text fallback:', reason);
+          }
+        },
       })
         .catch(() => {
           // Resume cleanly on next chunk instead of cutting off mid-reply
@@ -1362,7 +1333,6 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     maybeResumeCallListen,
     publicConfig.voiceProfile,
     publicConfig.workerUrl,
-    triggerBnVoiceNoteOnce,
     userVoiceRate,
   ]);
 
@@ -3784,6 +3754,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                         .find((m) => m.role === 'assistant' && m.text.trim().length > 0);
                       if (latestReply) {
                         const langToSpeak = latestReply.replyLang || (isReplySessionBn ? 'bn' : 'en');
+                        evictXonaTtsCacheEntry(latestReply.text, langToSpeak);
                         speakText(latestReply.id, latestReply.text, langToSpeak);
                       }
                     }
@@ -4444,55 +4415,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                   </div>
                 )}
 
-                {/* Dismissible notice ONLY when voice playback genuinely fails, with Retry */}
-                {showBnVoiceNote && (
-                  <div
-                    data-testid="xona-bn-voice-note"
-                    className="px-3.5 py-1.5 bg-slate-50 dark:bg-slate-800/90 border-t border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[11.5px] flex items-center justify-between gap-2 shrink-0"
-                  >
-                    <span className="min-w-0 leading-snug">
-                      {buildXonaTtsFailureNote(
-                        bnVoiceNoteReason,
-                        isReplySessionBn ? 'bn' : 'en'
-                      )}
-                    </span>
-                    <div className="flex items-center gap-1 shrink-0">
-                      {lastFailedTtsRef.current && (
-                        <button
-                          type="button"
-                          data-testid="xona-bn-voice-note-retry"
-                          onClick={() => {
-                            const retryTarget = lastFailedTtsRef.current;
-                            if (!retryTarget) return;
-                            unlockXonaAudioForGesture();
-                            evictXonaTtsCacheEntry(retryTarget.text, retryTarget.lang);
-                            setShowBnVoiceNote(false);
-                            setBnVoiceNoteReason(undefined);
-                            speakText(retryTarget.msgId, retryTarget.text, retryTarget.lang);
-                          }}
-                          className="min-h-[28px] px-2 rounded-lg text-[11px] font-bold bg-[#ECFDF5] dark:bg-emerald-950/70 border border-[#A7F3D0] dark:border-emerald-700 text-[#064E3B] dark:text-emerald-200 hover:bg-[#D1FAE5] dark:hover:bg-emerald-900/70 inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
-                        >
-                          <RefreshCw className="w-3 h-3 shrink-0" />
-                          <span>{isReplySessionBn ? 'আবার চেষ্টা' : 'Retry'}</span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        data-testid="xona-bn-voice-note-dismiss"
-                        aria-label={isReplySessionBn ? 'বার্তা বন্ধ করুন' : 'Dismiss voice notice'}
-                        onClick={() => {
-                          dismissXonaBnVoiceNote();
-                          setShowBnVoiceNote(false);
-                        }}
-                        className="min-h-[28px] px-2 rounded-lg text-[11px] font-bold text-[#064E3B] dark:text-emerald-300 hover:bg-slate-200/70 dark:hover:bg-slate-700 whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        {isReplySessionBn ? 'বুঝেছি' : 'Got it'}
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* Voice Error Notice (dismissible) */}
+                {/* Voice Error Notice (mic permission / unsupported browser only — never shown for TTS fallback) */}
                 {voiceError && (
                   <div className="px-3.5 py-2 bg-amber-50 dark:bg-amber-950/45 border-t border-amber-200 dark:border-amber-900 text-amber-900 dark:text-amber-200 text-[12.5px] font-medium flex items-center justify-between gap-2 shrink-0">
                     <span className="min-w-0">{voiceError}</span>

@@ -480,6 +480,241 @@ function saveCachedAudio(
   }
 }
 
+export interface XonaTtsAdminStatusLog {
+  stage: 'worker' | 'server';
+  status: number | string;
+  reason: string;
+  at: number;
+}
+
+let lastXonaTtsAdminStatus: XonaTtsAdminStatusLog | null = null;
+
+export function getLastXonaTtsAdminStatus(): XonaTtsAdminStatusLog | null {
+  return lastXonaTtsAdminStatus;
+}
+
+function recordXonaTtsAdminStatus(
+  stage: 'worker' | 'server',
+  status: number | string,
+  reason: string
+): void {
+  lastXonaTtsAdminStatus = { stage, status, reason, at: Date.now() };
+  if (typeof console !== 'undefined') {
+    console.warn(`[xona/tts] ${stage} status:`, status, reason);
+  }
+}
+
+function formatSlugToMime(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const low = trimmed.toLowerCase();
+  if (low.includes('/')) return trimmed;
+  if (low === 'wav' || low === 'wave') return 'audio/wav';
+  if (low === 'mp3' || low === 'mpeg') return 'audio/mpeg';
+  if (low === 'pcm' || low === 'l16' || low === 'linear16' || low === 'raw') {
+    return 'audio/L16;codec=pcm;rate=24000';
+  }
+  if (low === 'ogg' || low === 'opus') return 'audio/ogg';
+  if (low === 'webm') return 'audio/webm';
+  if (low === 'aac' || low === 'm4a' || low === 'mp4') return 'audio/mp4';
+  return '';
+}
+
+function extractByteArrayBytes(val: unknown): Uint8Array | null {
+  if (!val) return null;
+  if (Array.isArray(val) && val.length > 64 && typeof val[0] === 'number') {
+    return Uint8Array.from(val as number[]);
+  }
+  if (
+    typeof val === 'object' &&
+    (val as { type?: unknown }).type === 'Buffer' &&
+    Array.isArray((val as { data?: unknown }).data)
+  ) {
+    const arr = (val as { data: number[] }).data;
+    if (arr.length > 64) return Uint8Array.from(arr);
+  }
+  return null;
+}
+
+async function resolveAudioUrlCandidate(
+  cleanUrl: string,
+  fetchImpl?: typeof fetch
+): Promise<{ bytes: Uint8Array; mimeType: string } | null> {
+  if (!cleanUrl) return null;
+  if (/^data:audio\/[^;]+;base64,/i.test(cleanUrl)) {
+    const mimePart = cleanUrl.slice(5).split(';')[0].trim() || 'audio/wav';
+    const dataBytes = base64ToBytes(cleanUrl);
+    if (dataBytes.byteLength > 64) {
+      return normalizePlayableAudioPayload(dataBytes, mimePart);
+    }
+    return null;
+  }
+  if (isSafeHttpsGatewayUrl(cleanUrl)) {
+    try {
+      const doFetch = fetchImpl || fetch;
+      const audioResp = await doFetch(cleanUrl, { method: 'GET' });
+      if (audioResp.ok) {
+        const blob = await audioResp.blob();
+        if (blob && blob.size > 64) {
+          const ab = await blob.arrayBuffer();
+          return normalizePlayableAudioPayload(
+            new Uint8Array(ab),
+            blob.type || audioResp.headers.get('content-type') || 'audio/wav'
+          );
+        }
+      }
+    } catch {
+      // fall through
+    }
+  }
+  return null;
+}
+
+async function decodeTtsJsonContainer(
+  json: Record<string, unknown>,
+  fetchImpl?: typeof fetch
+): Promise<{ bytes: Uint8Array; mimeType: string } | null> {
+  const containers: Array<Record<string, unknown>> = [json];
+  for (const nestedKey of ['result', 'data', 'payload', 'output', 'response', 'audio']) {
+    const candidate = json[nestedKey];
+    if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+      const rec = candidate as Record<string, unknown>;
+      if (rec.type !== 'Buffer') {
+        containers.push(rec);
+      }
+    }
+  }
+
+  const candidateInline = (() => {
+    const cands = Array.isArray(json.candidates) ? json.candidates : [];
+    for (const c of cands) {
+      const parts = (c as { content?: { parts?: Array<{ inlineData?: { data?: unknown; mimeType?: unknown }; inline_data?: { data?: unknown; mime_type?: unknown } }> } })?.content?.parts;
+      if (!Array.isArray(parts)) continue;
+      for (const p of parts) {
+        if (typeof p?.inlineData?.data === 'string') {
+          return { data: p.inlineData.data, mimeType: p.inlineData.mimeType };
+        }
+        if (typeof p?.inline_data?.data === 'string') {
+          return { data: p.inline_data.data, mimeType: p.inline_data.mime_type };
+        }
+      }
+    }
+    return null;
+  })();
+
+  let explicitRate: number | undefined;
+  let mimeRaw = '';
+  for (const box of containers) {
+    if (!mimeRaw) {
+      mimeRaw =
+        (typeof box.mime === 'string' && box.mime.trim()) ||
+        (typeof box.mimeType === 'string' && box.mimeType.trim()) ||
+        (typeof box.mime_type === 'string' && box.mime_type.trim()) ||
+        (typeof box.contentType === 'string' && box.contentType.trim()) ||
+        (typeof box.content_type === 'string' && box.content_type.trim()) ||
+        formatSlugToMime(box.format) ||
+        formatSlugToMime(box.codec) ||
+        '';
+    }
+    if (!explicitRate) {
+      const rateNum = Number(box.sampleRate ?? box.sample_rate ?? box.rate);
+      if (Number.isFinite(rateNum) && rateNum >= 8000 && rateNum <= 96_000) {
+        explicitRate = rateNum;
+      }
+    }
+  }
+  if (!mimeRaw && typeof candidateInline?.mimeType === 'string' && candidateInline.mimeType.trim()) {
+    mimeRaw = candidateInline.mimeType.trim();
+  }
+  if (!mimeRaw) mimeRaw = 'audio/wav';
+
+  // 1) URL fields (top-level or nested)
+  for (const box of containers) {
+    for (const urlKey of [
+      'audioUrl',
+      'audio_url',
+      'url',
+      'audioSrc',
+      'audio_src',
+      'src',
+      'fileUrl',
+      'file_url',
+      'mp3Url',
+      'wavUrl',
+      'link',
+      'href',
+    ]) {
+      const val = box[urlKey];
+      if (typeof val === 'string' && val.trim()) {
+        const resolved = await resolveAudioUrlCandidate(val.trim(), fetchImpl);
+        if (resolved) return resolved;
+      }
+    }
+  }
+
+  // 2) Byte-array / serialized Buffer fields
+  for (const box of containers) {
+    for (const arrKey of ['audio', 'pcm', 'wav', 'bytes', 'data', 'audioBytes']) {
+      const arrBytes = extractByteArrayBytes(box[arrKey]);
+      if (arrBytes) {
+        return normalizePlayableAudioPayload(arrBytes, mimeRaw, explicitRate);
+      }
+    }
+  }
+
+  // 3) Base64 audio fields (top-level, nested, or Gemini inlineData)
+  let b64Raw = '';
+  for (const box of containers) {
+    for (const b64Key of [
+      'audioBase64',
+      'audio_base64',
+      'audioContent',
+      'audio_content',
+      'audioData',
+      'audio_data',
+      'audio',
+      'base64',
+      'b64',
+      'pcm',
+      'wav',
+      'mp3',
+      'sound',
+      'voice',
+      'speech',
+      'content',
+      'bytes',
+      'data',
+    ]) {
+      const val = box[b64Key];
+      if (typeof val === 'string' && val.trim().length > 24) {
+        b64Raw = val.trim();
+        break;
+      }
+    }
+    if (b64Raw) break;
+  }
+  if (!b64Raw && typeof candidateInline?.data === 'string' && candidateInline.data.trim()) {
+    b64Raw = candidateInline.data.trim();
+  }
+  if (!b64Raw) return null;
+
+  let rawBytes: Uint8Array;
+  try {
+    rawBytes = base64ToBytes(b64Raw);
+  } catch {
+    return null;
+  }
+  if (rawBytes.byteLength <= 64) return null;
+
+  // If data URL prefix inside base64 carried its own MIME, prefer it when mimeRaw was default
+  const dataPrefixMatch = /^data:(audio\/[^;]+);base64,/i.exec(b64Raw);
+  const finalMime =
+    dataPrefixMatch?.[1] && mimeRaw === 'audio/wav' ? dataPrefixMatch[1].trim() : mimeRaw;
+
+  return normalizePlayableAudioPayload(rawBytes, finalMime, explicitRate);
+}
+
 export async function decodeTtsAudioResponse(
   resp: Response,
   fetchImpl?: typeof fetch
@@ -497,117 +732,28 @@ export async function decodeTtsAudioResponse(
     return null;
   }
 
-  // 2) JSON response (base64 OR safe audio URL OR nested Gemini/Worker shape)
+  // Never treat SPA HTML pages (e.g. Firebase rewrite to index.html) as audio
+  if (ct.includes('text/html')) return null;
+
+  // 2) JSON response (base64 OR safe audio URL OR nested Gemini/Worker shape OR data URL string)
   const rawText = await resp.text().catch(() => '');
   if (!rawText) return null;
+  const trimmedRaw = rawText.trim();
+  if (trimmedRaw.startsWith('<')) return null;
+
+  if (/^data:audio\/[^;]+;base64,/i.test(trimmedRaw)) {
+    return await resolveAudioUrlCandidate(trimmedRaw, fetchImpl);
+  }
 
   let json: Record<string, unknown> | null = null;
   try {
-    json = JSON.parse(rawText) as Record<string, unknown>;
+    json = JSON.parse(trimmedRaw) as Record<string, unknown>;
   } catch {
     return null;
   }
   if (!json || typeof json !== 'object') return null;
 
-  const nestedResult =
-    json.result && typeof json.result === 'object'
-      ? (json.result as Record<string, unknown>)
-      : null;
-  const candidateInline = (() => {
-    const cands = Array.isArray(json.candidates) ? json.candidates : [];
-    const first = cands[0] as { content?: { parts?: Array<{ inlineData?: { data?: unknown; mimeType?: unknown } }> } } | undefined;
-    const part = first?.content?.parts?.find((p) => typeof p?.inlineData?.data === 'string');
-    return part?.inlineData || null;
-  })();
-
-  // Support safe audio URL fields (`audioUrl`, `audio_url`, `url`, `result.url`, or `data:audio/...`)
-  const urlCandidate =
-    typeof json.audioUrl === 'string'
-      ? json.audioUrl
-      : typeof json.audio_url === 'string'
-      ? json.audio_url
-      : typeof json.url === 'string'
-      ? json.url
-      : typeof nestedResult?.audioUrl === 'string'
-      ? nestedResult.audioUrl
-      : typeof nestedResult?.url === 'string'
-      ? nestedResult.url
-      : '';
-  const cleanUrl = urlCandidate.trim();
-  if (cleanUrl) {
-    if (/^data:audio\/[^;]+;base64,/i.test(cleanUrl)) {
-      const mimePart = cleanUrl.slice(5).split(';')[0].trim() || 'audio/wav';
-      const dataBytes = base64ToBytes(cleanUrl);
-      if (dataBytes.byteLength > 64) {
-        return normalizePlayableAudioPayload(dataBytes, mimePart);
-      }
-    } else if (isSafeHttpsGatewayUrl(cleanUrl)) {
-      try {
-        const doFetch = fetchImpl || fetch;
-        const audioResp = await doFetch(cleanUrl, { method: 'GET' });
-        if (audioResp.ok) {
-          const blob = await audioResp.blob();
-          if (blob && blob.size > 64) {
-            const ab = await blob.arrayBuffer();
-            return normalizePlayableAudioPayload(
-              new Uint8Array(ab),
-              blob.type || audioResp.headers.get('content-type') || 'audio/wav'
-            );
-          }
-        }
-      } catch {
-        // fall through to base64 check if present
-      }
-    }
-  }
-
-  const b64Raw =
-    typeof json.audioBase64 === 'string'
-      ? json.audioBase64
-      : typeof json.audio_base64 === 'string'
-      ? json.audio_base64
-      : typeof json.audioContent === 'string'
-      ? json.audioContent
-      : typeof json.audio === 'string'
-      ? json.audio
-      : typeof json.data === 'string'
-      ? json.data
-      : typeof nestedResult?.audioBase64 === 'string'
-      ? nestedResult.audioBase64
-      : typeof nestedResult?.audio === 'string'
-      ? nestedResult.audio
-      : typeof candidateInline?.data === 'string'
-      ? candidateInline.data
-      : '';
-  if (!b64Raw) return null;
-
-  let rawBytes: Uint8Array;
-  try {
-    rawBytes = base64ToBytes(b64Raw);
-  } catch {
-    return null;
-  }
-  if (rawBytes.byteLength <= 64) return null;
-
-  const mimeRaw =
-    typeof json.mime === 'string' && json.mime.trim()
-      ? json.mime.trim()
-      : typeof json.mimeType === 'string' && json.mimeType.trim()
-      ? json.mimeType.trim()
-      : typeof json.mime_type === 'string' && json.mime_type.trim()
-      ? json.mime_type.trim()
-      : typeof nestedResult?.mime === 'string' && nestedResult.mime.trim()
-      ? nestedResult.mime.trim()
-      : typeof candidateInline?.mimeType === 'string' && candidateInline.mimeType.trim()
-      ? candidateInline.mimeType.trim()
-      : 'audio/wav';
-
-  const explicitRate = Number(json.sampleRate ?? json.sample_rate ?? json.rate ?? nestedResult?.sampleRate);
-  return normalizePlayableAudioPayload(
-    rawBytes,
-    mimeRaw,
-    Number.isFinite(explicitRate) && explicitRate > 0 ? explicitRate : undefined
-  );
+  return await decodeTtsJsonContainer(json, fetchImpl);
 }
 
 function linkTimeoutSignal(
@@ -731,7 +877,7 @@ export async function fetchXonaTtsAudio(params: {
           return { ok: false, aborted: true, reason: 'aborted', detailReason: 'aborted', spokenText };
         }
         if (resp.ok) {
-          const decoded = await decodeTtsAudioResponse(resp, doFetch);
+          const decoded = await decodeTtsAudioResponse(resp.clone(), doFetch);
           if (decoded) {
             directWorkerTtsCooldownUntil = 0;
             saveCachedAudio(cacheKey, spokenText, decoded);
@@ -743,11 +889,21 @@ export async function fetchXonaTtsAudio(params: {
               spokenText,
             };
           }
-          if (typeof console !== 'undefined') console.warn('[xona/tts] worker payload_invalid status:', resp.status);
-          lastDetailReason = 'invalid_audio_payload';
+          // Inspect non-audio JSON gracefully without exposing raw text to user UI
+          let reasonSlug = 'invalid_audio_payload';
+          try {
+            const parsedErr = (await resp.json()) as { error?: unknown; ok?: unknown };
+            if (parsedErr && (typeof parsedErr.error === 'string' || parsedErr.ok === false)) {
+              reasonSlug = 'worker_error_json';
+            }
+          } catch {
+            // ignore non-JSON
+          }
+          recordXonaTtsAdminStatus('worker', resp.status, reasonSlug);
+          lastDetailReason = reasonSlug;
           directWorkerTtsCooldownUntil = Date.now() + 60_000;
         } else {
-          if (typeof console !== 'undefined') console.warn('[xona/tts] worker status:', resp.status);
+          recordXonaTtsAdminStatus('worker', resp.status, `worker_http_${resp.status}`);
           lastDetailReason = `worker_http_${resp.status}`;
           if (
             resp.status === 404 ||
@@ -765,6 +921,7 @@ export async function fetchXonaTtsAudio(params: {
           return { ok: false, aborted: true, reason: 'aborted', detailReason: 'aborted', spokenText };
         }
         lastDetailReason = linked.didTimeout() ? 'worker_timeout' : 'network_or_cors';
+        recordXonaTtsAdminStatus('worker', 'network', lastDetailReason);
       } finally {
         linked.cleanup();
       }
@@ -791,21 +948,29 @@ export async function fetchXonaTtsAudio(params: {
           return { ok: false, aborted: true, reason: 'aborted', detailReason: 'aborted', spokenText };
         }
         if (resp.ok) {
-          const decoded = await decodeTtsAudioResponse(resp, doFetch);
-          if (decoded) {
-            saveCachedAudio(cacheKey, spokenText, decoded);
-            return {
-              ok: true,
-              bytes: decoded.bytes,
-              mimeType: decoded.mimeType,
-              source: 'server_gemini',
-              spokenText,
-            };
+          const ctLower = (resp.headers.get('content-type') || '').toLowerCase();
+          if (ctLower.includes('text/html')) {
+            // Firebase Hosting SPA fallback rewrites /api/xona/tts -> index.html; never clobber worker status with fake invalid_audio_payload
+            recordXonaTtsAdminStatus('server', resp.status, 'spa_html_fallback');
+            if (lastDetailReason === 'worker_unreachable') {
+              lastDetailReason = 'server_unavailable';
+            }
+          } else {
+            const decoded = await decodeTtsAudioResponse(resp, doFetch);
+            if (decoded) {
+              saveCachedAudio(cacheKey, spokenText, decoded);
+              return {
+                ok: true,
+                bytes: decoded.bytes,
+                mimeType: decoded.mimeType,
+                source: 'server_gemini',
+                spokenText,
+              };
+            }
+            recordXonaTtsAdminStatus('server', resp.status, 'invalid_audio_payload');
+            lastDetailReason = 'invalid_audio_payload';
           }
-          if (typeof console !== 'undefined') console.warn('[xona/tts] server payload_invalid status:', resp.status);
-          lastDetailReason = 'invalid_audio_payload';
         } else if (resp.status !== 404 || lastDetailReason === 'worker_unreachable') {
-          if (typeof console !== 'undefined') console.warn('[xona/tts] server status:', resp.status);
           let serverReason = '';
           try {
             const errJson = (await resp.json()) as { reason?: unknown; error?: unknown };
@@ -815,6 +980,7 @@ export async function fetchXonaTtsAudio(params: {
           } catch {
             // ignore non-JSON error body
           }
+          recordXonaTtsAdminStatus('server', resp.status, serverReason || `http_${resp.status}`);
           lastDetailReason = serverReason || `http_${resp.status}`;
         }
       } catch {
@@ -1324,11 +1490,31 @@ export async function playXonaSpeechWithFallback(params: {
   const profile =
     XONA_VOICE_OPTIONS.find((v) => v.id === profileId) || XONA_VOICE_OPTIONS[0];
   const rate = clampXonaVoiceRate(params.rate ?? profile.rate);
-  const availableVoices =
+  let availableVoices =
     params.voices ??
     (typeof window !== 'undefined' && 'speechSynthesis' in window
       ? window.speechSynthesis.getVoices() || []
       : []);
+  if (
+    !params.voices &&
+    availableVoices.length === 0 &&
+    typeof window !== 'undefined' &&
+    'speechSynthesis' in window &&
+    !params.signal?.aborted
+  ) {
+    await new Promise<void>((resolve) => {
+      let done = false;
+      const finishWait = () => {
+        if (done) return;
+        done = true;
+        window.speechSynthesis.removeEventListener?.('voiceschanged', finishWait);
+        resolve();
+      };
+      window.speechSynthesis.addEventListener?.('voiceschanged', finishWait, { once: true });
+      setTimeout(finishWait, 150);
+    });
+    availableVoices = window.speechSynthesis.getVoices() || [];
+  }
   const customPlayAudio = params.playAudioBytesImpl;
   const speakSynth = params.speakSynthesisImpl || speakViaDeviceSynthesis;
 

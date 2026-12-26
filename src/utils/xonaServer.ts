@@ -68,7 +68,7 @@ import {
 export interface XonaAuditEntry {
   id: string;
   timestamp: string;
-  action: 'config_updated' | 'connection_tested' | 'chat_answered';
+  action: 'config_updated' | 'connection_tested' | 'chat_answered' | 'tts_synthesized';
   actorUid: string;
   outcome: 'ok' | 'error';
   summaryBn: string;
@@ -994,8 +994,22 @@ export async function synthesizeXonaSpeech(
           };
         }
         lastFailureReason = 'invalid_audio_payload';
+        pushAudit(state, {
+          action: 'tts_synthesized',
+          actorUid: 'worker_external',
+          outcome: 'error',
+          summaryBn: `জোনা TTS Worker অডিও ডেটা পাওয়া যায়নি (অবস্থা: ${resp.status})।`,
+          summaryEn: `Xona TTS Worker returned invalid audio payload (status: ${resp.status}).`,
+        });
       } else {
         lastFailureReason = `worker_http_${resp.status}`;
+        pushAudit(state, {
+          action: 'tts_synthesized',
+          actorUid: 'worker_external',
+          outcome: 'error',
+          summaryBn: `জোনা TTS Worker ত্রুটি (অবস্থা: ${resp.status})।`,
+          summaryEn: `Xona TTS Worker error (status: ${resp.status}).`,
+        });
         if (
           resp.status === 404 ||
           resp.status === 405 ||
@@ -1009,6 +1023,13 @@ export async function synthesizeXonaSpeech(
       }
     } catch {
       lastFailureReason = 'worker_timeout';
+      pushAudit(state, {
+        action: 'tts_synthesized',
+        actorUid: 'worker_external',
+        outcome: 'error',
+        summaryBn: 'জোনা TTS Worker সময় শেষ হয়েছে (timeout)।',
+        summaryEn: 'Xona TTS Worker request timed out.',
+      });
       // Fall through cleanly to Gemini TTS fallback
     } finally {
       clearTimeout(timer);

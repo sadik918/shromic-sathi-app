@@ -1182,8 +1182,7 @@ test('Prompt 70: Xona UI bug audit — no mode tabs, chat default, 48px header c
   assert.ok(widgetSrc.includes('data-testid="xona-call-end-btn"'));
 
   // 3. Bug audit checks across widget, action card, and demo tour overlay
-  assert.ok(widgetSrc.includes('isXonaBnVoiceNoteDismissed()'));
-  assert.ok(widgetSrc.includes('shromik_sathi_xona_bn_voice_note_seen'));
+  assert.ok(!widgetSrc.includes('data-testid="xona-bn-voice-note"'));
   assert.ok(widgetSrc.includes('data-testid="xona-hide-btn"'));
   assert.ok(widgetSrc.includes('data-testid="xona-edge-tab"'));
   assert.ok(widgetSrc.includes('data-testid="xona-stop-btn"'));
@@ -2536,7 +2535,7 @@ test('Prompt 86: duplicate OT reminds via card + voice with বদলান/য�
   assert.ok(cardSrc.includes('combinedOtHours <= 16'));
   assert.ok(widgetSrc.includes('buildDuplicateOtReminderText('));
   assert.ok(widgetSrc.includes('ঠিক রাখা হয়েছে'));
-  assert.ok(widgetSrc.includes('triggerBnVoiceNoteOnce(lastFailureReason, true)'));
+  assert.ok(!widgetSrc.includes('data-testid="xona-bn-voice-note"'), 'No voice error strip over confirm card');
 
   // 3) synthesizeXonaSpeech prefers contentAi generateContent (PCM -> WAV) & surfaces quota_429 honestly
   clearXonaServerTtsCache();
@@ -2680,8 +2679,8 @@ test('Prompt 90: duplicate OT checked across typed/quick/voice paths, না/র
   assert.ok(widgetSrc.includes('const savedOt = await data.saveOvertime('), 'Xona must verify real savedOt before showing success');
   assert.ok(widgetSrc.includes("throw new Error('OVERTIME_SAVE_BLOCKED')"), 'Xona must never show false success when saveOvertime returns null');
   assert.ok(widgetSrc.includes('formatSavedSummary(verifiedProposal, actionLang)'), 'Success summary must match verified stored OT record');
-  assert.ok(widgetSrc.includes('!anyChunkPlayed'), 'Voice error banner must only show on real total failure');
-  assert.ok(widgetSrc.includes('data-testid="xona-bn-voice-note-retry"'), 'Voice failure banner must include Retry button');
+  assert.ok(!widgetSrc.includes('data-testid="xona-bn-voice-note"'), 'Voice error strip must never overlay confirmation card');
+  assert.ok(widgetSrc.includes('silent text fallback:'), 'Total TTS failure must log status silently without strip');
 
   assert.ok(voiceModalSrc.includes('data-testid="voice-ot-dup-card"'), 'VoiceEntryModal quick/voice OT must show duplicate reminder card');
   assert.ok(voiceModalSrc.includes('data-testid="voice-ot-dup-replace-btn"'), 'VoiceEntryModal duplicate card must have Replace button');
@@ -3033,9 +3032,162 @@ test('Prompt 93+94: PCM-as-MP3 fix wraps raw 0xFF 0xFF audio into valid WAV, URL
 
   assert.ok(!widgetSrc.includes('data-testid="xona-listen-btn"'), 'Per-message Listen duplicate must be removed');
   assert.ok(widgetSrc.includes('data-testid="xona-autospeak-toggle"'), 'Single header sound control must remain');
-  assert.ok(widgetSrc.includes('evictXonaTtsCacheEntry('), 'Retry must evict cached TTS audio');
+  assert.ok(widgetSrc.includes('evictXonaTtsCacheEntry('), 'Header voice replay must evict cached TTS audio');
   assert.ok((widgetSrc.match(/strokeWidth=\{1\.9\}/g) || []).length >= 6, 'Header/floating/call icons must share matched strokeWidth family');
   assert.ok(!widgetSrc.includes("decision === 'replace' &&\n          activePendingProposal.kind === 'overtime'"), 'Spoken হ্যাঁ must confirm ALL pending card kinds, not only overtime');
   assert.ok(serverModSrc.includes('normalizePlayableAudioPayload'), 'Server TTS cache must self-heal mislabeled PCM entries');
 });
+
+test('Prompt 95: actual worker {error} 502 + SPA HTML rewrite never triggers invalid_audio_payload, parses all JSON audio shapes, logs status in admin audit only, and plays bazar confirm via silent Bangla fallback with no strip', async () => {
+  const {
+    clearXonaTtsCaches,
+    decodeTtsAudioResponse,
+    getLastXonaTtsAdminStatus,
+    playXonaSpeechWithFallback,
+    wrapPcm16ToWav,
+  } = await import('./xonaTts');
+  const {
+    clearXonaServerTtsCache,
+    createXonaRuntimeState,
+    synthesizeXonaSpeech,
+  } = await import('./xonaServer');
+  const { parseXonaIntent } = await import('./xonaActions');
+
+  // 1. Decode expanded JSON shapes: audioData, nested result.audio_base64, Buffer JSON, format slug, inline_data
+  const wav = wrapPcm16ToWav(new Uint8Array(320), 24000, 1);
+  const b64 = Buffer.from(wav).toString('base64');
+
+  for (const payload of [
+    { audioData: b64, format: 'wav' },
+    { result: { audio_base64: b64, content_type: 'audio/wav' } },
+    { payload: { speech: b64, mimeType: 'audio/wav' } },
+    { data: { wav: b64 } },
+    { audio: { type: 'Buffer', data: Array.from(wav) }, mimeType: 'audio/wav' },
+    { candidates: [{ content: { parts: [{ inline_data: { data: b64, mime_type: 'audio/wav' } }] } }] },
+  ]) {
+    const resp = new Response(JSON.stringify(payload), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+    const decoded = await decodeTtsAudioResponse(resp);
+    assert.ok(decoded && decoded.mimeType === 'audio/wav' && decoded.bytes.byteLength === wav.byteLength);
+  }
+
+  // HTML SPA rewrite (e.g. Firebase Hosting /api/xona/tts -> index.html) MUST return null cleanly
+  const htmlResp = new Response('<!doctype html><html><body>App</body></html>', {
+    status: 200,
+    headers: { 'content-type': 'text/html; charset=utf-8' },
+  });
+  assert.equal(await decodeTtsAudioResponse(htmlResp), null);
+
+  // 2. Exact Worker 502 {"error":"voice তৈরি হয়নি, আবার চেষ্টা করুন"} + Firebase 200 text/html rewrite
+  //    MUST fall back silently to device Bangla TTS and NEVER report false invalid_audio_payload!
+  clearXonaTtsCaches();
+  const mockBnVoice = {
+    name: 'Google বাংলা',
+    lang: 'bn-BD',
+    localService: true,
+    default: false,
+    voiceURI: 'bn-BD',
+  } as SpeechSynthesisVoice;
+  const prodWorker502ThenSpaHtmlFetch: typeof fetch = (async (url) => {
+    const u = String(url);
+    if (u.startsWith('/api/')) {
+      return new Response('<!doctype html><html><body>SPA</body></html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+      });
+    }
+    if (u.endsWith('/xona/tts')) {
+      return new Response(JSON.stringify({ error: 'voice তৈরি হয়নি, আবার চেষ্টা করুন' }), {
+        status: 502,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return new Response('<!doctype html><html><body>SPA</body></html>', {
+      status: 200,
+      headers: { 'content-type': 'text/html; charset=utf-8' },
+    });
+  }) as typeof fetch;
+
+  let bazarSpokenText = '';
+  const bazarIntent = parseXonaIntent('আজ ৫০০ টাকা বাজার করছি', {
+    todayISO: '2026-12-26',
+    currentMonthISO: '2026-12',
+    selectedMonth: '2026-12',
+    profile: {
+      fullName: 'Test Worker',
+      basicSalary: 6700,
+      grossSalary: 12500,
+      otDivisor: 208,
+      otMultiplier: 2,
+      otWageBase: 'basic',
+      otCalculationMode: 'auto',
+    },
+    overtime: [],
+    salaryRecords: [],
+    payments: [],
+    attendance: [],
+    expenses: [],
+    loans: [],
+    reminders: [],
+    alarms: [],
+  } as never);
+  assert.equal(bazarIntent.type, 'action');
+  assert.equal(bazarIntent.type === 'action' ? bazarIntent.proposal.kind : '', 'expense');
+
+  const res = await playXonaSpeechWithFallback({
+    text: 'কার্ডটি নিচে দেখিয়েছি — ঠিক থাকলে হ্যাঁ বলুন বা চাপুন, না হলে না বলুন।',
+    lang: 'bn',
+    voices: [mockBnVoice],
+    bypassWorkerCooldown: true,
+    fetchImpl: prodWorker502ThenSpaHtmlFetch,
+    speakSynthesisImpl: async ({ text }) => {
+      bazarSpokenText = text;
+      return true;
+    },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.used, 'device_bn');
+  assert.ok(bazarSpokenText.includes('কার্ডটি নিচে'));
+  assert.equal(getLastXonaTtsAdminStatus()?.stage, 'server');
+  assert.equal(getLastXonaTtsAdminStatus()?.reason, 'spa_html_fallback');
+
+  // Even when device lacks bn voice, preserved reason is worker_http_502 (NEVER false invalid_audio_payload from index.html!)
+  clearXonaTtsCaches();
+  const resNoVoice = await playXonaSpeechWithFallback({
+    text: 'বাজার খরচ সেভ হয়েছে।',
+    lang: 'bn',
+    voices: [],
+    bypassWorkerCooldown: true,
+    fetchImpl: prodWorker502ThenSpaHtmlFetch,
+  });
+  assert.equal(resNoVoice.ok, false);
+  assert.equal(resNoVoice.reason, 'worker_http_502');
+
+  // 3. Server synthesizeXonaSpeech logs Worker HTTP status into Admin auditLogs (action: 'tts_synthesized') without user text
+  clearXonaServerTtsCache();
+  const origFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = prodWorker502ThenSpaHtmlFetch;
+    const state = createXonaRuntimeState();
+    await synthesizeXonaSpeech(state, {
+      text: 'গোপন বাজার হিসাব ৫০০ টাকা।',
+      lang: 'bn',
+      bypassCooldown: true,
+    });
+    const ttsAudit = state.auditLogs.find((a) => a.action === 'tts_synthesized');
+    assert.ok(ttsAudit, 'Worker TTS failure status must be recorded in Admin auditLogs');
+    assert.equal(ttsAudit?.outcome, 'error');
+    assert.ok(ttsAudit?.summaryEn.includes('502'), 'Admin audit log must include HTTP status 502');
+    assert.ok(!ttsAudit?.summaryBn.includes('গোপন') && !ttsAudit?.summaryBn.includes('বাজার'), 'Admin log must NEVER store user speech text');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // 4. Widget renders zero voice error strip over card
+  const widgetSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/XonaAssistantWidget.tsx'), 'utf8');
+  assert.ok(!widgetSrc.includes('data-testid="xona-bn-voice-note"'), 'No TTS error strip allowed over card');
+});
+
 
