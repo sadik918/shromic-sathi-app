@@ -104,6 +104,7 @@ import {
 } from '../utils/xonaGuide';
 import {
   XONA_KNOWLEDGE_VERSION,
+  getHardcodedOvertimeRateAnswer,
   isOvertimeDoubleRateLawQuestion,
   readCachedXonaKnowledgeNote,
 } from '../utils/xonaKnowledgePack';
@@ -135,7 +136,7 @@ import { logXonaUsageEventClient } from '../utils/xonaAnalyticsClient';
 import { auth } from '../firebase';
 import { appendXonaSourceMarker, stripXonaSourceMarker } from '../utils/xonaSourceTag';
 
-const XONA_GUIDE_CACHE_KEY = 'shromik_sathi_xona_guide_cache_v4';
+const XONA_GUIDE_CACHE_KEY = 'shromik_sathi_xona_guide_cache_v5';
 const XONA_MAX_CACHE_ENTRIES = 60;
 
 type XonaViewMode = 'chat' | 'call';
@@ -2197,11 +2198,44 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       setSessionReplyLang(replyLang);
       const isReplyBn = replyLang === 'bn';
 
+      // RULE 0 (ABSOLUTE HIGHEST PRIORITY — BEFORE follow-up, guide intent, cache, or tab cards):
+      // Any OT law/rate/multiplier question (ওভারটাইম + হার/গুণ/আইন/rate) returns the verified double (2x)
+      // rate Bangla/English answer immediately with NO generic guide card and NO demoTourTabId.
+      const hardcodedOtReply = getHardcodedOvertimeRateAnswer(question, replyLang);
+      if (hardcodedOtReply) {
+        setPendingClarification(null);
+        setPendingProposal(null);
+        pendingProposalRef.current = null;
+        void logXonaUsageEventClient({
+          inputType,
+          actionCategory: 'guide',
+          activeTab: currentGuide.id,
+          result: 'success',
+          isDemoMode: data.isDemoMode,
+        });
+        streamAssistantReply({
+          id: `xona_ot_law_${Date.now()}`,
+          fullText: hardcodedOtReply,
+          replyLang,
+          navTarget: {
+            tab: 'more' as const,
+            sub: 'calculator' as const,
+            labelBn: 'ক্যালকুলেটর খুলুন',
+            labelEn: 'Open Calculator',
+          },
+          fromCall,
+        });
+        return;
+      }
+
       // Lightweight session follow-up context ("আরও বলো", "উদাহরণ দাও", "তারপর?")
+      const isDirectLawOrKnowledge = isXonaGeneralKnowledgeQuestion(question);
       const isFollowUp =
+        !isDirectLawOrKnowledge &&
         /(আরও\s*বল|আরেকটু\s*বল|উদাহরণ\s*দাও|উদাহরণ|তারপর\??|tell\s*me\s*more|example\s*please)/i.test(
           question
-        ) && lastTopicTabRef.current;
+        ) &&
+        lastTopicTabRef.current;
       if (isFollowUp && lastTopicTabRef.current) {
         const followGuide = resolveActiveXonaGuide(lastTopicTabRef.current);
         const followText = isReplyBn

@@ -103,7 +103,10 @@ import {
   playXonaSpeechWithFallback,
 } from './xonaTts.ts';
 import { buildXonaUserDataSummary, parseXonaIntent } from './xonaActions.ts';
-import { isOvertimeDoubleRateLawQuestion } from './xonaKnowledgePack.ts';
+import {
+  getHardcodedOvertimeRateAnswer,
+  isOvertimeDoubleRateLawQuestion,
+} from './xonaKnowledgePack.ts';
 
 test('Xona assistant name is জোনা and TTS normalizes pronunciation away from সোনা/Xona', () => {
   assert.equal(XONA_ASSISTANT_NAME_BN, 'জোনা');
@@ -2337,7 +2340,7 @@ test('Prompt 83: short replies use 1 TTS call, long replies chunk on sentence bo
 });
 
 test('Prompt 84: OT double-rate law questions ("ওভারটাইমের হার/কত গুণ") answer double (2x) rate on line 1 with 6700 formula example and optional Calculator CTA, never a generic guide card', () => {
-  assert.equal(XONA_KNOWLEDGE_VERSION, '2026.12.26-v2');
+  assert.equal(XONA_KNOWLEDGE_VERSION, '2026.12.26-v3');
 
   const snapshot = {
     todayIso: '2026-12-26',
@@ -2403,6 +2406,65 @@ test('Prompt 84: OT double-rate law questions ("ওভারটাইমের �
   assert.ok(widgetSrc.includes('effectiveDemoTourTabId'), 'Widget must suppress demoTourTabId on direct law questions');
   assert.ok(widgetSrc.includes("labelBn: 'ক্যালকুলেটর খুলুন'"), 'Widget must provide optional Calculator CTA button for OT law answers');
   assert.ok(widgetSrc.includes("sub: 'calculator'"), 'Calculator CTA button must navigate to calculator sub-view');
+});
+
+test('Prompt 85: hardcoded OT double-rate answer runs BEFORE follow-up/guide/cache, handles decomposed Bangla & variants, and removes "আইনি সংখ্যা বানিয়ে দিই না" from calculator guide', async () => {
+  // 1) Calculator guide no longer claims "আইনি সংখ্যা বানিয়ে দিই না"
+  const calcGuide = XONA_TAB_GUIDES.find((g) => g.id === 'calculator');
+  assert.ok(calcGuide);
+  const calcAllText = [calcGuide.whatIsBn, ...calcGuide.stepsBn, calcGuide.exampleBn].join('\n');
+  assert.ok(!calcAllText.includes('বানিয়ে দিই না'), `Calculator guide must not refuse known pack facts: ${calcAllText}`);
+  assert.ok(!calcAllText.includes('আইনি সংখ্যা বানিয়ে'), `Calculator guide must not include old refusal: ${calcAllText}`);
+
+  // 2) Exact question + 3+ tricky variants (including "উদাহরণ", "হেল্পলাইন", "মামলা", and decomposed Unicode)
+  const variants = [
+    'ওভারটাইমের হার কত গুণ?',
+    'ওভারটাইম হার কত উদাহরণসহ বলো?',
+    'ওভারটাইম আইন ও হেল্পলাইন কী?',
+    'ওভারটাইম rate কত?',
+    'ওভারটাইম আইন অনুযা\u09af\u09bcী কত গুণ?', // decomposed য়
+    'ওভারটাইমের হার না দিলে মামলা করব?',
+  ];
+  for (const q of variants) {
+    const direct = getHardcodedOvertimeRateAnswer(q, 'bn');
+    assert.ok(direct, `Expected hardcoded OT answer for: ${q}`);
+    assert.match(direct.split('\n')[0], /^আইনে ওভারটাইম দ্বিগুণ \(2×\) হারে/);
+    assert.match(direct, /২০৮/);
+    assert.match(direct, /৬,৭০০/);
+    assert.match(direct, /৬৪\.৪২/);
+    assert.ok(!direct.includes('ক্যালকুলেটর ও শ্রম আইন'));
+    assert.ok(!direct.includes('বানিয়ে দিই না'));
+
+    const guideAns = answerXonaFromInAppGuide({ question: q, activeTab: 'calculator', lang: 'bn' });
+    assert.equal(guideAns.reply, direct);
+    assert.equal(guideAns.matchedTabId, 'overtime');
+  }
+
+  // 3) Server handler short-circuits even if skipLocalGuide is true
+  const state = createXonaRuntimeState();
+  const serverRes = await generateXonaReply(state, {
+    question: 'ওভারটাইমের হার কত গুণ উদাহরণসহ বলো?',
+    activeTab: 'calculator',
+    lang: 'bn',
+    skipLocalGuide: true,
+  });
+  assert.equal(serverRes.ok, true);
+  assert.equal(serverRes.source, 'in_app_guide');
+  assert.match(serverRes.reply.split('\n')[0], /^আইনে ওভারটাইম দ্বিগুণ \(2×\) হারে/);
+  assert.match(serverRes.reply, /৬৪\.৪২/);
+
+  // 4) Non-law commands stay null
+  assert.equal(getHardcodedOvertimeRateAnswer('আজ ২ ঘণ্টা ওভারটাইম করেছি', 'bn'), null);
+  assert.equal(getHardcodedOvertimeRateAnswer('ওভারটাইম ট্যাব খোলো', 'bn'), null);
+  assert.equal(getHardcodedOvertimeRateAnswer('ওভারটাইম ট্যাবে কীভাবে হার লিখব?', 'bn'), null);
+
+  // 5) Widget executes hardcoded OT check strictly BEFORE isFollowUp & isGuideIntent, and bumps cache key
+  const widgetSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/XonaAssistantWidget.tsx'), 'utf8');
+  const hardIdx = widgetSrc.indexOf('const hardcodedOtReply = getHardcodedOvertimeRateAnswer');
+  const followIdx = widgetSrc.indexOf('const isFollowUp =');
+  const guideIdx = widgetSrc.indexOf('const isGuideIntent =');
+  assert.ok(hardIdx > 0 && followIdx > hardIdx && guideIdx > followIdx, 'Hardcoded OT override must run BEFORE isFollowUp and isGuideIntent');
+  assert.ok(widgetSrc.includes("shromik_sathi_xona_guide_cache_v5"), 'Guide cache key must be bumped to v5 to purge stale calculator cards');
 });
 
 

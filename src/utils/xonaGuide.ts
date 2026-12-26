@@ -7,13 +7,20 @@
 import type { MoreSubView, NavTab } from '../types';
 import {
   XONA_KNOWLEDGE_VERSION,
+  XONA_OT_RATE_HARDCODED_ANSWER_BN,
   answerFromXonaKnowledgePack,
   buildXonaKnowledgeSummaryForPrompt,
+  getHardcodedOvertimeRateAnswer,
   isOvertimeDoubleRateLawQuestion,
   normalizeXonaAdminKnowledgeNote,
 } from './xonaKnowledgePack.ts';
 
-export { XONA_KNOWLEDGE_VERSION, normalizeXonaAdminKnowledgeNote };
+export {
+  XONA_KNOWLEDGE_VERSION,
+  XONA_OT_RATE_HARDCODED_ANSWER_BN,
+  getHardcodedOvertimeRateAnswer,
+  normalizeXonaAdminKnowledgeNote,
+};
 
 export type XonaVoiceProfileId =
   | 'soft_female_bn'
@@ -369,7 +376,7 @@ export const XONA_TAB_GUIDES: XonaTabGuide[] = [
       'This section provides general calculation tools and Bangladesh Labor Act information. Note: general info only, not official legal advice.',
     stepsBn: [
       'প্রয়োজনীয় ক্যালকুলেটর ট্যাবটি নির্বাচন করুন।',
-      'আপনার নিজের মূল বেতন ও চাকরির সময়কাল বসান—আমি নিজে কোনো আইনি সংখ্যা বানিয়ে দিই না।',
+      'আপনার নিজের মূল বেতন ও চাকরির সময়কাল বসান—শ্রম আইনের যাচাইকৃত সাধারণ নিয়মগুলো (যেমন ওভারটাইম দ্বিগুণ হার, ন্যূনতম মজুরি, ছুটি ও বোনাস) অ্যাপের নলেজ প্যাক থেকে সরাসরি জানানো হয়।',
       'বিস্তারিত বা বিরোধের ক্ষেত্রে সরকারি হেল্পলাইন ১৬৩৫৭ অথবা আইনি সহায়তার সাথে কথা বলুন।',
     ],
     stepsEn: [
@@ -693,6 +700,16 @@ export function answerXonaFromInAppGuide(params: {
     return {
       reply: formatXonaGuideReply(activeGuide, lang, detailed),
       matchedTabId: activeGuide.id,
+      isUnknown: false,
+    };
+  }
+
+  // HARDCODED PRIORITY: direct OT law rate/multiplier answer BEFORE FAQ, out-of-scope, or tab guide matching
+  const hardcodedOtReply = getHardcodedOvertimeRateAnswer(q, lang);
+  if (hardcodedOtReply) {
+    return {
+      reply: hardcodedOtReply,
+      matchedTabId: 'overtime',
       isUnknown: false,
     };
   }
@@ -2763,7 +2780,7 @@ export function buildXonaBanglaFallback(
     return 'বাংলাদেশ শ্রম আইন অনুযায়ী সপ্তাহে ১ দিন পূর্ণ সাপ্তাহিক ছুটি প্রাপ্য (সাধারণত শুক্রবার)। ছুটির দিনে কাজ করলে সাধারণত বিকল্প ছুটি বা দ্বিগুণ হারের মজুরি প্রযোজ্য হয় — নিশ্চিত হতে আপনার নিয়োগপত্র বা এইচআর থেকে জেনে নিন।';
   }
   if (isOvertimeDoubleRateLawQuestion(q) || (/(ওভারটাইম|ওটি|overtime|\bot\b)/.test(q) && /(আইন|নিয়ম|নিয়ম|রেট|হার|সূত্র|গুণ|কত|rate|law|rule|formula)/.test(q))) {
-    return 'আইনে ওভারটাইম দ্বিগুণ (2×) হারে হিসাব হয়।\nমূল ঘণ্টা হার × ২ = (মূল বেতন ÷ ২০৮) × ২ (বাংলাদেশ শ্রম আইন, ধারা ১০৮)।\nউদাহরণ: মূল বেতন ৳ ৬,৭০০ → ৬,৭০০ ÷ ২০৮ = ৳ ৩২.২১/ঘণ্টা → ওভারটাইম হার ৳ ৬৪.৪২/ঘণ্টা (২ ঘণ্টায় আনুমানিক ৳ ১২৮.৮৫)।';
+    return XONA_OT_RATE_HARDCODED_ANSWER_BN;
   }
   if (/(কীভাবে|কিভাবে|কী\s*করে|কি\s*করে|শেখাও|শিখাও|বুঝাও|গাইড|ট্যাব\s*ব্যবহার|কী\s*কাজ)/.test(q)) {
     return `${guide.labelBn} পাতায় ${guide.whatIsBn}\nআরও ধাপ জানতে "বিস্তারিত বলো" লিখুন।`;

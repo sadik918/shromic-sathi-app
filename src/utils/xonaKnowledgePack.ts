@@ -6,34 +6,45 @@
  * Zero runtime imports — safe for browser bundles and Node.js v22 native ESM.
  */
 
-export const XONA_KNOWLEDGE_VERSION = '2026.12.26-v2';
+export const XONA_KNOWLEDGE_VERSION = '2026.12.26-v3';
+
+export const XONA_OT_RATE_HARDCODED_ANSWER_BN =
+  'আইনে ওভারটাইম দ্বিগুণ (2×) হারে হিসাব হয়।\nমূল ঘণ্টা হার × ২ = (মূল বেতন ÷ ২০৮) × ২ (বাংলাদেশ শ্রম আইন, ধারা ১০৮)।\nউদাহরণ: মূল বেতন ৳ ৬,৭০০ → সাধারণ ঘণ্টা হার = ৬,৭০০ ÷ ২০৮ = ৳ ৩২.২১ → ওভারটাইম হার = ৳ ৩২.২১ × ২ = ৳ ৬৪.৪২/ঘণ্টা (২ ঘণ্টায় আনুমানিক ৳ ১২৮.৮৫)।\n(এটা সাধারণ তথ্য, আইনি পরামর্শ নয়।)';
+
+export const XONA_OT_RATE_HARDCODED_ANSWER_EN =
+  'By law, overtime is paid at DOUBLE (2×) the regular basic hourly rate.\nFormula: Basic hourly × 2 = (Basic ÷ 208) × 2 (Bangladesh Labor Act, Sec 108).\nExample: Basic BDT 6,700 → regular hourly = 6,700 ÷ 208 = BDT 32.21 → OT rate = BDT 32.21 × 2 = BDT 64.42/hr (2 hrs ≈ BDT 128.85).\n(General info, not legal advice.)';
+
+/** Normalizes NFC, zero-width chars, and decomposed Bangla nukta characters (য়/ড়/ঢ়). */
+export function normalizeBanglaTextForLawMatch(input: string): string {
+  return String(input || '')
+    .normalize('NFC')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\u09AF\u09BC/g, 'য়')
+    .replace(/\u09A1\u09BC/g, 'ড়')
+    .replace(/\u09A2\u09BC/g, 'ঢ়')
+    .trim()
+    .toLowerCase();
+}
 
 /**
- * High-priority matcher for direct OT legal rate / multiplier questions
- * (e.g. "ওভারটাইমের হার কত?", "ওভারটাইম কত গুণ?", "শ্রম আইনে ওভারটাইমের হার কত?",
- * "OT double rate law") while excluding personal totals, entry statements,
- * explicit tab-navigation commands, and how-to tab guide questions.
+ * Hard-override detector for direct OT legal rate / multiplier questions
+ * (message contains ওভারটাইম/ওটি/overtime/ot + হার/গুণ/আইন/rate/রেট/সূত্র/দ্বিগুণ/double/2x/law/rule/formula).
+ * Must run BEFORE follow-up, guide-tab matching, and local cache lookups so a generic
+ * Calculator/Overtime guide card can NEVER override the law answer.
  */
 export function isOvertimeDoubleRateLawQuestion(question: string): boolean {
-  const q = String(question || '').trim().toLowerCase();
+  const q = normalizeBanglaTextForLawMatch(question);
   if (!q) return false;
   // Weather/sports/etc. stay out of scope
   if (/(আবহাওয়া|weather|ক্রিকেট|cricket|রাজনীতি)/.test(q)) return false;
-  // Explicit navigation commands ("ওভারটাইম ট্যাব খোলো", "শ্রম আইন খোলো")
+  // Pure navigation commands without any question/rate keyword ("ওভারটাইম ট্যাব খোলো")
   if (
     /(খোলো|খুলো|খুলে\s*দাও|যাও|ওপেন\s*কর|\bopen\b|\bgo\s+to\b|\bnavigate\b)/.test(q) &&
-    !/(\?|কী|কি(?:\s|$)|কত|গুণ|হার|রেট)/.test(q)
+    !/(\?|কী|কি(?:\s|$)|কত|গুণ|হার|রেট|rate|law|আইন)/.test(q)
   ) {
     return false;
   }
-  // Personal entry facts ("আজ ২ ঘণ্টা ওভারটাইম করেছি") or personal monthly totals ("এই মাসে আমার ওটি কত?")
-  if (
-    /(করেছি|করলাম|হয়েছে|হয়েছে|হইছে|দিলাম|দিছি|লিখ|সেভ|যোগ\s*কর|মুছ|ডিলিট|i\s+worked|log\s+|add\s+)/.test(q) ||
-    /(এই\s*মাসে|গত\s*মাসে|চলতি\s*মাসে|আজকের?|আজ)\s*(?:আমার\s*)?(?:ওভারটাইম|ওটি|overtime|\bot\b)\s*(?:কত|দেখাও)/.test(q)
-  ) {
-    return false;
-  }
-  // How-to app UI tutorial ("ওভারটাইম ট্যাবে কীভাবে যোগ করবো?")
+  // How-to app UI tutorial ("ওভারটাইম ট্যাবে কীভাবে হার লিখব?")
   if (/(ট্যাবে?|tab-?এ?)\s*(?:কীভাবে|কিভাবে|কেমনে|কী\s*করে|কি\s*করে)/.test(q)) {
     return false;
   }
@@ -41,13 +52,45 @@ export function isOvertimeDoubleRateLawQuestion(question: string): boolean {
   const mentionsOt = /(ওভারটাইম(?:ের)?|অভারটাইম(?:ের)?|ওটি(?:র)?|overtime|\bot\b)/.test(q);
   if (!mentionsOt) return false;
 
-  const asksRateOrLaw =
-    /(হার|রেট|গুণ|দ্বিগুণ|কত\s*গুণ|আইন|আইনে|নিয়ম|নিয়ম|সূত্র|ধারা|ফর্মুলা|হিসাব\s*(?:কীভাবে|কিভাবে|কী|কি)|rate|double|2x|law|rule|formula|multiplier|how\s+(?:is|much).*calculated|koto\s*gun|gun|har\b)/.test(
+  // Exclude clear personal log/entry statements only when NOT asking about হার/গুণ/আইন/rate/রেট/দ্বিগুণ/সূত্র/ধারা
+  const hasExplicitLawRateWord =
+    /(হার|রেট|গুণ|দ্বিগুণ|আইন|আইনে|নিয়ম|সূত্র|ধারা|ফর্মুলা|rate|double|2x|law|rule|formula|multiplier|koto\s*gun|gun|har\b)/.test(
       q
     );
+  const asksOwnMonthlyTotal =
+    /(এই\s*মাসে|গত\s*মাসে|চলতি\s*মাসে|আজকের?|আজ)\s*(?:আমার\s*)?(?:ওভারটাইম|ওটি|overtime|\bot\b)\s*(?:কত|দেখাও)/.test(
+      q
+    );
+  if (asksOwnMonthlyTotal && !/(হার|রেট|গুণ|আইন|আইনে|দ্বিগুণ|rate|law|double|2x)/.test(q)) {
+    return false;
+  }
+  if (
+    !hasExplicitLawRateWord &&
+    /(করেছি|করলাম|হয়েছে|হইছে|দিলাম|দিছি|লিখ|সেভ|যোগ\s*কর|মুছ|ডিলিট|i\s+worked|log\s+|add\s+)/.test(q)
+  ) {
+    return false;
+  }
+  if (
+    hasExplicitLawRateWord &&
+    /(?:লিখব|লিখবো|যোগ\s*করব|যোগ\s*করবো|সেভ\s*করব|সেভ\s*করবো)/.test(q) &&
+    !/(কত|কী|কি(?:\s|$|\?)|দ্বিগুণ|গুণ|আইন|আইনে|law|double|2x)/.test(q)
+  ) {
+    return false;
+  }
+
   const asksLawAndHowMuch =
-    /(আইন|নিয়ম|নিয়ম|ধারা|শ্রম\s*আইন|law|rule)/.test(q) && /(কত|কী|কি(?:\s|$|\?)|what|how)/.test(q);
-  return asksRateOrLaw || asksLawAndHowMuch;
+    /(আইন|নিয়ম|ধারা|শ্রম\s*আইন|law|rule)/.test(q) && /(কত|কী|কি(?:\s|$|\?)|what|how)/.test(q);
+  const asksHowCalculated = /হিসাব\s*(?:কীভাবে|কিভাবে|কী|কি)/.test(q) || /how\s+(?:is|much).*calculated/.test(q);
+  return hasExplicitLawRateWord || asksLawAndHowMuch || asksHowCalculated;
+}
+
+/** Returns the hardcoded verified OT double-rate law answer when the message asks about OT হার/গুণ/আইন/rate. */
+export function getHardcodedOvertimeRateAnswer(
+  question: string,
+  lang: 'bn' | 'en' = 'bn'
+): string | null {
+  if (!isOvertimeDoubleRateLawQuestion(question)) return null;
+  return lang === 'en' ? XONA_OT_RATE_HARDCODED_ANSWER_EN : XONA_OT_RATE_HARDCODED_ANSWER_BN;
 }
 export const XONA_KNOWLEDGE_UPDATED_DATE = '2026-12-25';
 export const XONA_KNOWLEDGE_MAX_NOTE_LENGTH = 1200;
@@ -150,10 +193,8 @@ export const XONA_KNOWLEDGE_ENTRIES: XonaKnowledgeEntry[] = [
       'overtime koto',
       'koto gun',
     ],
-    answerBn:
-      'আইনে ওভারটাইম দ্বিগুণ (2×) হারে হিসাব হয়।\nমূল ঘণ্টা হার × ২ = (মূল বেতন ÷ ২০৮) × ২ (বাংলাদেশ শ্রম আইন, ধারা ১০৮)।\nউদাহরণ: মূল বেতন ৳ ৬,৭০০ → সাধারণ ঘণ্টা হার = ৬,৭০০ ÷ ২০৮ = ৳ ৩২.২১ → ওভারটাইম হার = ৳ ৩২.২১ × ২ = ৳ ৬৪.৪২/ঘণ্টা (২ ঘণ্টায় আনুমানিক ৳ ১২৮.৮৫)।\n(এটা সাধারণ তথ্য, আইনি পরামর্শ নয়।)',
-    answerEn:
-      'By law, overtime is paid at DOUBLE (2×) the regular basic hourly rate.\nFormula: Basic hourly × 2 = (Basic ÷ 208) × 2 (Bangladesh Labor Act, Sec 108).\nExample: Basic BDT 6,700 → regular hourly = 6,700 ÷ 208 = BDT 32.21 → OT rate = BDT 32.21 × 2 = BDT 64.42/hr (2 hrs ≈ BDT 128.85).\n(General info, not legal advice.)',
+    answerBn: XONA_OT_RATE_HARDCODED_ANSWER_BN,
+    answerEn: XONA_OT_RATE_HARDCODED_ANSWER_EN,
   },
   {
     id: 'minimum_wage_rule',
@@ -535,11 +576,21 @@ export function answerFromXonaKnowledgePack(params: {
   detailed?: boolean;
   adminNote?: string;
 }): { reply: string; matchedTabId: string | null; matchedKnowledgeId: string } | null {
-  const q = String(params.question || '').trim().toLowerCase();
+  const q = normalizeBanglaTextForLawMatch(params.question);
   if (!q) return null;
 
   const isBn = params.lang === 'bn';
   const adminNote = normalizeXonaAdminKnowledgeNote(params.adminNote);
+
+  // Highest-priority direct match: OT double-rate law question (never shadowed by generic tab guides or admin notes)
+  const hardcodedOt = getHardcodedOvertimeRateAnswer(q, params.lang);
+  if (hardcodedOt) {
+    return {
+      reply: hardcodedOt,
+      matchedTabId: 'overtime',
+      matchedKnowledgeId: 'overtime_rules',
+    };
+  }
 
   // Check if user asks explicitly about admin note / app updates / new notice
   if (
@@ -553,18 +604,6 @@ export function answerFromXonaKnowledgePack(params: {
       matchedTabId: 'support',
       matchedKnowledgeId: 'admin_note',
     };
-  }
-
-  // Highest-priority direct match: OT double-rate law question (never shadowed by generic tab guides)
-  if (isOvertimeDoubleRateLawQuestion(q)) {
-    const otEntry = XONA_KNOWLEDGE_ENTRIES.find((e) => e.id === 'overtime_rules');
-    if (otEntry) {
-      return {
-        reply: isBn ? otEntry.answerBn : otEntry.answerEn,
-        matchedTabId: otEntry.tabId,
-        matchedKnowledgeId: otEntry.id,
-      };
-    }
   }
 
   let best: XonaKnowledgeEntry | null = null;

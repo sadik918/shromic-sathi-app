@@ -34,6 +34,7 @@ import {
   buildXonaWorkerSystemPrompt,
   coerceShortXonaReply,
   fetchWithXonaRetry,
+  getHardcodedOvertimeRateAnswer,
   hasBengaliScript,
   isEnglishReplyToBanglaInput,
   isRawXonaTechError,
@@ -501,6 +502,30 @@ export async function generateXonaReply(
   retryableError?: boolean;
 }> {
   const inputType: XonaInputType = input.inputType === 'voice' ? 'voice' : 'chat';
+  const hardcodedOtReply = getHardcodedOvertimeRateAnswer(
+    input.question,
+    input.lang === 'en' ? 'en' : 'bn'
+  );
+  if (hardcodedOtReply) {
+    recordXonaUsageEvent(state, {
+      id: input.eventId,
+      userId: input.userId,
+      userEmail: input.userEmail,
+      inputType,
+      actionCategory: 'guide',
+      activeTab: input.activeTab,
+      result: 'success',
+    });
+    return {
+      ok: true,
+      reply: hardcodedOtReply,
+      matchedTabId: 'overtime',
+      isUnknown: false,
+      source: 'in_app_guide',
+      retriedCount: 0,
+    };
+  }
+
   const naturalSmallTalk = buildXonaNaturalConversationReply({
     message: input.question,
     history: Array.isArray(input.history) ? input.history : [],
