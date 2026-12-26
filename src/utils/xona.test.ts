@@ -2297,7 +2297,7 @@ test('Prompt 82: OT law gives exact 2x basic hourly rate + example, fallback nev
   assert.ok(ttsSrc.includes('htmlResult.formatFailed || htmlResult.blocked'), 'xonaTts must fall back to unlocked AudioContext on NotAllowedError');
   assert.ok(serverModSrc.includes('resp.status === 502'), 'xonaServer must cool down Worker TTS on 502');
   assert.ok(widgetSrc.includes('unlockXonaAudioForGesture()'), 'Widget must unlock audio synchronously on tap');
-  assert.ok(widgetSrc.includes('data-testid="xona-listen-btn"'), 'Listen button must have test id');
+  assert.ok(widgetSrc.includes('data-testid="xona-autospeak-toggle"'), 'Single header sound control must have test id');
   assert.ok(!widgetSrc.includes('bypassWorkerCooldown: true'), 'speakText must respect Worker TTS cooldown');
 
   // 4) Year bestMonth deterministic tie-breaking + bar/card parity
@@ -2930,3 +2930,112 @@ test('Prompt 91+92: every tab & sub-tab resolves to distinct guide/chips, on-scr
     assert.ok(appSrc.includes(prop), `App.tsx must pass ${prop} to XonaAssistantWidget`);
   }
 });
+
+test('Prompt 93+94: PCM-as-MP3 fix wraps raw 0xFF 0xFF audio into valid WAV, URL/base64/blob decode + device Bangla fallback, minimal glassy card, single header sound control, matched icons & spoken হ্যাঁ confirms any card', async () => {
+  const {
+    decodeTtsAudioResponse,
+    normalizePlayableAudioPayload,
+    playXonaSpeechWithFallback,
+    wrapPcm16ToWav,
+  } = await import('./xonaTts');
+  const { parseXonaPendingProposalDecision } = await import('./xonaActions');
+
+  // 1. Raw 16-bit LE PCM starting with 0xFF 0xFF 0xFF 0xFF (-1 quiet lead-in samples) MUST wrap to RIFF/WAVE, NEVER fake MP3
+  const fakePcm = new Uint8Array(640);
+  fakePcm[0] = 0xff;
+  fakePcm[1] = 0xff;
+  fakePcm[2] = 0xff;
+  fakePcm[3] = 0xff;
+  fakePcm[4] = 0x02;
+  fakePcm[5] = 0x00;
+
+  for (const mime of ['audio/L16;codec=pcm;rate=24000', 'audio/mpeg', 'audio/mp3', 'application/octet-stream']) {
+    const fixed = normalizePlayableAudioPayload(fakePcm, mime);
+    assert.equal(fixed.mimeType, 'audio/wav', `Raw PCM declared as ${mime} must wrap to audio/wav`);
+    const ascii = Buffer.from(fixed.bytes.subarray(0, 4)).toString('ascii');
+    assert.equal(ascii, 'RIFF', `Expected RIFF header for ${mime}`);
+    assert.equal(fixed.bytes.byteLength, 44 + fakePcm.byteLength);
+  }
+
+  // 2. Real ID3 MP3 bytes still stay audio/mpeg
+  const realId3 = new Uint8Array([0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00]);
+  const keptMp3 = normalizePlayableAudioPayload(realId3, 'audio/mpeg');
+  assert.equal(keptMp3.mimeType, 'audio/mpeg', 'Real ID3 MP3 must remain audio/mpeg');
+
+  // 3. decodeTtsAudioResponse accepts data:audio URL, safe HTTPS audioUrl, base64 JSON, and binary blob
+  const wav = wrapPcm16ToWav(new Uint8Array(320), 24000, 1);
+  const b64 = Buffer.from(wav).toString('base64');
+
+  const dataUrlResp = new Response(
+    JSON.stringify({ audioUrl: `data:audio/wav;base64,${b64}` }),
+    { status: 200, headers: { 'content-type': 'application/json' } }
+  );
+  const decDataUrl = await decodeTtsAudioResponse(dataUrlResp);
+  assert.ok(decDataUrl && decDataUrl.mimeType === 'audio/wav' && decDataUrl.bytes.byteLength === wav.byteLength);
+
+  const httpsUrlResp = new Response(
+    JSON.stringify({ url: 'https://shromik-sathi.sadikulislam45974.workers.dev/audio/sample.wav' }),
+    { status: 200, headers: { 'content-type': 'application/json' } }
+  );
+  const decHttps = await decodeTtsAudioResponse(httpsUrlResp, async () =>
+    new Response(Buffer.from(wav), { status: 200, headers: { 'content-type': 'audio/wav' } })
+  );
+  assert.ok(decHttps && decHttps.mimeType === 'audio/wav' && decHttps.bytes.byteLength === wav.byteLength);
+
+  const blobResp = new Response(Buffer.from(fakePcm), { status: 200, headers: { 'content-type': 'audio/mpeg' } });
+  const decBlob = await decodeTtsAudioResponse(blobResp);
+  assert.ok(decBlob && decBlob.mimeType === 'audio/wav' && Buffer.from(decBlob.bytes.subarray(0, 4)).toString('ascii') === 'RIFF');
+
+  // 4. Fallback to device Bangla TTS when worker & server both fail (never a dead error)
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ error: 'down' }), {
+        status: 502,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch;
+    const mockBnVoice = {
+      name: 'Google বাংলা',
+      lang: 'bn-BD',
+      localService: true,
+      default: false,
+      voiceURI: 'bn-BD',
+    } as SpeechSynthesisVoice;
+    const fallbackRes = await playXonaSpeechWithFallback({
+      text: 'ওভারটাইম দ্বিগুণ হারে হিসাব হয়।',
+      lang: 'bn',
+      workerUrl: 'https://shromik-sathi.sadikulislam45974.workers.dev',
+      voices: [mockBnVoice],
+      fetchImpl: globalThis.fetch,
+      speakSynthesisImpl: async () => true,
+      bypassWorkerCooldown: true,
+    });
+    assert.equal(fallbackRes.ok, true);
+    assert.equal(fallbackRes.used, 'device_bn');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  // 5. Spoken হ্যাঁ / জি / ok / yes / confirm triggers confirm for ANY pending card
+  for (const yesPhrase of ['হ্যাঁ', 'জি', 'ঠিক আছে', 'কনফার্ম', 'সেভ করুন', 'yes', 'ok', 'confirm', 'save']) {
+    assert.equal(parseXonaPendingProposalDecision(yesPhrase), 'replace', `Expected confirm for "${yesPhrase}"`);
+  }
+
+  // 6. Minimal glassy card, single header sound control, matched icon family, Retry cache eviction, all-kind spoken হ্যাঁ
+  const cardSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/XonaActionCard.tsx'), 'utf8');
+  const widgetSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/XonaAssistantWidget.tsx'), 'utf8');
+  const serverModSrc = fs.readFileSync(path.join(process.cwd(), 'src/utils/xonaServer.ts'), 'utf8');
+
+  assert.ok(!cardSrc.includes('smallNoteText'), 'Confirm card must remove smallNoteText clutter');
+  assert.ok(!cardSrc.includes('heroSubLabel'), 'Confirm card must remove heroSubLabel clutter');
+  assert.ok(!cardSrc.includes('kindSubtitle'), 'Confirm card must remove kindSubtitle clutter');
+  assert.ok(cardSrc.includes('rounded-[20px]') && cardSrc.includes('backdrop-blur-md'), 'Confirm card must remain rounded glassy');
+
+  assert.ok(!widgetSrc.includes('data-testid="xona-listen-btn"'), 'Per-message Listen duplicate must be removed');
+  assert.ok(widgetSrc.includes('data-testid="xona-autospeak-toggle"'), 'Single header sound control must remain');
+  assert.ok(widgetSrc.includes('evictXonaTtsCacheEntry('), 'Retry must evict cached TTS audio');
+  assert.ok((widgetSrc.match(/strokeWidth=\{1\.9\}/g) || []).length >= 6, 'Header/floating/call icons must share matched strokeWidth family');
+  assert.ok(!widgetSrc.includes("decision === 'replace' &&\n          activePendingProposal.kind === 'overtime'"), 'Spoken হ্যাঁ must confirm ALL pending card kinds, not only overtime');
+  assert.ok(serverModSrc.includes('normalizePlayableAudioPayload'), 'Server TTS cache must self-heal mislabeled PCM entries');
+});
+

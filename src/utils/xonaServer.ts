@@ -887,9 +887,15 @@ function getServerTtsCached(key: string): CachedServerTtsAudio | null {
     XONA_SERVER_TTS_CACHE.delete(key);
     return null;
   }
+  const normalized = normalizePlayableAudioPayload(new Uint8Array(hit.buffer), hit.mimeType);
+  const healed: CachedServerTtsAudio = {
+    ...hit,
+    buffer: Buffer.from(normalized.bytes),
+    mimeType: normalized.mimeType,
+  };
   XONA_SERVER_TTS_CACHE.delete(key);
-  XONA_SERVER_TTS_CACHE.set(key, hit);
-  return hit;
+  XONA_SERVER_TTS_CACHE.set(key, healed);
+  return healed;
 }
 
 function setServerTtsCached(key: string, entry: CachedServerTtsAudio): void {

@@ -3310,9 +3310,9 @@ export function parseXonaPendingProposalDecision(
     return 'add';
   }
 
-  // Replace / Update / Confirm (বদলান, বদলে দাও, আপডেট, হ্যাঁ, replace, update, yes)
+  // Replace / Update / Confirm (বদলান, বদলে দাও, আপডেট, হ্যাঁ, জি, ঠিক আছে, replace, update, yes, ok, confirm)
   if (
-    /^(?:বদলান|বদলাও|বদলে\s+দাও|বদলে\s+দিন|হ্যাঁ\s+বদলান|আপডেট|আপডেট\s+করুন|রিপ্লেস|পরিবর্তন\s+করুন|replace|update|change|change\s+it|overwrite|bodlan|bodlao|bodle\s+dao|yes\s+replace)$/i.test(
+    /^(?:বদলান|বদলাও|বদলে\s+দাও|বদলে\s+দিন|হ্যাঁ\s+বদলান|আপডেট|আপডেট\s+করুন|রিপ্লেস|পরিবর্তন\s+করুন|হ্যাঁ|হ্যা|হা|জি|জ্বি|হুম|ঠিক\s+আছে|কনফার্ম|কনফার্ম\s+করুন|সেভ|সেভ\s+করুন|সেভ\s+করো|রাখো\s+এটা|replace|update|change|change\s+it|overwrite|yes|yep|yeah|ok|okay|confirm|save|save\s+it|sure|bodlan|bodlao|bodle\s+dao|yes\s+replace|ha|hya|ji|thik\s+ache)$/i.test(
       cleaned
     )
   ) {

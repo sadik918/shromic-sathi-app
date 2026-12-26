@@ -115,6 +115,7 @@ import {
   readCachedXonaKnowledgeNote,
 } from '../utils/xonaKnowledgePack';
 import {
+  evictXonaTtsCacheEntry,
   playXonaSpeechWithFallback,
   prefetchXonaTtsAudio,
   unlockXonaAudioForGesture,
@@ -2437,8 +2438,6 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         }
         if (
           decision === 'replace' &&
-          activePendingProposal.kind === 'overtime' &&
-          activePendingProposal.operation !== 'delete' &&
           !(activePendingProposal.isFutureRestricted && !activePendingProposal.plannedFutureConfirmed)
         ) {
           await executeProposal(activePendingProposal);
@@ -2718,8 +2717,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                 replyLang
               )
             : isReplyBn
-            ? 'নিচে নিশ্চিত করার কার্ড দেখিয়েছি। সব ঠিক থাকলে হ্যাঁ যোগ করুন চাপুন, না হলে বদলান বা না চাপুন।'
-            : 'I prepared a confirmation card below. Please review and tap Yes, Edit, or No.';
+            ? 'কার্ডটি নিচে দেখিয়েছি — ঠিক থাকলে হ্যাঁ বলুন বা চাপুন, না হলে না বলুন।'
+            : 'I prepared a confirmation card below — say or tap Yes to confirm, or No to cancel.';
         if (fromCall) setLastCallReply({ id: parsed.proposal.id, text: speakPrompt, replyLang });
         if (dupOtExisting && Number(dupOtExisting.approvedHours) > 0) {
           const dupMsg: XonaChatMessage = {
@@ -3659,9 +3658,9 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             aria-label={isReplySessionBn ? 'জোনা লুকান' : 'Hide Xona'}
             title={isReplySessionBn ? 'লুকিয়ে রাখুন' : 'Hide'}
             onClick={handleHideButton}
-            className="w-10 h-10 rounded-full bg-[#ECFDF5]/95 dark:bg-emerald-950/75 border border-[#A7F3D0] dark:border-emerald-800/80 text-[#064E3B] dark:text-emerald-200 hover:bg-[#D1FAE5] dark:hover:bg-emerald-900/75 hover:scale-105 active:scale-95 flex items-center justify-center shadow-sm cursor-pointer shrink-0 transition-all duration-150 motion-reduce:transform-none"
+            className="w-10 h-10 rounded-full bg-white/85 dark:bg-slate-800/80 backdrop-blur-md border border-emerald-200/80 dark:border-slate-700/80 text-[#064E3B] dark:text-emerald-200 hover:bg-[#ECFDF5] dark:hover:bg-emerald-950/70 hover:scale-105 active:scale-95 flex items-center justify-center shadow-[0_4px_14px_-6px_rgba(6,78,59,0.22)] cursor-pointer shrink-0 transition-all duration-150 motion-reduce:transform-none"
           >
-            <EyeOff className="w-[18px] h-[18px]" />
+            <EyeOff className="w-[18px] h-[18px]" strokeWidth={1.9} />
           </button>
           <button
             type="button"
@@ -3748,9 +3747,21 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                 <button
                   type="button"
                   data-testid="xona-autospeak-toggle"
-                  aria-label={isReplySessionBn ? 'ভয়েস উত্তর চালু/বন্ধ' : 'Toggle voice reply'}
+                  aria-label={
+                    speakingMsgId
+                      ? isReplySessionBn
+                        ? 'ভয়েস থামান'
+                        : 'Stop voice'
+                      : isReplySessionBn
+                      ? 'ভয়েস উত্তর চালু/বন্ধ'
+                      : 'Toggle voice reply'
+                  }
                   title={
-                    autoSpeak
+                    speakingMsgId
+                      ? isReplySessionBn
+                        ? 'ভয়েস থামান'
+                        : 'Stop voice'
+                      : autoSpeak
                       ? isReplySessionBn
                         ? 'ভয়েস চালু'
                         : 'Voice ON'
@@ -3759,18 +3770,43 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                       : 'Voice OFF'
                   }
                   onClick={() => {
+                    if (speakingMsgId) {
+                      stopSpeaking();
+                      return;
+                    }
+                    unlockXonaAudioForGesture();
                     const nextEnabled = !autoSpeak;
-                    if (!nextEnabled) stopSpeaking();
                     setAutoSpeak(nextEnabled);
                     writeXonaVoicePrefs(userId, { enabled: nextEnabled, rate: userVoiceRate });
+                    if (nextEnabled) {
+                      const latestReply = [...messagesRef.current]
+                        .reverse()
+                        .find((m) => m.role === 'assistant' && m.text.trim().length > 0);
+                      if (latestReply) {
+                        const langToSpeak = latestReply.replyLang || (isReplySessionBn ? 'bn' : 'en');
+                        speakText(latestReply.id, latestReply.text, langToSpeak);
+                      }
+                    }
                   }}
-                  className={`w-10 h-10 rounded-full border flex items-center justify-center cursor-pointer transition-all duration-150 hover:scale-105 active:scale-95 motion-reduce:transform-none ${
-                    autoSpeak
-                      ? 'bg-[#ECFDF5] dark:bg-emerald-950/60 border-[#A7F3D0]/85 dark:border-emerald-800/70 text-[#047857] dark:text-emerald-300 hover:bg-[#D1FAE5]'
-                      : 'bg-slate-100/90 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:bg-slate-200/80'
+                  className={`relative w-10 h-10 rounded-full backdrop-blur-md border flex items-center justify-center cursor-pointer shadow-[0_4px_14px_-6px_rgba(6,78,59,0.22)] transition-all duration-150 hover:scale-105 active:scale-95 motion-reduce:transform-none ${
+                    speakingMsgId
+                      ? 'bg-[#ECFDF5] dark:bg-emerald-950/75 border-emerald-400/90 dark:border-emerald-500/80 text-[#047857] dark:text-emerald-300'
+                      : autoSpeak
+                      ? 'bg-white/85 dark:bg-slate-800/80 border-emerald-200/80 dark:border-slate-700/80 text-[#064E3B] dark:text-emerald-200 hover:bg-[#ECFDF5] dark:hover:bg-emerald-950/60'
+                      : 'bg-white/70 dark:bg-slate-800/65 border-slate-200/90 dark:border-slate-700/75 text-slate-400 dark:text-slate-500 hover:bg-slate-100/80 dark:hover:bg-slate-700/70'
                   }`}
                 >
-                  {autoSpeak ? <Volume2 className="w-[18px] h-[18px]" /> : <VolumeX className="w-[18px] h-[18px]" />}
+                  {speakingMsgId && (
+                    <span
+                      aria-hidden="true"
+                      className="w-2 h-2 rounded-full bg-emerald-500 absolute top-1.5 right-1.5 animate-pulse motion-reduce:animate-none"
+                    />
+                  )}
+                  {autoSpeak || speakingMsgId ? (
+                    <Volume2 className="w-[18px] h-[18px]" strokeWidth={1.9} />
+                  ) : (
+                    <VolumeX className="w-[18px] h-[18px]" strokeWidth={1.9} />
+                  )}
                 </button>
                 <button
                   type="button"
@@ -3778,9 +3814,9 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                   aria-label={isReplySessionBn ? 'ইতিহাস মুছুন' : 'Clear history'}
                   title={isReplySessionBn ? 'ইতিহাস মুছুন' : 'Clear history'}
                   onClick={() => setConfirmClearOpen(true)}
-                  className="w-10 h-10 rounded-full bg-[#ECFDF5]/80 dark:bg-emerald-950/45 border border-[#A7F3D0]/75 dark:border-emerald-800/60 text-[#064E3B]/80 dark:text-emerald-200/85 hover:bg-rose-50 hover:border-rose-200 hover:text-rose-600 dark:hover:bg-rose-950/45 dark:hover:border-rose-800/70 dark:hover:text-rose-300 flex items-center justify-center cursor-pointer transition-all duration-150 hover:scale-105 active:scale-95 motion-reduce:transform-none"
+                  className="w-10 h-10 rounded-full bg-white/85 dark:bg-slate-800/80 backdrop-blur-md border border-emerald-200/80 dark:border-slate-700/80 text-[#064E3B] dark:text-emerald-200 hover:bg-rose-50/90 hover:border-rose-200 hover:text-rose-600 dark:hover:bg-rose-950/50 dark:hover:border-rose-800/70 dark:hover:text-rose-300 flex items-center justify-center cursor-pointer shadow-[0_4px_14px_-6px_rgba(6,78,59,0.22)] transition-all duration-150 hover:scale-105 active:scale-95 motion-reduce:transform-none"
                 >
-                  <Trash2 className="w-[18px] h-[18px]" />
+                  <Trash2 className="w-[18px] h-[18px]" strokeWidth={1.9} />
                 </button>
                 <div className="relative flex items-center justify-center shrink-0">
                   <span
@@ -3828,7 +3864,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                   >
                     {viewMode === 'call' ? (
                       <>
-                        <PhoneOff className="w-[18px] h-[18px] text-white" />
+                        <PhoneOff className="w-[18px] h-[18px] text-white" strokeWidth={1.9} />
                         <span
                           className="mt-0.5 flex items-center gap-[2px] h-2"
                           aria-hidden="true"
@@ -3844,7 +3880,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                         </span>
                       </>
                     ) : (
-                      <Phone className="w-5 h-5 text-white" />
+                      <Phone className="w-[19px] h-[19px] text-white" strokeWidth={1.9} />
                     )}
                   </button>
                 </div>
@@ -3854,9 +3890,9 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                   aria-label={isReplySessionBn ? 'বন্ধ করুন' : 'Close'}
                   title={isReplySessionBn ? 'বন্ধ করুন' : 'Close'}
                   onClick={() => setIsOpen(false)}
-                  className="group w-10 h-10 rounded-full bg-[#ECFDF5]/90 dark:bg-emerald-950/50 border border-[#A7F3D0]/85 dark:border-emerald-800/70 text-[#064E3B] dark:text-emerald-200 hover:bg-[#D1FAE5] dark:hover:bg-emerald-900/65 hover:scale-105 active:scale-95 flex items-center justify-center cursor-pointer transition-all duration-150 motion-reduce:transform-none"
+                  className="group w-10 h-10 rounded-full bg-white/85 dark:bg-slate-800/80 backdrop-blur-md border border-emerald-200/80 dark:border-slate-700/80 text-[#064E3B] dark:text-emerald-200 hover:bg-[#ECFDF5] dark:hover:bg-emerald-950/60 hover:scale-105 active:scale-95 flex items-center justify-center cursor-pointer shadow-[0_4px_14px_-6px_rgba(6,78,59,0.22)] transition-all duration-150 motion-reduce:transform-none"
                 >
-                  <X className="w-[18px] h-[18px] transition-transform duration-200 group-hover:rotate-90 motion-reduce:transform-none" />
+                  <X className="w-[18px] h-[18px] transition-transform duration-200 group-hover:rotate-90 motion-reduce:transform-none" strokeWidth={1.9} />
                 </button>
               </div>
             </div>
@@ -4160,50 +4196,15 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                             <div className="select-text">{msg.text}</div>
                           )}
 
-                          {isAssistant && (
-                            <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-700/70 flex items-center justify-between gap-2 flex-wrap">
-                              <div className="flex items-center gap-3">
-                                <button
-                                  type="button"
-                                  data-testid="xona-listen-btn"
-                                  aria-label={
-                                    speakingMsgId === msg.id
-                                      ? msgLang === 'bn'
-                                        ? 'ভয়েস থামান'
-                                        : 'Stop audio'
-                                      : msgLang === 'bn'
-                                      ? 'উত্তর শুনুন'
-                                      : 'Listen to reply'
-                                  }
-                                  disabled={!msg.text.trim()}
-                                  onClick={() => {
-                                    if (speakingMsgId === msg.id) {
-                                      stopSpeaking();
-                                    } else {
-                                      unlockXonaAudioForGesture();
-                                      speakText(msg.id, msg.text, msgLang);
-                                    }
-                                  }}
-                                  className="min-h-[32px] text-[12.5px] font-bold text-[#059669] dark:text-emerald-400 inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 whitespace-nowrap"
-                                >
-                                  {speakingMsgId === msg.id ? (
-                                    <>
-                                      <VolumeX className="w-3.5 h-3.5" />
-                                      <span>{msgLang === 'bn' ? 'থামান' : 'Stop'}</span>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <Volume2 className="w-3.5 h-3.5" />
-                                      <span>{msgLang === 'bn' ? 'শুনুন' : 'Listen'}</span>
-                                    </>
-                                  )}
-                                </button>
-                                {timeStr && (
-                                  <span className="text-[11px] text-slate-400 dark:text-slate-500">
-                                    {timeStr}
-                                  </span>
-                                )}
-                              </div>
+                          {isAssistant && (timeStr || (!msg.savedCard && msg.navTarget && onNavigate)) && (
+                            <div className="mt-2 pt-1.5 border-t border-slate-100 dark:border-slate-700/70 flex items-center justify-between gap-2 flex-wrap">
+                              {timeStr ? (
+                                <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                                  {timeStr}
+                                </span>
+                              ) : (
+                                <span />
+                              )}
 
                               {!msg.savedCard && msg.navTarget && onNavigate && (
                                 <button
@@ -4464,6 +4465,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                             const retryTarget = lastFailedTtsRef.current;
                             if (!retryTarget) return;
                             unlockXonaAudioForGesture();
+                            evictXonaTtsCacheEntry(retryTarget.text, retryTarget.lang);
                             setShowBnVoiceNote(false);
                             setBnVoiceNoteReason(undefined);
                             speakText(retryTarget.msgId, retryTarget.text, retryTarget.lang);

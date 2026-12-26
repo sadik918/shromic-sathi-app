@@ -215,12 +215,34 @@ export function hasRiffWavHeader(bytes: Uint8Array): boolean {
   );
 }
 
+function hasValidMp3FrameSync(bytes: Uint8Array, offset = 0): boolean {
+  if (bytes.byteLength < offset + 4) return false;
+  const b0 = bytes[offset];
+  const b1 = bytes[offset + 1];
+  const b2 = bytes[offset + 2];
+  // 11-bit frame sync
+  if (b0 !== 0xff || (b1 & 0xe0) !== 0xe0) return false;
+  // MPEG version bits (01 is reserved)
+  const versionBits = (b1 >> 3) & 0x03;
+  if (versionBits === 0x01) return false;
+  // Layer bits (00 is reserved)
+  const layerBits = (b1 >> 1) & 0x03;
+  if (layerBits === 0x00) return false;
+  // Bitrate index (0000 = free, 1111 = bad)
+  const bitrateIdx = (b2 >> 4) & 0x0f;
+  if (bitrateIdx === 0x00 || bitrateIdx === 0x0f) return false;
+  // Sample rate index (11 is reserved)
+  const sampleRateIdx = (b2 >> 2) & 0x03;
+  if (sampleRateIdx === 0x03) return false;
+  return true;
+}
+
 function hasCompressedAudioContainerHeader(bytes: Uint8Array): boolean {
   if (bytes.byteLength < 12) return false;
   // ID3 tag (MP3)
   if (bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) return true;
-  // Raw MP3 frame sync (0xFFE0 mask)
-  if (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0) return true;
+  // Strict MP3 MPEG frame header (prevents raw PCM starting with 0xFF 0xFF from masquerading as MP3!)
+  if (hasValidMp3FrameSync(bytes, 0)) return true;
   // OggS
   if (bytes[0] === 0x4f && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53) return true;
   // fLaC
@@ -303,7 +325,9 @@ export function normalizePlayableAudioPayload(
 ): { bytes: Uint8Array; mimeType: string } {
   const mime = String(rawMimeType || '').trim();
   const baseMime = mime.split(';')[0].trim().toLowerCase();
+  const declaresRawPcm = /(pcm|l16|raw|linear16)/i.test(baseMime);
 
+  // 1) Already valid WAV (`RIFF...WAVE`) — repair header sizes if mismatched
   if (hasRiffWavHeader(bytes)) {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const riffSize = view.getUint32(4, true);
@@ -331,13 +355,30 @@ export function normalizePlayableAudioPayload(
     return { bytes, mimeType: 'audio/wav' };
   }
 
+  // 2) Explicitly declared raw PCM (`audio/L16;codec=pcm;rate=24000`, `audio/pcm`, etc.)
+  //    MUST wrap into RIFF/WAV BEFORE sniffing compressed frame headers (fixes 0xFF 0xFF -> fake MP3 bug!)
+  if (declaresRawPcm) {
+    const sampleRate =
+      explicitSampleRate && explicitSampleRate >= 8000 && explicitSampleRate <= 96_000
+        ? Math.round(explicitSampleRate)
+        : parseMimeSampleRate(mime, 24_000);
+    const channels = parseMimeChannels(mime, 1);
+    return {
+      bytes: wrapPcm16ToWav(bytes, sampleRate, channels),
+      mimeType: 'audio/wav',
+    };
+  }
+
+  // 3) Verified compressed container header (ID3, strict MPEG frame, OGG, FLAC, MP4/M4A, WebM)
   if (hasCompressedAudioContainerHeader(bytes)) {
     const cleanCompressed =
-      baseMime && !/(pcm|l16|raw|linear16)/i.test(baseMime) ? baseMime : 'audio/mpeg';
+      baseMime && !/(pcm|l16|raw|linear16|octet-stream)/i.test(baseMime)
+        ? baseMime
+        : 'audio/mpeg';
     return { bytes, mimeType: cleanCompressed };
   }
 
-  // Raw PCM (or headerless audio) -> wrap into proper WAV with exact sample rate
+  // 4) Headerless bytes (including mislabeled raw PCM served as audio/mpeg) -> wrap cleanly as WAV
   const sampleRate =
     explicitSampleRate && explicitSampleRate >= 8000 && explicitSampleRate <= 96_000
       ? Math.round(explicitSampleRate)
@@ -361,9 +402,10 @@ function hashKey(str: string): string {
 function getCachedAudio(cacheKey: string): { bytes: Uint8Array; mimeType: string } | null {
   const mem = memoryTtsCache.get(cacheKey);
   if (mem) {
+    const healed = normalizePlayableAudioPayload(mem.bytes, mem.mimeType);
     memoryTtsCache.delete(cacheKey);
-    memoryTtsCache.set(cacheKey, mem);
-    return mem;
+    memoryTtsCache.set(cacheKey, healed);
+    return healed;
   }
   try {
     if (typeof sessionStorage !== 'undefined') {
@@ -383,6 +425,21 @@ function getCachedAudio(cacheKey: string): { bytes: Uint8Array; mimeType: string
     // ignore storage errors
   }
   return null;
+}
+
+/** Removes a single phrase from memory + session caches (used on Retry). */
+export function evictXonaTtsCacheEntry(text: string, lang: 'bn' | 'en'): void {
+  const spokenText = normalizeTextForXonaTts(text, lang).slice(0, 750);
+  if (!spokenText) return;
+  const cacheKey = makeCacheKey(spokenText, lang);
+  memoryTtsCache.delete(cacheKey);
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem(`${SESSION_CACHE_PREFIX}${hashKey(cacheKey)}`);
+    }
+  } catch {
+    // ignore storage errors
+  }
 }
 
 function saveCachedAudio(
@@ -424,11 +481,13 @@ function saveCachedAudio(
 }
 
 export async function decodeTtsAudioResponse(
-  resp: Response
+  resp: Response,
+  fetchImpl?: typeof fetch
 ): Promise<{ bytes: Uint8Array; mimeType: string } | null> {
   const ct = (resp.headers.get('content-type') || '').toLowerCase();
   const headerMime = resp.headers.get('x-audio-mime') || ct;
 
+  // 1) Binary / Blob audio stream
   if (ct.startsWith('audio/') || ct.startsWith('application/octet-stream')) {
     const ab = await resp.arrayBuffer();
     const bytes = new Uint8Array(ab);
@@ -438,7 +497,7 @@ export async function decodeTtsAudioResponse(
     return null;
   }
 
-  // Parse JSON (supports standard application/json, text/*, or missing Content-Type header)
+  // 2) JSON response (base64 OR safe audio URL OR nested Gemini/Worker shape)
   const rawText = await resp.text().catch(() => '');
   if (!rawText) return null;
 
@@ -460,6 +519,47 @@ export async function decodeTtsAudioResponse(
     const part = first?.content?.parts?.find((p) => typeof p?.inlineData?.data === 'string');
     return part?.inlineData || null;
   })();
+
+  // Support safe audio URL fields (`audioUrl`, `audio_url`, `url`, `result.url`, or `data:audio/...`)
+  const urlCandidate =
+    typeof json.audioUrl === 'string'
+      ? json.audioUrl
+      : typeof json.audio_url === 'string'
+      ? json.audio_url
+      : typeof json.url === 'string'
+      ? json.url
+      : typeof nestedResult?.audioUrl === 'string'
+      ? nestedResult.audioUrl
+      : typeof nestedResult?.url === 'string'
+      ? nestedResult.url
+      : '';
+  const cleanUrl = urlCandidate.trim();
+  if (cleanUrl) {
+    if (/^data:audio\/[^;]+;base64,/i.test(cleanUrl)) {
+      const mimePart = cleanUrl.slice(5).split(';')[0].trim() || 'audio/wav';
+      const dataBytes = base64ToBytes(cleanUrl);
+      if (dataBytes.byteLength > 64) {
+        return normalizePlayableAudioPayload(dataBytes, mimePart);
+      }
+    } else if (isSafeHttpsGatewayUrl(cleanUrl)) {
+      try {
+        const doFetch = fetchImpl || fetch;
+        const audioResp = await doFetch(cleanUrl, { method: 'GET' });
+        if (audioResp.ok) {
+          const blob = await audioResp.blob();
+          if (blob && blob.size > 64) {
+            const ab = await blob.arrayBuffer();
+            return normalizePlayableAudioPayload(
+              new Uint8Array(ab),
+              blob.type || audioResp.headers.get('content-type') || 'audio/wav'
+            );
+          }
+        }
+      } catch {
+        // fall through to base64 check if present
+      }
+    }
+  }
 
   const b64Raw =
     typeof json.audioBase64 === 'string'
@@ -631,7 +731,7 @@ export async function fetchXonaTtsAudio(params: {
           return { ok: false, aborted: true, reason: 'aborted', detailReason: 'aborted', spokenText };
         }
         if (resp.ok) {
-          const decoded = await decodeTtsAudioResponse(resp);
+          const decoded = await decodeTtsAudioResponse(resp, doFetch);
           if (decoded) {
             directWorkerTtsCooldownUntil = 0;
             saveCachedAudio(cacheKey, spokenText, decoded);
@@ -643,9 +743,11 @@ export async function fetchXonaTtsAudio(params: {
               spokenText,
             };
           }
+          if (typeof console !== 'undefined') console.warn('[xona/tts] worker payload_invalid status:', resp.status);
           lastDetailReason = 'invalid_audio_payload';
           directWorkerTtsCooldownUntil = Date.now() + 60_000;
         } else {
+          if (typeof console !== 'undefined') console.warn('[xona/tts] worker status:', resp.status);
           lastDetailReason = `worker_http_${resp.status}`;
           if (
             resp.status === 404 ||
@@ -689,7 +791,7 @@ export async function fetchXonaTtsAudio(params: {
           return { ok: false, aborted: true, reason: 'aborted', detailReason: 'aborted', spokenText };
         }
         if (resp.ok) {
-          const decoded = await decodeTtsAudioResponse(resp);
+          const decoded = await decodeTtsAudioResponse(resp, doFetch);
           if (decoded) {
             saveCachedAudio(cacheKey, spokenText, decoded);
             return {
@@ -700,8 +802,10 @@ export async function fetchXonaTtsAudio(params: {
               spokenText,
             };
           }
+          if (typeof console !== 'undefined') console.warn('[xona/tts] server payload_invalid status:', resp.status);
           lastDetailReason = 'invalid_audio_payload';
         } else if (resp.status !== 404 || lastDetailReason === 'worker_unreachable') {
+          if (typeof console !== 'undefined') console.warn('[xona/tts] server status:', resp.status);
           let serverReason = '';
           try {
             const errJson = (await resp.json()) as { reason?: unknown; error?: unknown };
