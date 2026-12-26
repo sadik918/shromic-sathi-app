@@ -829,6 +829,8 @@ export async function generateXonaReply(
 // Prompt 72: Server / Worker TTS Route (POST /xona/tts -> Gemini Flash TTS)
 // =============================================================================
 
+export const XONA_TTS_CONTENT_PRIMARY_MODEL = 'gemini-2.5-flash-preview-tts';
+export const XONA_TTS_CONTENT_FALLBACK_MODEL = 'gemini-3.1-flash-tts-preview';
 export const XONA_TTS_PRIMARY_MODEL = 'gemini-3.8-flash-tts';
 export const XONA_TTS_FALLBACK_MODEL = 'gemini-3.8-flash-lite-tts';
 const ttsModelCooldownUntil = new Map<string, number>();
@@ -856,6 +858,12 @@ export interface XonaAudioAiClient {
   };
 }
 
+export interface XonaContentTtsClient {
+  models: {
+    generateContent: (params: Record<string, unknown>) => Promise<unknown>;
+  };
+}
+
 export type XonaSynthesizeTtsResult =
   | {
       ok: true;
@@ -869,6 +877,7 @@ export type XonaSynthesizeTtsResult =
       ok: false;
       status: number;
       error: string;
+      reason?: string;
     };
 
 function getServerTtsCached(key: string): CachedServerTtsAudio | null {
@@ -914,13 +923,14 @@ export async function synthesizeXonaSpeech(
     text: string;
     lang: 'bn' | 'en';
     workerUrl?: string;
+    contentAi?: XonaContentTtsClient | null;
     audioAi?: XonaAudioAiClient | null;
     bypassCooldown?: boolean;
   }
 ): Promise<XonaSynthesizeTtsResult> {
   const spokenText = normalizeTextForXonaTts(String(input.text || ''), input.lang).slice(0, 750);
   if (!spokenText) {
-    return { ok: false, status: 400, error: 'TEXT_REQUIRED' };
+    return { ok: false, status: 400, error: 'TEXT_REQUIRED', reason: 'empty' };
   }
 
   const cacheKey = `${input.lang}:${spokenText}`;
@@ -938,6 +948,7 @@ export async function synthesizeXonaSpeech(
   const rawWorker = (input.workerUrl || state.config.apiBaseUrl || XONA_DEFAULT_WORKER_URL).trim();
   const cleanWorker =
     rawWorker && isSafeHttpsGatewayUrl(rawWorker) ? rawWorker.replace(/\/+$/, '') : '';
+  let lastFailureReason = '';
 
   // Step 1: Try Cloudflare Worker POST /xona/tts { text, lang }
   if (cleanWorker && (input.bypassCooldown || Date.now() > workerTtsNotImplementedUntil)) {
@@ -976,20 +987,170 @@ export async function synthesizeXonaSpeech(
             spokenText,
           };
         }
-      } else if (
-        resp.status === 404 ||
-        resp.status === 405 ||
-        resp.status === 501 ||
-        resp.status === 502 ||
-        resp.status === 503 ||
-        resp.status === 504
-      ) {
-        workerTtsNotImplementedUntil = Date.now() + 60_000;
+        lastFailureReason = 'invalid_audio_payload';
+      } else {
+        lastFailureReason = `worker_http_${resp.status}`;
+        if (
+          resp.status === 404 ||
+          resp.status === 405 ||
+          resp.status === 501 ||
+          resp.status === 502 ||
+          resp.status === 503 ||
+          resp.status === 504
+        ) {
+          workerTtsNotImplementedUntil = Date.now() + 60_000;
+        }
       }
     } catch {
-      // Fall through cleanly to Gemini Flash TTS fallback
+      lastFailureReason = 'worker_timeout';
+      // Fall through cleanly to Gemini TTS fallback
     } finally {
       clearTimeout(timer);
+    }
+  }
+
+  // Step 2: Gemini generateContent TTS (gemini-2.5-flash-preview-tts -> gemini-3.1-flash-tts-preview)
+  // Both verified returning playable 24kHz PCM audio in ~2.5-3.4s without hitting 3.8 Free Tier 10/day cap.
+  if (input.contentAi) {
+    const callContentTtsModel = async (model: string): Promise<XonaSynthesizeTtsResult | null> => {
+      if ((ttsModelCooldownUntil.get(model) || 0) > Date.now()) {
+        return null;
+      }
+      try {
+        const promptText =
+          input.lang === 'bn'
+            ? `Read the following Bangla text aloud warmly, politely, and clearly in a soft young Bangladeshi female voice:\n${spokenText}`
+            : `Read the following English text aloud warmly, politely, and clearly in a soft female voice:\n${spokenText}`;
+        const resp = (await Promise.race([
+          input.contentAi!.models.generateContent({
+            model,
+            contents: [{ parts: [{ text: promptText }] }],
+            config: {
+              responseModalities: ['AUDIO'],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName: 'Kore' },
+                },
+              },
+            },
+          }),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('TTS_MODEL_TIMEOUT')), 11_000)
+          ),
+        ])) as {
+          candidates?: Array<{
+            content?: {
+              parts?: Array<{
+                inlineData?: { data?: string; mimeType?: string };
+              }>;
+            };
+          }>;
+        };
+
+        const part = resp?.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+        if (typeof part?.data === 'string' && part.data.trim().length > 0) {
+          const rawBuf = Buffer.from(part.data, 'base64');
+          if (rawBuf.length > 64) {
+            const normalized = normalizePlayableAudioPayload(
+              new Uint8Array(rawBuf),
+              part.mimeType || 'audio/L16;codec=pcm;rate=24000'
+            );
+            const buffer = Buffer.from(normalized.bytes);
+            const mimeType = normalized.mimeType;
+            if (spokenText.length <= 260) {
+              setServerTtsCached(cacheKey, {
+                buffer,
+                mimeType,
+                source: 'gemini_tts',
+                createdAt: Date.now(),
+              });
+            }
+            return {
+              ok: true,
+              audioBuffer: buffer,
+              mimeType,
+              source: 'gemini_tts',
+              spokenText,
+              model,
+            };
+          }
+        }
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err || '');
+        if (/429|rate\s*limit|quota/i.test(msg)) {
+          ttsModelCooldownUntil.set(model, Date.now() + 10 * 60_000);
+          lastFailureReason = 'quota_429';
+        } else if (/TIMEOUT/i.test(msg)) {
+          lastFailureReason = 'timeout';
+        } else if (!lastFailureReason) {
+          lastFailureReason = 'tts_model_error';
+        }
+      }
+      return null;
+    };
+
+    const contentResult = await new Promise<XonaSynthesizeTtsResult | null>((resolve) => {
+      let settled = false;
+      let fallbackStarted = false;
+      let primaryDone = false;
+      let fallbackDone = false;
+      let hedgeTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const maybeResolveNull = () => {
+        if (!settled && primaryDone && fallbackDone) {
+          settled = true;
+          if (hedgeTimer) clearTimeout(hedgeTimer);
+          resolve(null);
+        }
+      };
+
+      const startFallback = () => {
+        if (fallbackStarted || settled) return;
+        fallbackStarted = true;
+        if ((ttsModelCooldownUntil.get(XONA_TTS_CONTENT_FALLBACK_MODEL) || 0) > Date.now()) {
+          fallbackDone = true;
+          maybeResolveNull();
+          return;
+        }
+        void callContentTtsModel(XONA_TTS_CONTENT_FALLBACK_MODEL).then((res) => {
+          fallbackDone = true;
+          if (settled) return;
+          if (res?.ok) {
+            settled = true;
+            if (hedgeTimer) clearTimeout(hedgeTimer);
+            resolve(res);
+          } else {
+            maybeResolveNull();
+          }
+        });
+      };
+
+      if ((ttsModelCooldownUntil.get(XONA_TTS_CONTENT_PRIMARY_MODEL) || 0) > Date.now()) {
+        primaryDone = true;
+        startFallback();
+        return;
+      }
+
+      hedgeTimer = setTimeout(startFallback, 3800);
+
+      void callContentTtsModel(XONA_TTS_CONTENT_PRIMARY_MODEL).then((res) => {
+        primaryDone = true;
+        if (settled) return;
+        if (res?.ok) {
+          settled = true;
+          if (hedgeTimer) clearTimeout(hedgeTimer);
+          resolve(res);
+        } else if (!fallbackStarted) {
+          if (hedgeTimer) clearTimeout(hedgeTimer);
+          startFallback();
+        } else {
+          maybeResolveNull();
+        }
+      });
+    });
+
+    if (contentResult?.ok) {
+      return contentResult;
     }
   }
 
@@ -1068,6 +1229,11 @@ export async function synthesizeXonaSpeech(
         const msg = err instanceof Error ? err.message : String(err || '');
         if (/429|rate\s*limit|quota/i.test(msg)) {
           ttsModelCooldownUntil.set(model, Date.now() + 10 * 60_000);
+          lastFailureReason = 'quota_429';
+        } else if (/TIMEOUT/i.test(msg)) {
+          lastFailureReason = 'timeout';
+        } else if (!lastFailureReason) {
+          lastFailureReason = 'tts_model_error';
         }
       }
       return null;
@@ -1132,6 +1298,11 @@ export async function synthesizeXonaSpeech(
     }
   }
 
-  return { ok: false, status: 503, error: 'TTS_UNAVAILABLE' };
+  return {
+    ok: false,
+    status: 503,
+    error: 'TTS_UNAVAILABLE',
+    reason: lastFailureReason || 'http_503',
+  };
 }
 

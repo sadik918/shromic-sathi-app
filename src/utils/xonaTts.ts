@@ -663,7 +663,16 @@ export async function fetchXonaTtsAudio(params: {
           }
           lastDetailReason = 'invalid_audio_payload';
         } else if (resp.status !== 404 || lastDetailReason === 'worker_unreachable') {
-          lastDetailReason = `http_${resp.status}`;
+          let serverReason = '';
+          try {
+            const errJson = (await resp.json()) as { reason?: unknown; error?: unknown };
+            if (typeof errJson?.reason === 'string' && errJson.reason.trim()) {
+              serverReason = errJson.reason.trim();
+            }
+          } catch {
+            // ignore non-JSON error body
+          }
+          lastDetailReason = serverReason || `http_${resp.status}`;
         }
       } catch {
         if (effectiveSignal?.aborted) {

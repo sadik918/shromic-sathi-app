@@ -1624,6 +1624,28 @@ function buildQueryResponse(
   return null;
 }
 
+/** Builds the exact Bangla/English duplicate-OT reminder prompt (card + voice single source of truth). */
+export function buildDuplicateOtReminderText(
+  dateISO: string,
+  todayISO: string,
+  existingHours: number,
+  lang: 'bn' | 'en'
+): string {
+  const hrsText = formatExactHours(existingHours, lang);
+  if (lang === 'bn') {
+    const prefix =
+      dateISO === todayISO
+        ? 'আজ'
+        : `${formatXonaShortDate(dateISO, todayISO, 'bn')} তারিখে`;
+    return `${prefix} ইতিমধ্যে ${hrsText} OT যোগ আছে — বদলাবেন, যোগ করবেন, নাকি রাখবেন?`;
+  }
+  const prefix =
+    dateISO === todayISO
+      ? 'Today'
+      : `On ${formatXonaShortDate(dateISO, todayISO, 'en')},`;
+  return `${prefix} already has ${hrsText} OT saved — replace, add, or keep?`;
+}
+
 function buildOvertimeProposal(params: {
   operation: XonaActionOperation;
   dateISO: string;
@@ -1665,9 +1687,19 @@ function buildOvertimeProposal(params: {
       existingRecord.estimatedEarnings,
       'en'
     )})`;
-    if (operation === 'create') {
-      duplicateWarningBn = `এই তারিখে আগে থেকেই ${oldValueSummaryBn} আছে — সেভ করলে এটি আপডেট হবে।`;
-      duplicateWarningEn = `This date already has ${oldValueSummaryEn} — saving will update it.`;
+    if (operation !== 'delete') {
+      duplicateWarningBn = buildDuplicateOtReminderText(
+        dateISO,
+        snapshot.todayISO,
+        existingRecord.approvedHours,
+        'bn'
+      );
+      duplicateWarningEn = buildDuplicateOtReminderText(
+        dateISO,
+        snapshot.todayISO,
+        existingRecord.approvedHours,
+        'en'
+      );
     }
   }
 
@@ -2950,8 +2982,18 @@ export function recomputeXonaProposalForDate(
         'en'
       )})`;
       if (!isDelete) {
-        next.duplicateWarningBn = `এই তারিখে আগে থেকেই ${next.oldValueSummaryBn} আছে — সেভ করলে এটি আপডেট হবে।`;
-        next.duplicateWarningEn = `This date already has ${next.oldValueSummaryEn} — saving will update it.`;
+        next.duplicateWarningBn = buildDuplicateOtReminderText(
+          newDateISO,
+          snapshot.todayISO,
+          existing.approvedHours,
+          'bn'
+        );
+        next.duplicateWarningEn = buildDuplicateOtReminderText(
+          newDateISO,
+          snapshot.todayISO,
+          existing.approvedHours,
+          'en'
+        );
       }
     }
 

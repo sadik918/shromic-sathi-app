@@ -26,12 +26,44 @@ const initialIsResetRoute = isResetPasswordPathname();
 const initialIsAdminRoute =
   typeof window !== 'undefined' && isAdminPortalPathname(window.location.pathname);
 
-// Start loading the main App module immediately on normal routes (no waterfall),
-// while keeping /reset-password and /admin-login isolated.
-const prefetchedAppPromise =
-  initialIsResetRoute || initialIsAdminRoute ? null : import('./App.tsx');
+const isDynamicImportError = (err: unknown): boolean => {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return (
+    msg.includes('Failed to fetch dynamically imported module') ||
+    msg.includes('Importing a module script failed') ||
+    msg.includes('error loading dynamically imported module') ||
+    msg.includes('Loading chunk')
+  );
+};
 
-const LazyApp = lazy(() => prefetchedAppPromise ?? import('./App.tsx'));
+async function loadAppWithRetry(attempt = 0): Promise<typeof import('./App.tsx')> {
+  try {
+    return await import('./App.tsx');
+  } catch (err) {
+    if (isDynamicImportError(err) && attempt < 2) {
+      await new Promise((resolve) => setTimeout(resolve, 400 * (attempt + 1)));
+      return loadAppWithRetry(attempt + 1);
+    }
+    throw err;
+  }
+}
+
+// Start loading the main App module immediately on normal routes (no waterfall)
+// without leaving an unhandled rejection or permanently poisoned promise if a
+// transient fetch failure occurs (e.g. during a dev server restart).
+let prefetchedAppPromise: Promise<typeof import('./App.tsx') | null> | null =
+  initialIsResetRoute || initialIsAdminRoute
+    ? null
+    : loadAppWithRetry().catch(() => null);
+
+const LazyApp = lazy(async () => {
+  if (prefetchedAppPromise) {
+    const prefetched = await prefetchedAppPromise;
+    prefetchedAppPromise = null;
+    if (prefetched) return prefetched;
+  }
+  return loadAppWithRetry();
+});
 const LazyResetPasswordView = lazy(() =>
   import('./components/ResetPasswordView').then((m) => ({
     default: m.ResetPasswordView,
@@ -175,14 +207,16 @@ const RootRouter: React.FC = () => {
   return (
     <>
       <TestModeBanner />
-      <Suspense fallback={fallback}>
-        <LazyApp
-          openForgotPasswordOnAuth={openForgotPasswordOnAuth}
-          onForgotPasswordHandled={handleForgotPasswordHandled}
-          signOutAfterReset={signOutAfterReset}
-          onSignOutAfterResetHandled={handleSignOutAfterResetHandled}
-        />
-      </Suspense>
+      <ErrorBoundary>
+        <Suspense fallback={fallback}>
+          <LazyApp
+            openForgotPasswordOnAuth={openForgotPasswordOnAuth}
+            onForgotPasswordHandled={handleForgotPasswordHandled}
+            signOutAfterReset={signOutAfterReset}
+            onSignOutAfterResetHandled={handleSignOutAfterResetHandled}
+          />
+        </Suspense>
+      </ErrorBoundary>
     </>
   );
 };

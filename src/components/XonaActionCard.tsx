@@ -222,6 +222,16 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
 
   const isDelete = draft.operation === 'delete';
   const isUpdate = draft.operation === 'update';
+  const existingOtRec =
+    draft.kind === 'overtime' && !isDelete && draft.previousRecord
+      ? (draft.previousRecord as { approvedHours?: number })
+      : null;
+  const existingOtHours = Number(existingOtRec?.approvedHours || 0);
+  const isDuplicateOt = Boolean(
+    draft.kind === 'overtime' && !isDelete && existingOtHours > 0 && draft.existingId
+  );
+  const combinedOtHours = roundCurrency(existingOtHours + Number(draft.hours || 0));
+  const canAddCombinedOt = isDuplicateOt && combinedOtHours > 0 && combinedOtHours <= 16;
   const isFutureBlocked = Boolean(
     draft.isFutureRestricted && !draft.plannedFutureConfirmed && !isDelete
   );
@@ -290,6 +300,46 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
       return;
     }
     onConfirm(draft);
+  };
+
+  const handleDuplicateOtAddClick = () => {
+    if (!isDuplicateOt || !canAddCombinedOt || isFutureBlocked) return;
+    const wageBase = profile.otWageBase === 'gross' ? profile.grossSalary : profile.basicSalary;
+    const customRate =
+      profile.otCalculationMode === 'manual' && Number(profile.otCustomHourlyRate) > 0
+        ? Number(profile.otCustomHourlyRate)
+        : undefined;
+    const est = calculateOvertimeEstimate(
+      wageBase,
+      profile.otDivisor || 208,
+      profile.otMultiplier || 2,
+      combinedOtHours,
+      customRate
+    );
+    const rate = est.hourlyRate > 0 ? est.hourlyRate : getEffectiveHourlyOtRate(profile);
+    const earn = est.estimatedEarnings > 0 ? est.estimatedEarnings : roundCurrency(rate * combinedOtHours);
+    const nextProposal: XonaActionProposal = {
+      ...draft,
+      operation: 'update',
+      hours: combinedOtHours,
+      hourlyRate: rate,
+      estimatedEarnings: earn,
+      notes: `${formatExactHours(combinedOtHours, 'bn')} ওভারটাইম`,
+    };
+    if (draft.fridayChoiceNeeded && fridayChoice === 'holiday') {
+      if (onFridayHolidayChoice) {
+        onFridayHolidayChoice(nextProposal);
+      } else {
+        onConfirm({
+          ...nextProposal,
+          kind: 'attendance',
+          attendanceStatus: 'weekly_holiday',
+          fridayChoiceNeeded: false,
+        });
+      }
+      return;
+    }
+    onConfirm({ ...nextProposal, fridayChoiceNeeded: false });
   };
 
   const primaryLabel = isDelete
@@ -372,7 +422,7 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
   return (
     <div
       data-testid="xona-confirm-card"
-      className={`xona-card-slide-up rounded-[20px] overflow-hidden border backdrop-blur-md max-h-[54dvh] sm:max-h-[380px] flex flex-col transition-colors ${
+      className={`xona-card-slide-up w-full rounded-[20px] overflow-hidden border backdrop-blur-md max-h-[54dvh] sm:max-h-[420px] flex flex-col transition-colors ${
         isDelete
           ? 'bg-gradient-to-b from-rose-50/92 via-white/96 to-rose-50/75 dark:from-slate-800/95 dark:via-slate-800/95 dark:to-rose-950/45 border-rose-200/95 dark:border-rose-800/80 shadow-[0_12px_28px_-12px_rgba(190,18,60,0.28)] dark:shadow-[0_14px_30px_-14px_rgba(0,0,0,0.55)]'
           : 'bg-gradient-to-b from-emerald-50/90 via-white/96 to-emerald-50/75 dark:from-slate-800/95 dark:via-slate-800/95 dark:to-emerald-950/45 border-emerald-200/90 dark:border-emerald-800/75 shadow-[0_12px_28px_-12px_rgba(6,78,59,0.26)] dark:shadow-[0_14px_30px_-14px_rgba(0,0,0,0.55)]'
@@ -863,8 +913,51 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
         )}
       </div>
 
-      {/* Pinned Compact Action Buttons Row: হ্যাঁ / বদলান / না (44px compact targets) */}
+      {/* Pinned Compact Action Buttons Row: Duplicate OT (বদলান/যোগ করুন/রাখুন) OR standard (হ্যাঁ/বদলান/না) */}
       <div className="shrink-0 px-3 pb-2.5 pt-1.5 border-t border-emerald-100/85 dark:border-slate-700/70 bg-white/75 dark:bg-slate-900/55">
+        {isDuplicateOt ? (
+          <div className="space-y-1.5">
+            {!canAddCombinedOt && (
+              <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-300 text-center leading-tight">
+                {isBn
+                  ? `যোগ করলে ${formatExactHours(combinedOtHours, 'bn')} হবে (সর্বোচ্চ ১৬ ঘণ্টা) — বদলান বা রাখুন বেছে নিন।`
+                  : `Adding would reach ${formatExactHours(combinedOtHours, 'en')} (max 16h) — choose Replace or Keep.`}
+              </p>
+            )}
+            <div className="grid grid-cols-3 gap-1.5" data-testid="xona-ot-dup-actions">
+              <button
+                type="button"
+                data-testid="xona-ot-dup-replace-btn"
+                disabled={isBusy || isFutureBlocked}
+                onClick={handleConfirmClick}
+                className="min-h-[44px] px-2 rounded-[12px] bg-gradient-to-r from-[#064E3B] via-[#047857] to-[#059669] hover:from-[#064E3B] hover:to-[#047857] text-white font-extrabold text-[12.5px] flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-all whitespace-nowrap shadow-[0_6px_14px_-6px_rgba(6,78,59,0.45)]"
+              >
+                <Edit3 className="w-3.5 h-3.5 shrink-0" />
+                <span>{isBn ? 'বদলান' : 'Replace'}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="xona-ot-dup-add-btn"
+                disabled={isBusy || isFutureBlocked || !canAddCombinedOt}
+                onClick={handleDuplicateOtAddClick}
+                className="min-h-[44px] px-2 rounded-[12px] bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-400 dark:border-emerald-700 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-[#064E3B] dark:text-emerald-200 font-extrabold text-[12.5px] flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+              >
+                <Check className="w-3.5 h-3.5 shrink-0" />
+                <span>{isBn ? 'যোগ করুন' : 'Add'}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="xona-ot-dup-keep-btn"
+                disabled={isBusy}
+                onClick={onCancel}
+                className="min-h-[44px] px-2 rounded-[12px] bg-white/95 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 hover:bg-slate-50 dark:hover:bg-slate-700/70 text-slate-800 dark:text-slate-100 font-bold text-[12.5px] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
+              >
+                <X className="w-3.5 h-3.5 shrink-0" />
+                <span>{isBn ? 'রাখুন' : 'Keep'}</span>
+              </button>
+            </div>
+          </div>
+        ) : (
         <div className={isDelete ? 'grid grid-cols-2 gap-1.5' : 'flex items-center gap-1.5'}>
           <button
             type="button"
@@ -913,6 +1006,7 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
             <span>{isBn ? 'না' : 'No'}</span>
           </button>
         </div>
+        )}
       </div>
     </div>
   );

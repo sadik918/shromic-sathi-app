@@ -34,6 +34,7 @@ import {
   testXonaConnection,
   updateXonaAdminConfig,
   type XonaAudioAiClient,
+  type XonaContentTtsClient,
 } from './src/utils/xonaServer.ts';
 import {
   XONA_FAST_MAX_RETRIES,
@@ -76,6 +77,16 @@ const audioAi: GoogleGenAI | null = VALID_GEMINI_AUDIO_KEY
   ? new GoogleGenAI({
       apiKey: VALID_GEMINI_AUDIO_KEY,
       apiVersion: 'v1beta',
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    })
+  : null;
+const ttsContentAi: GoogleGenAI | null = VALID_GEMINI_AUDIO_KEY
+  ? new GoogleGenAI({
+      apiKey: VALID_GEMINI_AUDIO_KEY,
       httpOptions: {
         headers: {
           'User-Agent': 'aistudio-build',
@@ -745,11 +756,16 @@ async function startServer() {
       text,
       lang,
       workerUrl,
+      contentAi: ttsContentAi as unknown as XonaContentTtsClient | null,
       audioAi: audioAi as unknown as XonaAudioAiClient | null,
     });
 
     if (!ttsRes.ok) {
-      res.status(ttsRes.status).json({ ok: false, error: ttsRes.error });
+      res.status(ttsRes.status).json({
+        ok: false,
+        error: ttsRes.error,
+        ...(ttsRes.reason ? { reason: ttsRes.reason } : {}),
+      });
       return;
     }
 

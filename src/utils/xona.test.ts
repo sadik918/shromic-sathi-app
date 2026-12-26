@@ -102,7 +102,11 @@ import {
   parseMimeSampleRate,
   playXonaSpeechWithFallback,
 } from './xonaTts.ts';
-import { buildXonaUserDataSummary, parseXonaIntent } from './xonaActions.ts';
+import {
+  buildDuplicateOtReminderText,
+  buildXonaUserDataSummary,
+  parseXonaIntent,
+} from './xonaActions.ts';
 import {
   getHardcodedOvertimeRateAnswer,
   isOvertimeDoubleRateLawQuestion,
@@ -2465,6 +2469,162 @@ test('Prompt 85: hardcoded OT double-rate answer runs BEFORE follow-up/guide/cac
   const guideIdx = widgetSrc.indexOf('const isGuideIntent =');
   assert.ok(hardIdx > 0 && followIdx > hardIdx && guideIdx > followIdx, 'Hardcoded OT override must run BEFORE isFollowUp and isGuideIntent');
   assert.ok(widgetSrc.includes("shromik_sathi_xona_guide_cache_v5"), 'Guide cache key must be bumped to v5 to purge stale calculator cards');
+});
+
+test('Prompt 86: duplicate OT reminds via card + voice with বদলান/যোগ করুন/রাখুন buttons, and TTS uses live generateContent models with explicit failure reasons', async () => {
+  // 1) Exact duplicate OT reminder wording
+  const reminderToday = buildDuplicateOtReminderText('2026-12-26', '2026-12-26', 2, 'bn');
+  assert.equal(reminderToday, 'আজ ইতিমধ্যে ২ ঘণ্টা OT যোগ আছে — বদলাবেন, যোগ করবেন, নাকি রাখবেন?');
+
+  const snapshot = {
+    todayISO: '2026-12-26',
+    currentMonthISO: '2026-12',
+    selectedMonth: '2026-12',
+    profile: {
+      fullName: 'রহিম',
+      basicSalary: 6700,
+      grossSalary: 12500,
+      otDivisor: 208,
+      otMultiplier: 2,
+      otWageBase: 'basic',
+      otCalculationMode: 'auto',
+      otCustomHourlyRate: 0,
+    },
+    overtime: [
+      {
+        id: 'ot_today_1',
+        date: '2026-12-26',
+        month: '2026-12',
+        startTime: '17:00',
+        endTime: '19:00',
+        breakMinutes: 0,
+        totalMinutes: 120,
+        approvedHours: 2,
+        basicSalarySnapshot: 6700,
+        divisorSnapshot: 208,
+        multiplierSnapshot: 2,
+        hourlyRateSnapshot: 64.42,
+        estimatedEarnings: 128.85,
+        notes: '২ ঘণ্টা ওভারটাইম',
+      },
+    ],
+    salaryRecords: [],
+    payments: [],
+    attendance: [],
+    expenses: [],
+    loans: [],
+    reminders: [],
+    alarms: [],
+  };
+
+  const dup = parseXonaIntent('আজকে ৩ ঘণ্টা ওভারটাইম', snapshot as any);
+  assert.equal(dup.type, 'action');
+  if (dup.type === 'action') {
+    assert.equal(dup.proposal.kind, 'overtime');
+    assert.equal(dup.proposal.operation, 'update');
+    assert.equal(dup.proposal.existingId, 'ot_today_1');
+    assert.equal(dup.proposal.duplicateWarningBn, reminderToday);
+  }
+
+  // 2) Card renders 3 explicit buttons (বদলান / যোগ করুন / রাখুন) & widget speaks reminder + Keep reply
+  const cardSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/XonaActionCard.tsx'), 'utf8');
+  const widgetSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/XonaAssistantWidget.tsx'), 'utf8');
+  assert.ok(cardSrc.includes('data-testid="xona-ot-dup-replace-btn"'));
+  assert.ok(cardSrc.includes('data-testid="xona-ot-dup-add-btn"'));
+  assert.ok(cardSrc.includes('data-testid="xona-ot-dup-keep-btn"'));
+  assert.ok(cardSrc.includes('combinedOtHours <= 16'));
+  assert.ok(widgetSrc.includes('buildDuplicateOtReminderText('));
+  assert.ok(widgetSrc.includes('ঠিক রাখা হয়েছে'));
+  assert.ok(widgetSrc.includes('triggerBnVoiceNoteOnce(playRes.reason || lastFailureReason, true)'));
+
+  // 3) synthesizeXonaSpeech prefers contentAi generateContent (PCM -> WAV) & surfaces quota_429 honestly
+  clearXonaServerTtsCache();
+  const fakePcm = Buffer.alloc(4096, 1).toString('base64');
+  const state = createXonaRuntimeState();
+  const okRes = await synthesizeXonaSpeech(state, {
+    text: 'আজকের ওভারটাইম পরীক্ষা।',
+    lang: 'bn',
+    contentAi: {
+      models: {
+        generateContent: async () => ({
+          candidates: [
+            {
+              content: {
+                parts: [{ inlineData: { data: fakePcm, mimeType: 'audio/L16;codec=pcm;rate=24000' } }],
+              },
+            },
+          ],
+        }),
+      },
+    },
+  });
+  assert.equal(okRes.ok, true);
+  if (okRes.ok) {
+    assert.equal(okRes.mimeType, 'audio/wav');
+    assert.equal(hasRiffWavHeader(new Uint8Array(okRes.audioBuffer)), true);
+  }
+
+  const quotaState = createXonaRuntimeState();
+  const errRes = await synthesizeXonaSpeech(quotaState, {
+    text: 'কোটা পরীক্ষার অনন্য বাক্য।',
+    lang: 'bn',
+    workerUrl: 'https://invalid.example.test',
+    contentAi: {
+      models: {
+        generateContent: async () => {
+          throw new Error('429 Rate limit exceeded');
+        },
+      },
+    },
+    audioAi: {
+      interactions: {
+        create: async () => {
+          throw new Error('429 quota exceeded');
+        },
+      },
+    },
+  });
+  assert.equal(errRes.ok, false);
+  if (!errRes.ok) {
+    assert.equal(errRes.reason, 'quota_429');
+  }
+  assert.match(buildXonaTtsFailureNote('quota_429', 'bn'), /429|কোটা/);
+  assert.match(buildXonaTtsFailureNote('worker_http_502', 'bn'), /502/);
+});
+
+test('Prompt 87: Xona chat board uses balanced responsive widths (mobile full/88dvh, tablet 480px, desktop 440-456px), max-85% bubbles, full-width cards, safe-area, and smooth keyboard resize', () => {
+  const widgetSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/XonaAssistantWidget.tsx'), 'utf8');
+  const cardSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/XonaActionCard.tsx'), 'utf8');
+
+  assert.ok(widgetSrc.includes('data-testid="xona-chat-panel"'), 'Panel must have xona-chat-panel test id');
+  assert.ok(widgetSrc.includes('w-full max-w-none md:w-[480px] lg:w-[440px] xl:w-[456px]'), 'Panel must span full mobile, 480px tablet, 440-456px desktop');
+  assert.ok(widgetSrc.includes('max-h-[88dvh]'), 'Mobile sheet max-height must be 88dvh');
+  assert.ok(widgetSrc.includes('rounded-t-[24px]'), 'Mobile sheet must have rounded top corners');
+  assert.ok(widgetSrc.includes('transition-[max-height] duration-150 ease-out'), 'Keyboard resize must animate smoothly');
+  assert.ok(widgetSrc.includes('env(safe-area-inset-bottom,0px)'), 'Composer must include bottom safe-area inset');
+  assert.ok(widgetSrc.includes("isFullWidthCard ? 'w-full' : 'max-w-[85%]'"), 'Cards must be full panel width and bubbles capped at 85%');
+  assert.ok(cardSrc.includes('xona-card-slide-up w-full rounded-[20px]'), 'Confirmation card must take full panel width');
+});
+
+test('Prompt 88 & 89: Xona call icon has 48px emerald gradient + soft pulse + in-call red end waveform with reduced-motion, and close/hide/header icons share matched 40px soft emerald circle family', () => {
+  const widgetSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/XonaAssistantWidget.tsx'), 'utf8');
+  const cssSrc = fs.readFileSync(path.join(process.cwd(), 'src/index.css'), 'utf8');
+
+  // Prompt 88: Call button animation & in-call end waveform
+  assert.ok(widgetSrc.includes('xona-call-pulse'), 'Call button must include soft pulse ring class');
+  assert.ok(widgetSrc.includes('w-12 h-12 rounded-full text-white'), 'Call button must be 48px circle with white icon');
+  assert.ok(widgetSrc.includes('from-[#064E3B] via-[#047857] to-[#059669]'), 'Idle call button must use emerald gradient');
+  assert.ok(widgetSrc.includes('from-rose-700 via-rose-600 to-rose-500'), 'In-call end button must use red gradient');
+  assert.ok(widgetSrc.includes('data-testid="xona-call-end-wave"'), 'In-call end button must include mini waveform');
+  assert.ok(widgetSrc.includes('hover:scale-[1.06] active:scale-[0.94]'), 'Call button must scale on hover/tap');
+  assert.ok(widgetSrc.includes("'কল করুন'"), 'Call button must have Bangla tooltip কল করুন');
+  assert.ok(cssSrc.includes('animation: xonaCallPulse 2.8s'), 'Call pulse must be a slow gentle loop');
+  assert.ok(/prefers-reduced-motion: reduce\)[\s\S]*\.xona-call-pulse/.test(cssSrc), 'Reduced motion must disable xona-call-pulse');
+
+  // Prompt 89: Matched soft emerald circle family for close X, hide EyeOff, voice, and clear buttons
+  assert.ok(widgetSrc.includes('title={isReplySessionBn ? \'বন্ধ করুন\' : \'Close\'}'), 'Close X button must have tooltip বন্ধ করুন');
+  assert.ok(widgetSrc.includes('group-hover:rotate-90'), 'Close X must rotate smoothly on hover');
+  assert.ok((widgetSrc.match(/w-10 h-10 rounded-full/g) || []).length >= 4, 'Hide, voice, clear, and close icons must share matched 40px rounded-full family');
 });
 
 

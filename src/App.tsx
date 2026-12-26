@@ -46,20 +46,52 @@ import { DeveloperCredit } from './components/DeveloperCredit';
 import { XonaAssistantWidget } from './components/XonaAssistantWidget';
 import type { XonaHighlightTarget } from './utils/xonaSourceTag';
 
+function isTransientDynamicImportError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return (
+    msg.includes('Failed to fetch dynamically imported module') ||
+    msg.includes('Importing a module script failed') ||
+    msg.includes('error loading dynamically imported module') ||
+    msg.includes('Loading chunk')
+  );
+}
+
+async function retryDynamicImport<T>(loader: () => Promise<T>, attempt = 0): Promise<T> {
+  try {
+    return await loader();
+  } catch (err) {
+    if (isTransientDynamicImportError(err) && attempt < 2) {
+      await new Promise((resolve) => setTimeout(resolve, 400 * (attempt + 1)));
+      return retryDynamicImport(loader, attempt + 1);
+    }
+    throw err;
+  }
+}
+
 const SalaryView = lazy(() =>
-  import('./components/SalaryView').then((m) => ({ default: m.SalaryView }))
+  retryDynamicImport(() => import('./components/SalaryView')).then((m) => ({
+    default: m.SalaryView,
+  }))
 );
 const AttendanceView = lazy(() =>
-  import('./components/AttendanceView').then((m) => ({ default: m.AttendanceView }))
+  retryDynamicImport(() => import('./components/AttendanceView')).then((m) => ({
+    default: m.AttendanceView,
+  }))
 );
 const ExpensesView = lazy(() =>
-  import('./components/ExpensesView').then((m) => ({ default: m.ExpensesView }))
+  retryDynamicImport(() => import('./components/ExpensesView')).then((m) => ({
+    default: m.ExpensesView,
+  }))
 );
 const MoreHubView = lazy(() =>
-  import('./components/MoreHubView').then((m) => ({ default: m.MoreHubView }))
+  retryDynamicImport(() => import('./components/MoreHubView')).then((m) => ({
+    default: m.MoreHubView,
+  }))
 );
 const VoiceEntryModal = lazy(() =>
-  import('./components/VoiceEntryModal').then((m) => ({ default: m.VoiceEntryModal }))
+  retryDynamicImport(() => import('./components/VoiceEntryModal')).then((m) => ({
+    default: m.VoiceEntryModal,
+  }))
 );
 
 const TabLoadingFallback: React.FC<{ lang: 'bn' | 'en' }> = ({ lang }) => (
@@ -693,8 +725,14 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     let cancelled = false;
     const warmChunks = () => {
       if (cancelled) return;
-      void import('./components/AttendanceView');
-      void import('./components/MoreHubView');
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      void import('./components/AttendanceView')
+        .catch(() => undefined)
+        .then(() => {
+          if (cancelled) return undefined;
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) return undefined;
+          return import('./components/MoreHubView').catch(() => undefined);
+        });
     };
     const idleApi = window as Window & {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;

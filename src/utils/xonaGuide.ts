@@ -2234,6 +2234,16 @@ export function buildXonaTtsFailureNote(
       ? 'ভয়েস সার্ভার থেকে সাড়া আসতে দেরি হচ্ছে (টাইমআউট) — একটু পরে আবার "শুনুন" চাপুন।'
       : 'Voice server took too long to respond (timeout) — please tap Listen again in a moment.';
   }
+  if (r === 'quota_429') {
+    return isBn
+      ? 'আজকের ফ্রি ভয়েস কোটা শেষ হয়ে গেছে (429) — উত্তরটি নিচে লেখায় দেখানো হচ্ছে।'
+      : 'Daily free voice quota is temporarily exhausted (429) — showing the reply in text below.';
+  }
+  if (r === 'worker_http_502') {
+    return isBn
+      ? 'ভয়েস সার্ভার থেকে অডিও তৈরি হয়নি (502) — একটু পরে আবার "শুনুন" চাপুন।'
+      : 'Voice server failed to synthesize audio (502) — please tap Listen again shortly.';
+  }
   if (r.startsWith('http_') || r.startsWith('worker_http_')) {
     const code = r.replace(/^(?:worker_)?http_/, '').toUpperCase();
     return isBn
