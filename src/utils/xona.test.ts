@@ -2254,7 +2254,7 @@ test('Prompt 81: law/knowledge questions never create leave cards or deflect, fr
   const serverSrc = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8');
   assert.ok(ttsSrc.includes('onloadedmetadata'), 'HTMLAudioElement must attach onloadedmetadata watchdog');
   assert.ok(ttsSrc.includes('ontimeupdate'), 'HTMLAudioElement must attach ontimeupdate end detection');
-  assert.ok(ttsSrc.includes('audioBuffer?.duration'), 'AudioContext playback must have duration-aware watchdog');
+  assert.ok(!ttsSrc.includes('decodeAudioData'), 'Direct <audio> blob engine must not use AudioContext decodeAudioData');
   assert.ok(!widgetSrc.includes('40_000'), 'Widget must not kill long multi-chunk replies with a 40s cutoff');
   assert.ok(widgetSrc.includes('isXonaGeneralKnowledgeQuestion'), 'Widget must route general knowledge questions to local pack');
   assert.ok(serverSrc.includes('2800') || serverSrc.includes('1500'), 'Server /api/xona/chat must hedge Worker with fast Gemini');
@@ -2293,7 +2293,7 @@ test('Prompt 82: OT law gives exact 2x basic hourly rate + example, fallback nev
   const widgetSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/XonaAssistantWidget.tsx'), 'utf8');
   assert.ok(ttsSrc.includes('export function unlockXonaAudioForGesture'), 'xonaTts must export unlockXonaAudioForGesture');
   assert.ok(ttsSrc.includes('resp.status === 502'), 'xonaTts must cool down Worker TTS on 502');
-  assert.ok(ttsSrc.includes('htmlResult.formatFailed || htmlResult.blocked'), 'xonaTts must fall back to unlocked AudioContext on NotAllowedError');
+  assert.ok(ttsSrc.includes("reason: 'playback_blocked'"), 'xonaTts must report playback_blocked with exactError on NotAllowedError');
   assert.ok(serverModSrc.includes('resp.status === 502'), 'xonaServer must cool down Worker TTS on 502');
   assert.ok(widgetSrc.includes('unlockXonaAudioForGesture()'), 'Widget must unlock audio synchronously on tap');
   assert.ok(widgetSrc.includes('data-testid="xona-autospeak-toggle"'), 'Single header sound control must have test id');
@@ -3757,14 +3757,14 @@ test('Prompt 98: Call Mode unlocks audio element with muted=false & volume=1, pl
   const adminSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/AdminXonaIntegrationTab.tsx'), 'utf8');
 
   assert.ok(ttsSrc.includes('utter.volume = 1;') && ttsSrc.includes('audio.muted = false;') && ttsSrc.includes('audio.volume = 1;'));
-  assert.ok(ttsSrc.includes("if (ctx.state !== 'running')"), 'Must never claim silent AudioContext playback succeeded while suspended');
+  assert.ok(!ttsSrc.includes('AudioContext') && !ttsSrc.includes('decodeAudioData'), 'Must use direct <audio> blob + device speechSynthesis without AudioContext decode');
   assert.ok(widgetSrc.includes('XONA_CALL_IDLE_TIMEOUT_MS') && widgetSrc.includes('buildCallIdleGoodbyeText'));
   assert.ok(widgetSrc.includes('resetCallIdleTimerRef.current()') && widgetSrc.includes('micStoppedAtRef.current'));
   assert.ok(!widgetSrc.includes('data-testid="xona-bn-voice-note"'), 'Regular user widget must keep TTS errors out of user UI');
   assert.ok(adminSrc.includes('data-testid="admin-xona-tts-logs"') && adminSrc.includes('getXonaTtsAdminLogs'));
 });
 
-test('Prompt 99: root voice playback fix (no silent-WAV race, Audio.load + ghost-ended AudioContext fallback, native bn synth, Admin Voice Test button/log, zero false text-only claim)', async () => {
+test('Prompt 99: root voice playback fix (no silent-WAV race, direct <audio> blob fallback to native bn synth, Admin Voice Test button/log, zero false text-only claim)', async () => {
   const {
     clearXonaTtsAdminLogs,
     clearXonaTtsCaches,
@@ -3792,8 +3792,7 @@ test('Prompt 99: root voice playback fix (no silent-WAV race, Audio.load + ghost
     let loadCalls = 0;
     let pauseCalls = 0;
     let silentPlays = 0;
-    let ctxStarts = 0;
-    const primedUtters: Array<{ text: string; volume: number; lang: string }> = [];
+    let resumeCalls = 0;
     const spokenUtters: Array<{ text: string; volume: number; lang: string; voice: unknown }> = [];
 
     class GhostEndedAudio {
@@ -3837,48 +3836,6 @@ test('Prompt 99: root voice playback fix (no silent-WAV race, Audio.load + ghost
       }
     }
 
-    class FakeAudioContext {
-      state: 'suspended' | 'running' | 'closed' = 'suspended';
-      destination = {};
-      async resume() {
-        this.state = 'running';
-      }
-      async close() {
-        this.state = 'closed';
-      }
-      createGain() {
-        return {
-          gain: { value: 0 },
-          connect() {},
-        };
-      }
-      createBuffer(channels: number, length: number, sampleRate: number) {
-        return {
-          duration: Math.max(0.1, length / sampleRate),
-          length,
-          getChannelData: () => new Float32Array(length),
-          numberOfChannels: channels,
-        };
-      }
-      createBufferSource() {
-        const node = {
-          buffer: null as unknown,
-          playbackRate: { value: 1 },
-          onended: null as (() => void) | null,
-          connect() {},
-          stop() {},
-          start() {
-            ctxStarts += 1;
-            queueMicrotask(() => node.onended?.());
-          },
-        };
-        return node;
-      }
-      async decodeAudioData() {
-        return { duration: 1.2, length: 24000, getChannelData: () => new Float32Array(24000) };
-      }
-    }
-
     class FakeUtterance {
       text: string;
       voice: unknown = null;
@@ -3888,7 +3845,7 @@ test('Prompt 99: root voice playback fix (no silent-WAV race, Audio.load + ghost
       volume = 1;
       onstart: (() => void) | null = null;
       onend: (() => void) | null = null;
-      onerror: (() => void) | null = null;
+      onerror: ((evt: unknown) => void) | null = null;
       constructor(t: string) {
         this.text = t;
       }
@@ -3899,21 +3856,19 @@ test('Prompt 99: root voice playback fix (no silent-WAV race, Audio.load + ghost
       clearTimeout,
       setInterval,
       clearInterval,
-      AudioContext: FakeAudioContext,
       speechSynthesis: {
         speaking: false,
         pending: false,
-        paused: false,
-        resume() {},
+        paused: true,
+        resume() {
+          resumeCalls += 1;
+          this.paused = false;
+        },
         cancel() {},
         getVoices: () => [],
         addEventListener() {},
         removeEventListener() {},
         speak(u: FakeUtterance) {
-          if (u.volume === 0) {
-            primedUtters.push({ text: u.text, volume: u.volume, lang: u.lang });
-            return;
-          }
           spokenUtters.push({ text: u.text, volume: u.volume, lang: u.lang, voice: u.voice });
           queueMicrotask(() => {
             u.onstart?.();
@@ -3931,25 +3886,23 @@ test('Prompt 99: root voice playback fix (no silent-WAV race, Audio.load + ghost
       revokeObjectURL: () => {},
     };
 
-    // 1. Multiple unlock calls only prime silent WAV + SpeechSynthesis ONCE (eliminating post-await race)
+    // 1. Multiple unlock calls only prime silent WAV ONCE and resume speechSynthesis
     unlockXonaAudioForGesture();
     await Promise.resolve();
     unlockXonaAudioForGesture();
     assert.equal(silentPlays, 1, 'Silent WAV must only play once once element is unlocked');
-    assert.equal(primedUtters.length, 1, 'SpeechSynthesis must prime silently once on user tap');
+    assert.equal(resumeCalls, 1, 'Unlock should resume paused speechSynthesis without queueing blank utterances');
 
-    // 2. >2KB payload encountering <35ms ghost onended pauses/loads cleanly and falls back to running AudioContext
-    ctxStarts = 0;
+    // 2. >2KB payload encountering <35ms ghost onended reports playback_error cleanly without AudioContext or audio.load()
     const realSizedPcm = new Uint8Array(6000);
     const playedOk = await playAudioBytesInBrowser({
       bytes: realSizedPcm,
       mimeType: 'audio/L16;codec=pcm;rate=24000',
       rate: 0.95,
     });
-    assert.equal(playedOk, true);
-    assert.ok(loadCalls >= 1, 'HTMLAudioElement must call load() after setting real blob src');
-    assert.ok(pauseCalls >= 1, 'HTMLAudioElement must pause prior state before loading new src');
-    assert.equal(ctxStarts, 1, 'Ghost instant onended must hand off cleanly to AudioContext fallback');
+    assert.equal(playedOk, false, '0ms ghost onended must report failure so fallback speechSynthesis can speak');
+    assert.equal(loadCalls, 0, 'Direct blob playback must NOT call audio.load() (preserves mobile gesture unlock)');
+    assert.ok(pauseCalls >= 1, 'HTMLAudioElement must pause cleanly between sources');
 
     // 3. Real mobile browser with empty getVoices() falls back to native bn-BD SpeechSynthesis audibly when Worker returns 502
     clearXonaTtsCaches();
@@ -3970,7 +3923,7 @@ test('Prompt 99: root voice playback fix (no silent-WAV race, Audio.load + ghost
     assert.equal(spokenUtters[0].volume, 1);
 
     const playbackLogs = getXonaTtsAdminLogs().filter((l) => l.stage === 'playback');
-    assert.ok(playbackLogs.some((l) => l.reason === 'audiocontext_fallback'));
+    assert.ok(playbackLogs.some((l) => l.reason === 'audio_instant_empty_end'));
   } finally {
     resetXonaAudioPlaybackForTest();
     if (origWindow === undefined) delete (globalThis as { window?: unknown }).window;
@@ -4020,6 +3973,240 @@ test('Prompt 99: root voice playback fix (no silent-WAV race, Audio.load + ghost
     'User widget must sanitize Worker replies and keep Admin voice test strictly Admin-only'
   );
 });
+
+test('Prompt 100: direct <audio> blob URL playback on user tap unlock (zero AudioContext/load), immediate device speechSynthesis Bangla on worker fail, exact blocked error in Admin voice test', async () => {
+  const {
+    clearXonaTtsAdminLogs,
+    clearXonaTtsCaches,
+    getUnlockedXonaAudioElement,
+    getXonaTtsAdminLogs,
+    playXonaSpeechWithFallback,
+    resetXonaAudioPlaybackForTest,
+    unlockXonaAudioForGesture,
+  } = await import('./xonaTts');
+
+  const ttsSrc = fs.readFileSync(path.join(process.cwd(), 'src/utils/xonaTts.ts'), 'utf8');
+  const adminSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/AdminXonaIntegrationTab.tsx'), 'utf8');
+  assert.ok(!/AudioContext|webkitAudioContext|decodeAudioData/.test(ttsSrc), 'AudioContext decode must be completely removed');
+  assert.ok(!ttsSrc.includes('audio.load('), 'Direct <audio> blob URL playback must not call audio.load()');
+  assert.ok(
+    adminSrc.includes('res.exactError') && adminSrc.includes('অডিও ব্লকড'),
+    'Admin Voice Test must display exact error when audio/speech playback is blocked'
+  );
+
+  resetXonaAudioPlaybackForTest();
+  clearXonaTtsCaches();
+  clearXonaTtsAdminLogs();
+
+  const origWindow = (globalThis as { window?: unknown }).window;
+  const origAudio = (globalThis as { Audio?: unknown }).Audio;
+  const origUrl = (globalThis as { URL?: unknown }).URL;
+  const origUtterance = (globalThis as { SpeechSynthesisUtterance?: unknown }).SpeechSynthesisUtterance;
+
+  try {
+    let createdBlobMime = '';
+    const playedSrcs: string[] = [];
+    let simulateNotAllowed = false;
+    let simulateSynthNotAllowed = false;
+    const spokenBn: Array<{ text: string; lang: string; volume: number }> = [];
+
+    class DirectBlobAudio {
+      muted = true;
+      volume = 0;
+      playbackRate = 1;
+      preload = '';
+      playsInline = false;
+      duration = 1.4;
+      currentTime = 0;
+      private _src = '';
+      onended: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onloadedmetadata: (() => void) | null = null;
+      ontimeupdate: (() => void) | null = null;
+      onplaying: (() => void) | null = null;
+      setAttribute() {}
+      pause() {}
+      load() {
+        throw new Error('audio.load() must not be invoked');
+      }
+      removeAttribute() {}
+      set src(val: string) {
+        this._src = val;
+      }
+      get src() {
+        return this._src;
+      }
+      play() {
+        playedSrcs.push(this._src);
+        if (this._src.startsWith('data:audio/wav')) {
+          return Promise.resolve();
+        }
+        if (simulateNotAllowed) {
+          const err = new Error('play() failed because user did not interact');
+          err.name = 'NotAllowedError';
+          return Promise.reject(err);
+        }
+        queueMicrotask(() => {
+          this.onplaying?.();
+          this.currentTime = 1.4;
+          this.onended?.();
+        });
+        return Promise.resolve();
+      }
+    }
+
+    class FakeUtterance {
+      text: string;
+      voice: unknown = null;
+      lang = '';
+      rate = 1;
+      pitch = 1;
+      volume = 1;
+      onstart: (() => void) | null = null;
+      onend: (() => void) | null = null;
+      onerror: ((evt: { error?: string }) => void) | null = null;
+      constructor(t: string) {
+        this.text = t;
+      }
+    }
+
+    const bnVoice = {
+      name: 'Google বাংলা',
+      lang: 'bn-BD',
+      localService: true,
+      default: false,
+      voiceURI: 'bn-bd',
+    } as SpeechSynthesisVoice;
+
+    (globalThis as { Audio: unknown }).Audio = DirectBlobAudio;
+    (globalThis as { SpeechSynthesisUtterance: unknown }).SpeechSynthesisUtterance = FakeUtterance;
+    const BaseURL = origUrl as typeof URL;
+    class MockURL extends BaseURL {
+      static createObjectURL(blob: Blob) {
+        createdBlobMime = blob.type;
+        return 'blob:direct-worker-wav';
+      }
+      static revokeObjectURL() {}
+    }
+    (globalThis as { URL: unknown }).URL = MockURL;
+    (globalThis as { window: unknown }).window = {
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+      speechSynthesis: {
+        speaking: false,
+        pending: false,
+        paused: false,
+        resume() {},
+        cancel() {},
+        getVoices: () => [bnVoice],
+        addEventListener() {},
+        removeEventListener() {},
+        speak(u: FakeUtterance) {
+          if (simulateSynthNotAllowed) {
+            queueMicrotask(() => u.onerror?.({ error: 'not-allowed' }));
+            return;
+          }
+          spokenBn.push({ text: u.text, lang: u.lang, volume: u.volume });
+          queueMicrotask(() => {
+            u.onstart?.();
+            u.onend?.();
+          });
+        },
+      },
+    };
+
+    // 1. User tap unlocks shared <audio> (unmuted, volume 1) and plays Worker PCM audio directly via blob URL
+    unlockXonaAudioForGesture();
+    const el = getUnlockedXonaAudioElement();
+    assert.ok(el && el.muted === false && el.volume === 1);
+
+    const pcmB64 = Buffer.from(new Uint8Array(4096).fill(12)).toString('base64');
+    const workerAudioFetch = (async () =>
+      new Response(JSON.stringify({ audio: pcmB64, mime: 'audio/L16;codec=pcm;rate=24000' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch;
+
+    const workerRes = await playXonaSpeechWithFallback({
+      text: 'আসসালামু আলাইকুম, আমি জোনা।',
+      lang: 'bn',
+      bypassWorkerCooldown: true,
+      fetchImpl: workerAudioFetch,
+    });
+    assert.equal(workerRes.ok, true);
+    assert.equal(workerRes.used, 'worker');
+    assert.equal(createdBlobMime, 'audio/wav');
+    assert.ok(playedSrcs.includes('blob:direct-worker-wav'));
+
+    // 2. Worker HTTP 502 + /api/xona/tts HTML fallback triggers immediate (<150ms, no 250ms retry sleep) device Bangla speechSynthesis
+    clearXonaTtsCaches();
+    let fetchCalls = 0;
+    const t0 = Date.now();
+    const immediateFailFetch = (async (input: RequestInfo | URL) => {
+      fetchCalls += 1;
+      const urlStr = String(input);
+      if (urlStr.includes('/api/xona/tts')) {
+        return new Response('<!doctype html><html></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html' },
+        });
+      }
+      return new Response(JSON.stringify({ error: 'worker_502' }), {
+        status: 502,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const bnFallbackRes = await playXonaSpeechWithFallback({
+      text: 'আপনার আজকের হাজিরা সেভ হয়েছে।',
+      lang: 'bn',
+      bypassWorkerCooldown: true,
+      fetchImpl: immediateFailFetch,
+    });
+    const elapsed = Date.now() - t0;
+    assert.equal(bnFallbackRes.ok, true);
+    assert.equal(bnFallbackRes.used, 'device_bn');
+    assert.equal(fetchCalls, 2, 'Must NOT sleep/retry 502 or SPA HTML fallback a second time');
+    assert.ok(elapsed < 180, `Device Bangla fallback must run immediately without retry stall (${elapsed}ms)`);
+    assert.equal(spokenBn.length, 1);
+    assert.equal(spokenBn[0].lang, 'bn-BD');
+    assert.equal(spokenBn[0].volume, 1);
+
+    // 3. Blocked playback (NotAllowedError on <audio> and not-allowed on speechSynthesis) surfaces exactError + playback_blocked
+    clearXonaTtsCaches();
+    clearXonaTtsAdminLogs();
+    simulateNotAllowed = true;
+    simulateSynthNotAllowed = true;
+    const blockedRes = await playXonaSpeechWithFallback({
+      text: 'টেস্ট অডিও ব্লক',
+      lang: 'bn',
+      bypassWorkerCooldown: true,
+      fetchImpl: workerAudioFetch,
+    });
+    assert.equal(blockedRes.ok, false);
+    assert.equal(blockedRes.reason, 'playback_blocked');
+    assert.ok(
+      blockedRes.exactError && /not-allowed|NotAllowedError/i.test(blockedRes.exactError),
+      `Expected exact blocked error detail, got: ${blockedRes.exactError}`
+    );
+    const logs = getXonaTtsAdminLogs();
+    assert.ok(logs.some((l) => l.stage === 'playback' && l.status === 'blocked' && /NotAllowedError/.test(l.reason)));
+    assert.ok(logs.some((l) => l.stage === 'playback' && l.status === 'blocked' && /not-allowed/.test(l.reason)));
+  } finally {
+    resetXonaAudioPlaybackForTest();
+    if (origWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window: unknown }).window = origWindow;
+    if (origAudio === undefined) delete (globalThis as { Audio?: unknown }).Audio;
+    else (globalThis as { Audio: unknown }).Audio = origAudio;
+    if (origUrl === undefined) delete (globalThis as { URL?: unknown }).URL;
+    else (globalThis as { URL: unknown }).URL = origUrl;
+    if (origUtterance === undefined) delete (globalThis as { SpeechSynthesisUtterance?: unknown }).SpeechSynthesisUtterance;
+    else (globalThis as { SpeechSynthesisUtterance: unknown }).SpeechSynthesisUtterance = origUtterance;
+  }
+});
+
 
 
 

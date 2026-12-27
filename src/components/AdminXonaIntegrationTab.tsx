@@ -19,7 +19,6 @@ import {
   XONA_DEFAULT_WORKER_URL,
   XONA_KNOWLEDGE_VERSION,
   XONA_VOICE_OPTIONS,
-  buildXonaTtsFailureNote,
   isBanglaVoiceAvailable,
   listAvailableXonaVoices,
   readXonaAdminDeviceVoice,
@@ -411,39 +410,54 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
         voices: voices.length > 0 ? voices : undefined,
         signal: controller.signal,
         bypassWorkerCooldown: true,
-        onMissingBnVoiceTextOnly: (reason) => {
-          showError(buildXonaTtsFailureNote(reason, isBn ? 'bn' : 'en'));
-        },
       });
       if (!res.aborted) {
+        const exactDetail = res.exactError || res.reason || 'playback_failed';
+        const isBlocked =
+          res.reason === 'playback_blocked' || /NotAllowedError|not-allowed/i.test(exactDetail);
         recordXonaTtsAdminStatus(
           'playback',
-          res.ok ? res.used : 'failed',
-          res.ok ? `admin_test_${res.used}` : res.reason || 'admin_test_failed'
+          res.ok ? res.used : res.reason || 'failed',
+          res.ok ? `admin_test_${res.used}` : exactDetail
         );
         const sourceLabelBn: Record<string, string> = {
-          worker: 'Worker TTS অডিও',
-          server_gemini: 'Server Gemini TTS অডিও',
-          cache: 'ক্যাশড অডিও',
-          device_bn: 'ডিভাইস বাংলা ভয়েস',
-          device_en: 'ডিভাইস ইংরেজি ভয়েস',
+          worker: 'Worker <audio> blob',
+          server_gemini: 'Server <audio> blob',
+          cache: 'ক্যাশড <audio> blob',
+          device_bn: 'ডিভাইস speechSynthesis (bn)',
+          device_en: 'ডিভাইস speechSynthesis (en)',
         };
-        setVoiceTestStatus(
-          res.ok
-            ? {
-                ok: true,
-                label: isBn
-                  ? `ভয়েস টেস্ট সফল (${sourceLabelBn[res.used] || res.used})।`
-                  : `Voice test played (${res.used}).`,
-              }
-            : {
-                ok: false,
-                label: isBn
-                  ? `ভয়েস প্লে ব্যর্থ (${res.reason || 'text_only'})।`
-                  : `Voice test failed (${res.reason || 'text_only'}).`,
-              }
-        );
+        if (res.ok) {
+          setVoiceTestStatus({
+            ok: true,
+            label: isBn
+              ? `প্লে হয়েছে (${sourceLabelBn[res.used] || res.used})`
+              : `Played (${res.used})`,
+          });
+        } else {
+          const errLabel = isBlocked
+            ? isBn
+              ? `অডিও ব্লকড: ${exactDetail}`
+              : `Audio blocked: ${exactDetail}`
+            : isBn
+            ? `ভয়েস প্লে ব্যর্থ: ${exactDetail}`
+            : `Voice playback failed: ${exactDetail}`;
+          setVoiceTestStatus({ ok: false, label: errLabel });
+          showError(errLabel);
+        }
       }
+    } catch (err: unknown) {
+      const exactErr = err instanceof Error ? `${err.name}: ${err.message}` : 'playback_error';
+      recordXonaTtsAdminStatus(
+          'playback',
+          'error',
+          exactErr
+      );
+      setVoiceTestStatus({
+        ok: false,
+        label: isBn ? `ভয়েস প্লে ত্রুটি: ${exactErr}` : `Voice playback error: ${exactErr}`,
+      });
+      showError(exactErr);
     } finally {
       setTtsLogs(getXonaTtsAdminLogs());
       if (previewAbortRef.current === controller) {

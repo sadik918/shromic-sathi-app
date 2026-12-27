@@ -1079,8 +1079,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             });
             if (playRes.ok) {
               anyChunkPlayed = true;
-            } else if (!playRes.aborted && playRes.reason) {
-              lastFailureReason = playRes.reason;
+            } else if (!playRes.aborted && (playRes.exactError || playRes.reason)) {
+              lastFailureReason = playRes.exactError || playRes.reason;
             }
           } catch {
             if (!lastFailureReason) lastFailureReason = 'playback_error';

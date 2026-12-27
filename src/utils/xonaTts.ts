@@ -10,7 +10,7 @@
  *
  * Supports Worker v4 JSON `{ audio, mime }` (e.g. `audio/L16;codec=pcm;rate=24000`)
  * AND raw audio streams, automatically wrapping raw 16-bit LE PCM into a valid
- * 44-byte RIFF/WAV header, plus Web Audio API (`AudioContext`) playback fallback.
+ * 44-byte RIFF/WAV header for direct HTMLAudioElement (`<audio>`) blob URL playback.
  */
 import { isSafeHttpsGatewayUrl } from './payverify.ts';
 import {
@@ -36,6 +36,7 @@ export interface XonaTtsPlaybackResult {
   used: 'worker' | 'server_gemini' | 'cache' | 'device_bn' | 'device_en' | 'text_only';
   spokenText: string;
   reason?: string;
+  exactError?: string;
 }
 
 export interface PlayAudioBytesOptions {
@@ -85,12 +86,11 @@ const inFlightTtsRequests = new Map<
   >
 >();
 let directWorkerTtsCooldownUntil = 0;
-let sharedGestureAudioCtx: AudioContext | null = null;
+let serverTtsSpaFallback = false;
 let sharedGestureAudioEl: HTMLAudioElement | null = null;
 let sharedPlaybackActive = false;
 let gestureAudioElUnlocked = false;
 let silentPrimeSeq = 0;
-let speechSynthPrimed = false;
 
 /** Returns the persistent gesture-unlocked audio element (if created in browser). */
 export function getUnlockedXonaAudioElement(): HTMLAudioElement | null {
@@ -100,16 +100,15 @@ export function getUnlockedXonaAudioElement(): HTMLAudioElement | null {
 /** Resets in-memory audio unlock & element references cleanly (used between unit tests). */
 export function resetXonaAudioPlaybackForTest(): void {
   sharedGestureAudioEl = null;
-  sharedGestureAudioCtx = null;
   sharedPlaybackActive = false;
   gestureAudioElUnlocked = false;
   silentPrimeSeq = 0;
-  speechSynthPrimed = false;
+  serverTtsSpaFallback = false;
 }
 
 /**
- * Unlocks HTMLAudioElement, Web Audio, and SpeechSynthesis inside a user tap/click gesture
- * so async TTS fetched 1-4 seconds later plays audibly on mobile Safari/Chrome/WebView.
+ * Unlocks the persistent HTMLAudioElement (muted=false, volume=1) inside a user tap/click gesture
+ * and resumes speechSynthesis if paused so direct blob audio & voice replies play audibly on mobile.
  */
 export function unlockXonaAudioForGesture(): void {
   if (typeof window === 'undefined') return;
@@ -160,55 +159,11 @@ export function unlockXonaAudioForGesture(): void {
   }
 
   try {
-    const AudioCtx =
-      (window as unknown as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext })
-        .AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (AudioCtx) {
-      if (!sharedGestureAudioCtx || sharedGestureAudioCtx.state === 'closed') {
-        sharedGestureAudioCtx = new AudioCtx();
-      }
-      if (sharedGestureAudioCtx.state === 'suspended') {
-        void sharedGestureAudioCtx.resume().catch(() => {});
-      }
-      const buf = sharedGestureAudioCtx.createBuffer(1, 1, 22_050);
-      const src = sharedGestureAudioCtx.createBufferSource();
-      src.buffer = buf;
-      const gain = sharedGestureAudioCtx.createGain?.();
-      if (gain) {
-        gain.gain.value = 1;
-        src.connect(gain);
-        gain.connect(sharedGestureAudioCtx.destination);
-      } else {
-        src.connect(sharedGestureAudioCtx.destination);
-      }
-      src.start(0);
+    if ('speechSynthesis' in window && window.speechSynthesis?.paused) {
+      window.speechSynthesis.resume?.();
     }
   } catch {
-    // ignore Web Audio unlock failures on restricted browsers
-  }
-
-  try {
-    if ('speechSynthesis' in window) {
-      if (window.speechSynthesis?.paused) {
-        window.speechSynthesis.resume?.();
-      }
-      if (
-        !speechSynthPrimed &&
-        typeof SpeechSynthesisUtterance === 'function' &&
-        !window.speechSynthesis?.speaking &&
-        !window.speechSynthesis?.pending
-      ) {
-        speechSynthPrimed = true;
-        const primeUtter = new SpeechSynthesisUtterance(' ');
-        primeUtter.volume = 0;
-        primeUtter.rate = 10;
-        primeUtter.lang = 'bn-BD';
-        window.speechSynthesis?.speak?.(primeUtter);
-      }
-    }
-  } catch {
-    // ignore speechSynthesis prime failures
+    // ignore speechSynthesis resume failures
   }
 }
 
@@ -226,6 +181,7 @@ export const XONA_COMMON_PHRASE_HINTS = [
 export function clearXonaTtsCaches(): void {
   memoryTtsCache.clear();
   directWorkerTtsCooldownUntil = 0;
+  serverTtsSpaFallback = false;
   try {
     if (typeof sessionStorage !== 'undefined') {
       const idxRaw = sessionStorage.getItem(SESSION_CACHE_INDEX_KEY);
@@ -1071,8 +1027,8 @@ export async function fetchXonaTtsAudio(params: {
       }
     }
 
-    // 2. App server route /api/xona/tts (Gemini Flash TTS / server-side Worker proxy)
-    if (!effectiveSignal?.aborted) {
+    // 2. App server route /api/xona/tts (skipped once SPA HTML rewrite detected so static hosting falls back at 0ms)
+    if (!effectiveSignal?.aborted && (!serverTtsSpaFallback || Boolean(params.fetchImpl))) {
       const linked = linkTimeoutSignal(effectiveSignal, SERVER_TTS_TIMEOUT_MS);
       try {
         const resp = await doFetch('/api/xona/tts', {
@@ -1094,7 +1050,10 @@ export async function fetchXonaTtsAudio(params: {
         if (resp.ok) {
           const ctLower = (resp.headers.get('content-type') || '').toLowerCase();
           if (ctLower.includes('text/html')) {
-            // Firebase Hosting SPA fallback rewrites /api/xona/tts -> index.html; never clobber worker status with fake invalid_audio_payload
+            // Firebase Hosting SPA fallback rewrites /api/xona/tts -> index.html
+            if (!params.fetchImpl) {
+              serverTtsSpaFallback = true;
+            }
             recordXonaTtsAdminStatus('server', resp.status, 'spa_html_fallback');
             if (lastDetailReason === 'worker_unreachable') {
               lastDetailReason = 'server_unavailable';
@@ -1200,286 +1159,59 @@ export async function prefetchXonaTtsAudio(params: {
   }
 }
 
-/** Fallback player using Web Audio API (`AudioContext`) when `<audio>` element fails to decode. */
-async function playAudioViaAudioContext(
-  wavOrPcmBytes: Uint8Array,
-  rawMime: string,
-  rate: number,
-  signal?: AbortSignal,
-  onStart?: () => void
-): Promise<{ ok: boolean; blocked?: boolean }> {
-  if (typeof window === 'undefined' || signal?.aborted) return { ok: false };
-  const AudioCtx =
-    (window as unknown as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext })
-      .AudioContext ||
-    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  if (!AudioCtx) return { ok: false };
-
-  let ctx: AudioContext | null = null;
-  let ownsCtx = false;
-  let source: AudioBufferSourceNode | null = null;
-  let resolved = false;
-
-  try {
-    if (sharedGestureAudioCtx && sharedGestureAudioCtx.state !== 'closed') {
-      ctx = sharedGestureAudioCtx;
-    } else {
-      ctx = new AudioCtx();
-      ownsCtx = true;
-    }
-    if (ctx.state === 'suspended') {
-      await ctx.resume().catch(() => {});
-    }
-    if (ctx.state !== 'running') {
-      if (ownsCtx) await ctx.close().catch(() => {});
-      return { ok: false, blocked: true };
-    }
-
-    const normalized = normalizePlayableAudioPayload(wavOrPcmBytes, rawMime);
-    let audioBuffer: AudioBuffer | null = null;
-    try {
-      const ab = normalized.bytes.slice().buffer;
-      audioBuffer = await ctx.decodeAudioData(ab);
-    } catch {
-      // Fallback: decode raw 16-bit LE PCM frames directly if RIFF/decodeAudioData fails
-      const hasWav = hasRiffWavHeader(wavOrPcmBytes);
-      let sampleRate = parseMimeSampleRate(rawMime, 24_000);
-      let channels = parseMimeChannels(rawMime, 1);
-      if (hasWav) {
-        const hdrView = new DataView(
-          wavOrPcmBytes.buffer,
-          wavOrPcmBytes.byteOffset,
-          wavOrPcmBytes.byteLength
-        );
-        const hdrRate = hdrView.getUint32(24, true);
-        const hdrCh = hdrView.getUint16(22, true);
-        if (hdrRate >= 8000 && hdrRate <= 96_000) sampleRate = hdrRate;
-        if (hdrCh === 1 || hdrCh === 2) channels = hdrCh;
-      }
-      const pcmStart = hasWav ? 44 : 0;
-      const pcmSlice = wavOrPcmBytes.subarray(pcmStart);
-      const frameCount = Math.floor(pcmSlice.byteLength / (2 * channels));
-      if (frameCount > 0) {
-        audioBuffer = ctx.createBuffer(channels, frameCount, sampleRate);
-        const view = new DataView(
-          pcmSlice.buffer,
-          pcmSlice.byteOffset,
-          frameCount * 2 * channels
-        );
-        if (channels === 1) {
-          const channel = audioBuffer.getChannelData(0);
-          for (let i = 0; i < frameCount; i += 1) {
-            channel[i] = view.getInt16(i * 2, true) / 32768;
-          }
-        } else {
-          const left = audioBuffer.getChannelData(0);
-          const right = audioBuffer.getChannelData(1);
-          for (let i = 0; i < frameCount; i += 1) {
-            left[i] = view.getInt16(i * 4, true) / 32768;
-            right[i] = view.getInt16(i * 4 + 2, true) / 32768;
-          }
-        }
-      }
-    }
-
-    if (!audioBuffer || audioBuffer.length === 0 || audioBuffer.duration <= 0 || signal?.aborted) {
-      if (ownsCtx) await ctx.close().catch(() => {});
-      return { ok: false };
-    }
-
-    return await new Promise<{ ok: boolean; blocked?: boolean }>((resolve) => {
-      let watchdogTimer: number | null = null;
-      const finish = (ok: boolean, blocked = false) => {
-        if (resolved) return;
-        resolved = true;
-        if (watchdogTimer !== null) {
-          window.clearTimeout(watchdogTimer);
-          watchdogTimer = null;
-        }
-        if (signal) signal.removeEventListener('abort', onAbort);
-        try {
-          if (source) {
-            source.onended = null;
-            source.stop();
-          }
-        } catch {
-          // ignore
-        }
-        if (ownsCtx) {
-          try {
-            void ctx?.close().catch(() => {});
-          } catch {
-            // ignore
-          }
-        }
-        resolve({ ok, blocked });
-      };
-      const onAbort = () => finish(false);
-      if (signal) {
-        if (signal.aborted) {
-          finish(false);
-          return;
-        }
-        signal.addEventListener('abort', onAbort, { once: true });
-      }
-
-      const safeRate = clampXonaVoiceRate(rate);
-      const maxPlayMs = Math.min(
-        90_000,
-        Math.max(4000, Math.ceil(((audioBuffer?.duration || 12) / safeRate) * 1000) + 2500)
-      );
-      watchdogTimer = window.setTimeout(() => finish(true), maxPlayMs);
-
-      source = ctx!.createBufferSource();
-      source.buffer = audioBuffer;
-      source.playbackRate.value = safeRate;
-      const gain = ctx!.createGain?.();
-      if (gain) {
-        gain.gain.value = 1;
-        source.connect(gain);
-        gain.connect(ctx!.destination);
-      } else {
-        source.connect(ctx!.destination);
-      }
-      source.onended = () => finish(true);
-      try {
-        source.start(0);
-        onStart?.();
-      } catch (err) {
-        const name = (err as { name?: string })?.name || '';
-        finish(false, name === 'NotAllowedError');
-      }
-    });
-  } catch (err) {
-    try {
-      await ctx?.close().catch(() => {});
-    } catch {
-      // ignore
-    }
-    const name = (err as { name?: string })?.name || '';
-    return { ok: false, blocked: name === 'NotAllowedError' };
-  }
-}
-
 /**
- * Internal rich audio player returning explicit reason on failure so caller never
- * misreports a local playback block/error as "voice server down".
+ * Direct HTMLAudioElement blob URL player using the gesture-unlocked `<audio>` element.
+ * Returns explicit blocked/error diagnostics so caller either switches immediately
+ * to device Bangla speechSynthesis or surfaces the exact error in Admin.
  */
 async function playAudioBytesDetailed(
   opts: PlayAudioBytesOptions
-): Promise<{ ok: boolean; reason?: 'playback_blocked' | 'playback_error' }> {
+): Promise<{ ok: boolean; reason?: 'playback_blocked' | 'playback_error'; exactError?: string }> {
   if (
     typeof window === 'undefined' ||
     typeof Audio === 'undefined' ||
     typeof URL === 'undefined' ||
     opts.signal?.aborted
   ) {
-    return { ok: false, reason: 'playback_error' };
+    return { ok: false, reason: 'playback_error', exactError: 'audio_api_unavailable' };
   }
 
   const normalized = normalizePlayableAudioPayload(opts.bytes, opts.mimeType);
 
-  const htmlResult = await new Promise<{ ok: boolean; blocked?: boolean; formatFailed?: boolean }>(
-    (resolve) => {
-      let objectUrl = '';
-      let audio: HTMLAudioElement | null = null;
-      let usingSharedEl = false;
-      let settled = false;
-      let watchdogTimer: number | null = null;
-      let started = false;
-      let startNotified = false;
+  const htmlResult = await new Promise<{
+    ok: boolean;
+    blocked?: boolean;
+    formatFailed?: boolean;
+    exactError?: string;
+  }>((resolve) => {
+    let objectUrl = '';
+    let audio: HTMLAudioElement | null = null;
+    let usingSharedEl = false;
+    let settled = false;
+    let watchdogTimer: number | null = null;
+    let started = false;
+    let startNotified = false;
 
-      const notifyStarted = () => {
-        started = true;
-        if (!startNotified && !settled && !opts.signal?.aborted) {
-          startNotified = true;
-          opts.onStart?.();
-        }
-      };
+    const notifyStarted = () => {
+      started = true;
+      if (!startNotified && !settled && !opts.signal?.aborted) {
+        startNotified = true;
+        opts.onStart?.();
+      }
+    };
 
-      const cleanup = () => {
-        if (watchdogTimer !== null) {
-          window.clearTimeout(watchdogTimer);
-          watchdogTimer = null;
-        }
-        if (opts.signal) {
-          opts.signal.removeEventListener('abort', onAbort);
-        }
-        if (usingSharedEl) {
-          sharedPlaybackActive = false;
-        }
-        if (audio) {
-          try {
-            audio.onended = null;
-            audio.onerror = null;
-            audio.onloadedmetadata = null;
-            audio.ontimeupdate = null;
-            audio.onplaying = null;
-            audio.pause?.();
-            if (usingSharedEl) {
-              // Preserve gesture-unlocked state on shared element while releasing blob URL
-              audio.src = SILENT_WAV_DATA_URI;
-            } else {
-              audio.removeAttribute?.('src');
-              audio.load?.();
-            }
-          } catch {
-            // ignore
-          }
-          audio = null;
-        }
-        if (objectUrl) {
-          try {
-            URL.revokeObjectURL(objectUrl);
-          } catch {
-            // ignore
-          }
-          objectUrl = '';
-        }
-      };
-
-      const finish = (res: { ok: boolean; blocked?: boolean; formatFailed?: boolean }) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        resolve(res);
-      };
-
-      const onAbort = () => finish({ ok: false });
-
-      const scheduleWatchdog = (ms: number, resolveOkOnTimeout: boolean | (() => boolean)) => {
-        if (watchdogTimer !== null) window.clearTimeout(watchdogTimer);
-        watchdogTimer = window.setTimeout(() => {
-          const okVal =
-            typeof resolveOkOnTimeout === 'function' ? resolveOkOnTimeout() : resolveOkOnTimeout;
-          finish({ ok: okVal });
-        }, ms);
-      };
-
-      try {
-        const safeRate = clampXonaVoiceRate(opts.rate);
-        const safeBytes = new Uint8Array(normalized.bytes.byteLength);
-        safeBytes.set(normalized.bytes);
-        const blob = new Blob([safeBytes], { type: normalized.mimeType || 'audio/wav' });
-        objectUrl = URL.createObjectURL(blob);
-
-        if (sharedGestureAudioEl && !(sharedGestureAudioEl instanceof Audio)) {
-          sharedGestureAudioEl = null;
-          gestureAudioElUnlocked = false;
-        }
-        if (sharedGestureAudioEl) {
-          audio = sharedGestureAudioEl;
-          usingSharedEl = true;
-          sharedPlaybackActive = true;
-        } else {
-          audio = new Audio();
-          sharedGestureAudioEl = audio;
-          usingSharedEl = true;
-          sharedPlaybackActive = true;
-        }
-
-        // Cancel any lingering silent-WAV prime callback before loading real audio
-        silentPrimeSeq += 1;
+    const cleanup = () => {
+      if (watchdogTimer !== null) {
+        window.clearTimeout(watchdogTimer);
+        watchdogTimer = null;
+      }
+      if (opts.signal) {
+        opts.signal.removeEventListener('abort', onAbort);
+      }
+      if (usingSharedEl) {
+        sharedPlaybackActive = false;
+      }
+      if (audio) {
         try {
           audio.onended = null;
           audio.onerror = null;
@@ -1487,138 +1219,204 @@ async function playAudioBytesDetailed(
           audio.ontimeupdate = null;
           audio.onplaying = null;
           audio.pause?.();
+          if (usingSharedEl) {
+            audio.src = SILENT_WAV_DATA_URI;
+          } else {
+            audio.removeAttribute?.('src');
+          }
         } catch {
-          // ignore pre-reset errors
+          // ignore
         }
-
-        audio.muted = false;
-        audio.volume = 1;
-        audio.playbackRate = safeRate;
-        audio.preload = 'auto';
-        (audio as unknown as { playsInline?: boolean }).playsInline = true;
-        audio.setAttribute?.('playsinline', 'true');
-
-        if (opts.signal) {
-          if (opts.signal.aborted) {
-            finish({ ok: false });
-            return;
-          }
-          opts.signal.addEventListener('abort', onAbort, { once: true });
+        audio = null;
+      }
+      if (objectUrl) {
+        try {
+          URL.revokeObjectURL(objectUrl);
+        } catch {
+          // ignore
         }
+        objectUrl = '';
+      }
+    };
 
-        let playInvokedAt = Date.now();
-        audio.onended = () => {
-          const elapsedMs = Date.now() - playInvokedAt;
-          if (
-            normalized.bytes.byteLength > 2000 &&
-            elapsedMs < 35 &&
-            Number(audio?.currentTime || 0) < 0.05
-          ) {
-            // Ghost instant end from residual silent buffer — hand off cleanly to AudioContext
-            finish({ ok: false, formatFailed: true });
-            return;
-          }
-          finish({ ok: true });
-        };
-        audio.onerror = () => finish({ ok: false, formatFailed: !started });
-        audio.onplaying = () => {
-          if (!settled) notifyStarted();
-        };
-        audio.onloadedmetadata = () => {
-          if (!audio || settled) return;
-          if (Number.isFinite(audio.duration) && audio.duration > 0) {
-            const tightMs = Math.min(
-              90_000,
-              Math.max(2000, Math.ceil((audio.duration / safeRate) * 1000) + 2500)
-            );
-            scheduleWatchdog(tightMs, () => started);
-          }
-        };
-        audio.ontimeupdate = () => {
-          if (!audio || settled) return;
-          if (audio.currentTime > 0 && !started) {
-            notifyStarted();
-          }
-          if (
-            Number.isFinite(audio.duration) &&
-            audio.duration > 0.25 &&
-            audio.currentTime >= audio.duration - 0.04
-          ) {
-            finish({ ok: true });
-          }
-        };
+    const finish = (res: {
+      ok: boolean;
+      blocked?: boolean;
+      formatFailed?: boolean;
+      exactError?: string;
+    }) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(res);
+    };
 
-        // Assign src & call load() AFTER handlers are attached so mobile Safari/Chrome flush prior buffer
-        audio.src = objectUrl;
-        audio.load?.();
+    const onAbort = () => finish({ ok: false });
 
-        // Generous fallback bound before metadata loads (never cuts 16kHz PCM or MP3 mid-sentence)
-        const estMs = Math.min(
-          90_000,
-          Math.max(12_000, Math.ceil((normalized.bytes.byteLength / 16) / safeRate) + 4000)
-        );
-        scheduleWatchdog(estMs, false);
+    const scheduleWatchdog = (ms: number, resolveOkOnTimeout: boolean | (() => boolean)) => {
+      if (watchdogTimer !== null) window.clearTimeout(watchdogTimer);
+      watchdogTimer = window.setTimeout(() => {
+        const okVal =
+          typeof resolveOkOnTimeout === 'function' ? resolveOkOnTimeout() : resolveOkOnTimeout;
+        finish({
+          ok: okVal,
+          exactError: okVal ? undefined : 'audio_watchdog_timeout',
+        });
+      }, ms);
+    };
 
-        playInvokedAt = Date.now();
-        const playPromise = audio.play();
-        if (playPromise && typeof playPromise.then === 'function') {
-          playPromise
-            .then(() => {
-              gestureAudioElUnlocked = true;
-              if (audio) {
-                audio.muted = false;
-                audio.volume = 1;
-              }
-              notifyStarted();
-            })
-            .catch((err: unknown) => {
-              const name = (err as { name?: string })?.name || '';
-              if (name === 'NotAllowedError') {
-                finish({ ok: false, blocked: true });
-              } else {
-                finish({ ok: false, formatFailed: true });
-              }
-            });
-        } else {
-          gestureAudioElUnlocked = true;
+    try {
+      const safeRate = clampXonaVoiceRate(opts.rate);
+      const safeBytes = new Uint8Array(normalized.bytes.byteLength);
+      safeBytes.set(normalized.bytes);
+      const blob = new Blob([safeBytes], { type: normalized.mimeType || 'audio/wav' });
+      objectUrl = URL.createObjectURL(blob);
+
+      if (sharedGestureAudioEl && !(sharedGestureAudioEl instanceof Audio)) {
+        sharedGestureAudioEl = null;
+        gestureAudioElUnlocked = false;
+      }
+      if (sharedGestureAudioEl) {
+        audio = sharedGestureAudioEl;
+        usingSharedEl = true;
+        sharedPlaybackActive = true;
+      } else {
+        audio = new Audio();
+        sharedGestureAudioEl = audio;
+        usingSharedEl = true;
+        sharedPlaybackActive = true;
+      }
+
+      silentPrimeSeq += 1;
+      try {
+        audio.onended = null;
+        audio.onerror = null;
+        audio.onloadedmetadata = null;
+        audio.ontimeupdate = null;
+        audio.onplaying = null;
+        audio.pause?.();
+      } catch {
+        // ignore pre-reset errors
+      }
+
+      audio.muted = false;
+      audio.volume = 1;
+      audio.playbackRate = safeRate;
+      audio.preload = 'auto';
+      (audio as unknown as { playsInline?: boolean }).playsInline = true;
+      audio.setAttribute?.('playsinline', 'true');
+
+      if (opts.signal) {
+        if (opts.signal.aborted) {
+          finish({ ok: false });
+          return;
+        }
+        opts.signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      let playInvokedAt = Date.now();
+      audio.onended = () => {
+        const elapsedMs = Date.now() - playInvokedAt;
+        if (
+          normalized.bytes.byteLength > 2000 &&
+          elapsedMs < 35 &&
+          Number(audio?.currentTime || 0) < 0.05
+        ) {
+          finish({ ok: false, formatFailed: true, exactError: 'audio_instant_empty_end' });
+          return;
+        }
+        finish({ ok: true });
+      };
+      audio.onerror = () => {
+        const mediaErr = (audio as { error?: { code?: number; message?: string } } | null)?.error;
+        const codeStr = mediaErr?.code ? `MEDIA_ERR_${mediaErr.code}` : 'audio_element_error';
+        finish({
+          ok: false,
+          formatFailed: !started,
+          exactError: mediaErr?.message ? `${codeStr}: ${mediaErr.message}` : codeStr,
+        });
+      };
+      audio.onplaying = () => {
+        if (!settled) notifyStarted();
+      };
+      audio.onloadedmetadata = () => {
+        if (!audio || settled) return;
+        if (Number.isFinite(audio.duration) && audio.duration > 0) {
+          const tightMs = Math.min(
+            90_000,
+            Math.max(2000, Math.ceil((audio.duration / safeRate) * 1000) + 2500)
+          );
+          scheduleWatchdog(tightMs, () => started);
+        }
+      };
+      audio.ontimeupdate = () => {
+        if (!audio || settled) return;
+        if (audio.currentTime > 0 && !started) {
           notifyStarted();
         }
-      } catch {
-        finish({ ok: false, formatFailed: true });
+        if (
+          Number.isFinite(audio.duration) &&
+          audio.duration > 0.25 &&
+          audio.currentTime >= audio.duration - 0.04
+        ) {
+          finish({ ok: true });
+        }
+      };
+
+      // Assign blob URL directly without resetting media state so user-tap gesture activation stays intact
+      audio.src = objectUrl;
+
+      const estMs = Math.min(
+        90_000,
+        Math.max(12_000, Math.ceil((normalized.bytes.byteLength / 16) / safeRate) + 4000)
+      );
+      scheduleWatchdog(estMs, false);
+
+      playInvokedAt = Date.now();
+      const playPromise = audio.play();
+      if (playPromise && typeof playPromise.then === 'function') {
+        playPromise
+          .then(() => {
+            gestureAudioElUnlocked = true;
+            if (audio) {
+              audio.muted = false;
+              audio.volume = 1;
+            }
+            notifyStarted();
+          })
+          .catch((err: unknown) => {
+            const name = (err as { name?: string })?.name || 'Error';
+            const message = (err as { message?: string })?.message || '';
+            const detail = message ? `${name}: ${message}` : name;
+            if (name === 'NotAllowedError') {
+              finish({ ok: false, blocked: true, exactError: detail });
+            } else {
+              finish({ ok: false, formatFailed: true, exactError: detail });
+            }
+          });
+      } else {
+        gestureAudioElUnlocked = true;
+        notifyStarted();
       }
+    } catch (err: unknown) {
+      const detail = err instanceof Error ? `${err.name}: ${err.message}` : 'audio_setup_error';
+      finish({ ok: false, formatFailed: true, exactError: detail });
     }
-  );
+  });
 
   if (htmlResult.ok) return { ok: true };
   if (opts.signal?.aborted) return { ok: false };
 
-  // Fallback to Web Audio API (gesture-unlocked AudioContext) when HTMLAudioElement
-  // is blocked by async autoplay policy OR rejected the audio container/blob.
-  if (htmlResult.formatFailed || htmlResult.blocked) {
-    recordXonaTtsAdminStatus(
-      'playback',
-      htmlResult.blocked ? 'el_blocked' : 'el_format_err',
-      'audiocontext_fallback'
-    );
-    const ctxRes = await playAudioViaAudioContext(
-      normalized.bytes,
-      normalized.mimeType,
-      opts.rate,
-      opts.signal,
-      opts.onStart
-    );
-    if (ctxRes.ok) return { ok: true };
-    if (ctxRes.blocked || htmlResult.blocked) {
-      recordXonaTtsAdminStatus('playback', 'blocked', 'playback_blocked');
-      return { ok: false, reason: 'playback_blocked' };
-    }
+  const detail = htmlResult.exactError || (htmlResult.blocked ? 'NotAllowedError' : 'playback_error');
+  if (htmlResult.blocked) {
+    recordXonaTtsAdminStatus('playback', 'blocked', detail);
+    return { ok: false, reason: 'playback_blocked', exactError: detail };
   }
-
-  recordXonaTtsAdminStatus('playback', 'error', 'playback_error');
-  return { ok: false, reason: 'playback_error' };
+  recordXonaTtsAdminStatus('playback', 'error', detail);
+  return { ok: false, reason: 'playback_error', exactError: detail };
 }
 
-/** Plays audio bytes via HTMLAudioElement (with PCM->WAV & AudioContext fallback) cleanly. */
+/** Plays audio bytes directly via HTMLAudioElement blob URL cleanly. */
 export async function playAudioBytesInBrowser(opts: PlayAudioBytesOptions): Promise<boolean> {
   const res = await playAudioBytesDetailed(opts);
   return res.ok;
@@ -1626,9 +1424,10 @@ export async function playAudioBytesInBrowser(opts: PlayAudioBytesOptions): Prom
 
 let activeDeviceUtterance: SpeechSynthesisUtterance | null = null;
 
-/** Speaks via browser SpeechSynthesisVoice (or native bn-BD locale when Android WebView returns empty getVoices()). */
-export function speakViaDeviceSynthesis(opts: SpeakSynthesisOptions): Promise<boolean> {
-  return new Promise((resolve) => {
+async function speakViaDeviceSynthesisDetailed(
+  opts: SpeakSynthesisOptions
+): Promise<{ ok: boolean; errorCode?: string }> {
+  return await new Promise((resolve) => {
     if (
       typeof window === 'undefined' ||
       !('speechSynthesis' in window) ||
@@ -1636,7 +1435,7 @@ export function speakViaDeviceSynthesis(opts: SpeakSynthesisOptions): Promise<bo
       (!opts.voice && opts.lang !== 'bn') ||
       opts.signal?.aborted
     ) {
-      resolve(false);
+      resolve({ ok: false, errorCode: opts.signal?.aborted ? 'aborted' : 'speech_api_unavailable' });
       return;
     }
 
@@ -1646,7 +1445,6 @@ export function speakViaDeviceSynthesis(opts: SpeakSynthesisOptions): Promise<bo
     let startGuardTimer: number | null = null;
     let cancelDelayTimer: number | null = null;
     let resumeKeepAliveTimer: number | null = null;
-
     let resumeUnstickTimer: number | null = null;
 
     const cleanup = () => {
@@ -1676,11 +1474,11 @@ export function speakViaDeviceSynthesis(opts: SpeakSynthesisOptions): Promise<bo
       activeDeviceUtterance = null;
     };
 
-    const finish = (ok: boolean) => {
+    const finish = (ok: boolean, errorCode?: string) => {
       if (settled) return;
       settled = true;
       cleanup();
-      resolve(ok);
+      resolve({ ok, errorCode });
     };
 
     const onAbort = () => {
@@ -1689,7 +1487,7 @@ export function speakViaDeviceSynthesis(opts: SpeakSynthesisOptions): Promise<bo
       } catch {
         // ignore
       }
-      finish(false);
+      finish(false, 'aborted');
     };
 
     try {
@@ -1707,7 +1505,7 @@ export function speakViaDeviceSynthesis(opts: SpeakSynthesisOptions): Promise<bo
 
       if (opts.signal) {
         if (opts.signal.aborted) {
-          finish(false);
+          finish(false, 'aborted');
           return;
         }
         opts.signal.addEventListener('abort', onAbort, { once: true });
@@ -1724,14 +1522,16 @@ export function speakViaDeviceSynthesis(opts: SpeakSynthesisOptions): Promise<bo
         }
       };
       utter.onend = () => finish(true);
-      utter.onerror = () => finish(false);
+      utter.onerror = (evt: unknown) => {
+        const errCode = String((evt as { error?: unknown } | null)?.error || 'synthesis_error');
+        finish(false, errCode);
+      };
 
       const watchdogMs = Math.min(26_000, Math.max(4500, opts.text.length * 145));
-      watchdogTimer = window.setTimeout(() => finish(false), watchdogMs);
+      watchdogTimer = window.setTimeout(() => finish(false, 'synthesis_timeout'), watchdogMs);
 
       const beginSpeak = () => {
         if (settled || opts.signal?.aborted) return;
-        // Guard against silent Chrome/WebView SpeechSynthesis hangs so Call Mode never freezes
         startGuardTimer = window.setTimeout(() => {
           if (!started && !settled) {
             try {
@@ -1739,7 +1539,7 @@ export function speakViaDeviceSynthesis(opts: SpeakSynthesisOptions): Promise<bo
             } catch {
               // ignore
             }
-            finish(false);
+            finish(false, 'start_timeout');
           }
         }, 4500);
 
@@ -1779,10 +1579,17 @@ export function speakViaDeviceSynthesis(opts: SpeakSynthesisOptions): Promise<bo
       } else {
         beginSpeak();
       }
-    } catch {
-      finish(false);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'speak_throw';
+      finish(false, msg || 'speak_throw');
     }
   });
+}
+
+/** Speaks via browser SpeechSynthesisVoice (or native bn-BD locale when Android WebView returns empty getVoices()). */
+export async function speakViaDeviceSynthesis(opts: SpeakSynthesisOptions): Promise<boolean> {
+  const res = await speakViaDeviceSynthesisDetailed(opts);
+  return res.ok;
 }
 
 /**
@@ -1819,38 +1626,55 @@ export async function playXonaSpeechWithFallback(params: {
   const profile =
     XONA_VOICE_OPTIONS.find((v) => v.id === profileId) || XONA_VOICE_OPTIONS[0];
   const rate = clampXonaVoiceRate(params.rate ?? profile.rate);
-  let availableVoices =
-    params.voices ??
-    (typeof window !== 'undefined' && 'speechSynthesis' in window
-      ? window.speechSynthesis.getVoices() || []
-      : []);
-  if (
-    (!params.voices || params.voices.length === 0) &&
-    availableVoices.length === 0 &&
-    typeof window !== 'undefined' &&
-    'speechSynthesis' in window &&
-    !params.signal?.aborted
-  ) {
-    await new Promise<void>((resolve) => {
-      let done = false;
-      const finishWait = () => {
-        if (done) return;
-        done = true;
-        window.speechSynthesis.removeEventListener?.('voiceschanged', finishWait);
-        resolve();
-      };
-      window.speechSynthesis.addEventListener?.('voiceschanged', finishWait, { once: true });
-      setTimeout(finishWait, 450);
-    });
-    availableVoices = window.speechSynthesis.getVoices() || [];
-  }
+  let cachedVoices: SpeechSynthesisVoice[] | null = params.voices ? [...params.voices] : null;
+  const ensureDeviceVoicesLoaded = async (): Promise<SpeechSynthesisVoice[]> => {
+    if (params.voices && params.voices.length > 0) return params.voices;
+    if (cachedVoices && cachedVoices.length > 0) return cachedVoices;
+    let list =
+      typeof window !== 'undefined' && 'speechSynthesis' in window
+        ? window.speechSynthesis.getVoices() || []
+        : [];
+    if (
+      (!params.voices || params.voices.length === 0) &&
+      list.length === 0 &&
+      typeof window !== 'undefined' &&
+      'speechSynthesis' in window &&
+      !params.signal?.aborted
+    ) {
+      await new Promise<void>((resolve) => {
+        let done = false;
+        const finishWait = () => {
+          if (done) return;
+          done = true;
+          window.speechSynthesis.removeEventListener?.('voiceschanged', finishWait);
+          resolve();
+        };
+        window.speechSynthesis.addEventListener?.('voiceschanged', finishWait, { once: true });
+        setTimeout(finishWait, 250);
+      });
+      list = window.speechSynthesis.getVoices() || [];
+    }
+    cachedVoices = list;
+    return list;
+  };
+
   const customPlayAudio = params.playAudioBytesImpl;
-  const speakSynth = params.speakSynthesisImpl || speakViaDeviceSynthesis;
+  const customSpeakSynth = params.speakSynthesisImpl;
+
+  const trySpeakSynth = async (
+    opts: SpeakSynthesisOptions
+  ): Promise<{ ok: boolean; errorCode?: string }> => {
+    if (customSpeakSynth) {
+      const ok = await customSpeakSynth(opts);
+      return { ok, errorCode: ok ? undefined : 'synthesis_error' };
+    }
+    return await speakViaDeviceSynthesisDetailed(opts);
+  };
 
   const tryPlayFetchedAudio = async (
     bytes: Uint8Array,
     mimeType: string
-  ): Promise<{ ok: boolean; reason?: 'playback_blocked' | 'playback_error' }> => {
+  ): Promise<{ ok: boolean; reason?: 'playback_blocked' | 'playback_error'; exactError?: string }> => {
     if (customPlayAudio) {
       const ok = await customPlayAudio({
         bytes,
@@ -1870,17 +1694,17 @@ export async function playXonaSpeechWithFallback(params: {
     });
   };
 
-  // English path: keep fast device English female voice working offline & online,
-  // and fall back cleanly to Worker/Gemini TTS if the device has no English voice.
+  // English path: fast device English female voice first, then Worker/Server blob URL
   if (params.lang === 'en') {
+    const enVoices = await ensureDeviceVoicesLoaded();
     const enVoice = pickXonaFemaleVoice(
-      availableVoices,
+      enVoices,
       profileId,
       'en',
       params.preferredDeviceVoice
     );
     if (enVoice) {
-      const spoke = await speakSynth({
+      const spoke = await trySpeakSynth({
         text: spokenText,
         lang: 'en',
         voice: enVoice,
@@ -1892,7 +1716,7 @@ export async function playXonaSpeechWithFallback(params: {
       if (params.signal?.aborted) {
         return { ok: false, aborted: true, used: 'device_en', spokenText, reason: 'aborted' };
       }
-      if (spoke) {
+      if (spoke.ok) {
         return { ok: true, used: 'device_en', spokenText };
       }
     }
@@ -1917,7 +1741,13 @@ export async function playXonaSpeechWithFallback(params: {
       if (played.ok) {
         return { ok: true, used: fetchedEn.source, spokenText };
       }
-      return { ok: false, used: 'text_only', spokenText, reason: played.reason };
+      return {
+        ok: false,
+        used: 'text_only',
+        spokenText,
+        reason: played.reason,
+        exactError: played.exactError,
+      };
     }
     return {
       ok: false,
@@ -1927,8 +1757,8 @@ export async function playXonaSpeechWithFallback(params: {
     };
   }
 
-  // Bangla path (Prompt 72 / Prompt 78 / Prompt 83 strict order):
-  // 1) Worker POST /xona/tts (or /api/xona/tts Gemini Flash TTS), with 1 quick transient retry
+  // Bangla path:
+  // 1) Worker / Server TTS -> direct <audio> blob URL playback
   let fetchedBn = await fetchXonaTtsAudio({
     text: spokenText,
     lang: 'bn',
@@ -1938,11 +1768,13 @@ export async function playXonaSpeechWithFallback(params: {
     isOnline: params.isOnline,
     bypassWorkerCooldown: params.bypassWorkerCooldown,
   });
+  // Only run transient retry for brief network/timeout glitches (NOT HTTP 502 / static SPA fallback so device speech runs immediately)
   if (
     !fetchedBn.ok &&
     !fetchedBn.aborted &&
     fetchedBn.reason === 'unavailable' &&
-    fetchedBn.detailReason !== 'server_unavailable' &&
+    !serverTtsSpaFallback &&
+    (fetchedBn.detailReason === 'worker_timeout' || fetchedBn.detailReason === 'network_or_cors') &&
     !params.signal?.aborted
   ) {
     await new Promise((resolve) => setTimeout(resolve, 250));
@@ -1965,6 +1797,7 @@ export async function playXonaSpeechWithFallback(params: {
   let failureReason: string | undefined = fetchedBn.ok
     ? undefined
     : fetchedBn.detailReason || fetchedBn.reason;
+  let exactError: string | undefined;
 
   if (fetchedBn.ok) {
     const played = await tryPlayFetchedAudio(fetchedBn.bytes, fetchedBn.mimeType);
@@ -1975,10 +1808,11 @@ export async function playXonaSpeechWithFallback(params: {
       return { ok: true, used: fetchedBn.source, spokenText };
     }
     failureReason = played.reason || 'playback_error';
+    exactError = played.exactError;
   }
 
-  // 2) Device Bangla SpeechSynthesis voice ONLY if a real bn voice is installed (NEVER English!),
-  //    or native OS bn-BD engine when real Android WebView returns getVoices() = []
+  // 2) If worker/server audio failed or was blocked, speak immediately via device speechSynthesis Bangla
+  const availableVoices = await ensureDeviceVoicesLoaded();
   if (isBanglaVoiceAvailable(availableVoices)) {
     const bnVoice = pickXonaFemaleVoice(
       availableVoices,
@@ -1987,7 +1821,7 @@ export async function playXonaSpeechWithFallback(params: {
       params.preferredDeviceVoice
     );
     if (bnVoice) {
-      const spoke = await speakSynth({
+      const spoke = await trySpeakSynth({
         text: spokenText,
         lang: 'bn',
         voice: bnVoice,
@@ -1999,8 +1833,16 @@ export async function playXonaSpeechWithFallback(params: {
       if (params.signal?.aborted) {
         return { ok: false, aborted: true, used: 'device_bn', spokenText, reason: 'aborted' };
       }
-      if (spoke) {
+      if (spoke.ok) {
         return { ok: true, used: 'device_bn', spokenText };
+      }
+      if (spoke.errorCode === 'not-allowed') {
+        failureReason = 'playback_blocked';
+        exactError = `speechSynthesis: ${spoke.errorCode}`;
+        recordXonaTtsAdminStatus('playback', 'blocked', exactError);
+      } else if (spoke.errorCode) {
+        exactError = exactError || `speechSynthesis: ${spoke.errorCode}`;
+        recordXonaTtsAdminStatus('playback', 'synth_err', exactError);
       }
     }
   } else if (
@@ -2009,7 +1851,7 @@ export async function playXonaSpeechWithFallback(params: {
     'speechSynthesis' in window &&
     typeof SpeechSynthesisUtterance === 'function'
   ) {
-    const spokeNative = await speakSynth({
+    const spokeNative = await trySpeakSynth({
       text: spokenText,
       lang: 'bn',
       voice: null,
@@ -2021,12 +1863,20 @@ export async function playXonaSpeechWithFallback(params: {
     if (params.signal?.aborted) {
       return { ok: false, aborted: true, used: 'device_bn', spokenText, reason: 'aborted' };
     }
-    if (spokeNative) {
+    if (spokeNative.ok) {
       return { ok: true, used: 'device_bn', spokenText };
+    }
+    if (spokeNative.errorCode === 'not-allowed') {
+      failureReason = 'playback_blocked';
+      exactError = `speechSynthesis: ${spokeNative.errorCode}`;
+      recordXonaTtsAdminStatus('playback', 'blocked', exactError);
+    } else if (spokeNative.errorCode) {
+      exactError = exactError || `speechSynthesis: ${spokeNative.errorCode}`;
+      recordXonaTtsAdminStatus('playback', 'synth_err', exactError);
     }
   }
 
-  // 3) Text-only with explicit honest diagnostic reason (never false "voice server বন্ধ")
-  params.onMissingBnVoiceTextOnly?.(failureReason);
-  return { ok: false, used: 'text_only', spokenText, reason: failureReason };
+  // 3) Text-only with explicit diagnostic reason & exact browser error if blocked
+  params.onMissingBnVoiceTextOnly?.(exactError || failureReason);
+  return { ok: false, used: 'text_only', spokenText, reason: failureReason, exactError };
 }
