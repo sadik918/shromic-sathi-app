@@ -57,7 +57,7 @@ import {
   type ReminderRepeatOption,
 } from '../utils/alarmReminderV2';
 import { shiftDateISO, toBengaliDigits } from '../utils/calculations';
-import { formatDateWithWeekday } from '../utils/i18n';
+import { formatDateWithWeekday, formatMonthLabel } from '../utils/i18n';
 import { getAccurateBstNow, syncOnlineAccurateTime } from '../utils/networkTime';
 import { DateInputDMY } from './DateInputDMY';
 import {
@@ -1602,6 +1602,27 @@ export const AlarmView: React.FC<AlarmViewProps> = ({
                 <p className="mt-0.5 text-sm font-medium text-slate-600 dark:text-slate-300">
                   {formatDateWithWeekday(salarySuggestion.nextPayDateISO, lang)}
                 </p>
+                {salarySuggestion.nextPayDateISO && (
+                  <p className="mt-0.5 text-xs font-bold text-[#059669] dark:text-emerald-400">
+                    {(() => {
+                      const dayNum = Number(salarySuggestion.nextPayDateISO.slice(8, 10)) || 0;
+                      const [yy, mm] = salarySuggestion.nextPayDateISO.split('-').map(Number);
+                      let sy = yy;
+                      let sm = mm;
+                      if (dayNum <= 15) {
+                        sm -= 1;
+                        if (sm < 1) {
+                          sm = 12;
+                          sy -= 1;
+                        }
+                      }
+                      const isoMonth = `${sy}-${String(sm).padStart(2, '0')}`;
+                      return isBn
+                        ? `${formatMonthLabel(isoMonth, 'bn')}-এর বেতন`
+                        : `${formatMonthLabel(isoMonth, 'en')} salary`;
+                    })()}
+                  </p>
+                )}
               </div>
               {salarySuggestion.alreadyAdded ? (
                 <span className="min-h-[40px] px-3.5 rounded-full bg-[#D1FAE5] text-[#064E3B] dark:bg-emerald-950/70 dark:text-emerald-300 text-sm font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0">

@@ -85,12 +85,14 @@ export interface SalaryDayCountdownResult {
   daysRemaining: number;
   isPayDayToday: boolean;
   nextPayDateISO: string;
+  salaryForMonthISO: string;
   progressPct: number;
 }
 
 /**
  * Computes exact days left until the worker's saved salary pay day relative to todayISO.
  * Never invents a default date when setup is incomplete or no pay day is saved.
+ * Early-month pay days (1..15) correspond to the preceding month's salary; 16..31 correspond to the same month.
  */
 export function computeSalaryDayCountdown(params: {
   expectedPayDay?: number;
@@ -112,6 +114,7 @@ export function computeSalaryDayCountdown(params: {
       daysRemaining: 0,
       isPayDayToday: false,
       nextPayDateISO: '',
+      salaryForMonthISO: '',
       progressPct: 0,
     };
   }
@@ -138,6 +141,18 @@ export function computeSalaryDayCountdown(params: {
     targetDay = Math.min(payDayNum, daysInNextMonth);
   }
 
+  // Determine which month's earned salary this payout covers (BD payroll standard)
+  let salaryForYear = targetYear;
+  let salaryForMonth = targetMonth;
+  if (payDayNum <= 15) {
+    salaryForMonth -= 1;
+    if (salaryForMonth < 1) {
+      salaryForMonth = 12;
+      salaryForYear -= 1;
+    }
+  }
+  const salaryForMonthISO = `${salaryForYear}-${String(salaryForMonth).padStart(2, '0')}`;
+
   const todayMs = Date.UTC(year, month - 1, day);
   const targetMs = Date.UTC(targetYear, targetMonth - 1, targetDay);
   const daysRemaining = Math.max(0, Math.round((targetMs - todayMs) / 86_400_000));
@@ -156,7 +171,53 @@ export function computeSalaryDayCountdown(params: {
     daysRemaining,
     isPayDayToday,
     nextPayDateISO,
+    salaryForMonthISO,
     progressPct,
+  };
+}
+
+export interface MonthDaysRemainingResult {
+  daysInMonth: number;
+  dayOfMonth: number;
+  daysLeftInMonth: number;
+  isLastDayOfMonth: boolean;
+  currentMonthISO: string;
+  monthProgressPct: number;
+}
+
+/**
+ * Computes exact days remaining in the current calendar month relative to todayISO.
+ */
+export function computeMonthDaysRemaining(todayISO: string): MonthDaysRemainingResult {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(todayISO)) {
+    return {
+      daysInMonth: 30,
+      dayOfMonth: 0,
+      daysLeftInMonth: 0,
+      isLastDayOfMonth: false,
+      currentMonthISO: '',
+      monthProgressPct: 0,
+    };
+  }
+  const [yStr, mStr, dStr] = todayISO.split('-');
+  const year = Number(yStr);
+  const month = Number(mStr); // 1..12
+  const day = Number(dStr);
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const clampedDay = Math.max(1, Math.min(daysInMonth, day));
+  const daysLeftInMonth = Math.max(0, daysInMonth - clampedDay);
+  const isLastDayOfMonth = daysLeftInMonth === 0;
+  const monthProgressPct = isLastDayOfMonth
+    ? 100
+    : Math.max(4, Math.min(98, Math.round((clampedDay / daysInMonth) * 100)));
+
+  return {
+    daysInMonth,
+    dayOfMonth: clampedDay,
+    daysLeftInMonth,
+    isLastDayOfMonth,
+    currentMonthISO: `${year}-${String(month).padStart(2, '0')}`,
+    monthProgressPct,
   };
 }
 

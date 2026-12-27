@@ -3360,8 +3360,8 @@ test('Prompt 96: Call Mode speaks greeting FIRST before mic listens, Chat & Call
   // Prevent mic/TTS overlap across askXona, speakText, initStreamingTts, and stale rec callbacks
   assert.ok(widgetSrc.includes('if (recognitionRef.current !== rec) return;'));
   assert.ok(widgetSrc.includes('voices: availableVoices.length > 0 ? availableVoices : undefined'));
-  assert.ok(widgetSrc.includes('if (fromCall && autoSpeakRef.current) {\n          speakText(parsed.proposal.id, speakPrompt, replyLang);'));
-  assert.ok(widgetSrc.includes('const shouldSpeak = fromCall && autoSpeakRef.current;'));
+  assert.ok(widgetSrc.includes('if (autoSpeakRef.current) {\n          speakText(parsed.proposal.id, speakPrompt, replyLang);'));
+  assert.ok(widgetSrc.includes('const shouldSpeak = autoSpeakRef.current;'));
   assert.ok(!widgetSrc.includes('bypassWorkerCooldown: true'), 'Widget must keep worker cooldown guard intact');
 });
 
@@ -5116,30 +5116,30 @@ test('Prompt 107: Chatbox is strictly silent text-only, Call Mode speaks in user
     'English reply to English user must stay allowed'
   );
 
-  // 2) Chatbox NEVER auto-speaks (all auto-TTS strictly gated on fromCall / callModeRef)
+  // 2) Voice output respects autoSpeakRef.current (default OFF in Chat = silent text; ON in Chat or Call = audible speech)
   assert.ok(
-    widgetSrc.includes('if (!fromCall || !autoSpeakRef.current) return null;'),
-    'initStreamingTts must return null when !fromCall'
+    widgetSrc.includes('if (!autoSpeakRef.current) return null;'),
+    'initStreamingTts must return null when voice toggle is OFF'
   );
   assert.ok(
-    widgetSrc.includes('const shouldSpeak = fromCall && autoSpeakRef.current;'),
-    'speakAndMaybeResume must never auto-speak when !fromCall'
+    widgetSrc.includes('const shouldSpeak = autoSpeakRef.current;'),
+    'speakAndMaybeResume must only speak when voice is ON'
   );
   assert.ok(
-    widgetSrc.includes('const ttsQueue = fromCall && autoSpeakRef.current ? initStreamingTts(id, replyLang, fromCall) : null;'),
-    'streamAssistantReply must only open streaming TTS in Call Mode'
+    widgetSrc.includes('const ttsQueue = autoSpeakRef.current ? initStreamingTts(id, replyLang, fromCall) : null;'),
+    'streamAssistantReply must only open streaming TTS when voice is ON'
   );
   assert.ok(
-    widgetSrc.includes('const ttsQueue = fromCall && autoSpeakRef.current ? initStreamingTts(assistantMsgId, replyLang, fromCall) : null;'),
-    'tryConsumeLiveStream must only open streaming TTS in Call Mode'
+    widgetSrc.includes('const ttsQueue = autoSpeakRef.current ? initStreamingTts(assistantMsgId, replyLang, fromCall) : null;'),
+    'tryConsumeLiveStream must only open streaming TTS when voice is ON'
   );
   assert.ok(
-    widgetSrc.includes('if (fromCall && autoSpeakRef.current) {\n                      speakText(assistantMsgId, checkedLive, replyLang'),
-    'Proxy live rewrite must only speak in Call Mode'
+    widgetSrc.includes('if (autoSpeakRef.current) {\n                      speakText(assistantMsgId, checkedLive, replyLang'),
+    'Proxy live rewrite must only speak when voice is ON'
   );
   assert.ok(
-    widgetSrc.includes('if (fromCall && autoSpeakRef.current) {\n                    speakText(assistantMsgId, checkedLive, replyLang'),
-    'Direct worker live rewrite must only speak in Call Mode'
+    widgetSrc.includes('if (autoSpeakRef.current) {\n                    speakText(assistantMsgId, checkedLive, replyLang'),
+    'Direct worker live rewrite must only speak when voice is ON'
   );
 
   // 3) Call Mode resets stale en-US fallback, uses Bangla-first greeting, avoids warm_female_en for Bangla, and blocks English live chunks
@@ -5152,7 +5152,7 @@ test('Prompt 107: Chatbox is strictly silent text-only, Call Mode speaks in user
   const exitCallStart = widgetSrc.indexOf('const handleExitCallMode = useCallback(');
   const exitCallEnd = widgetSrc.indexOf('const resetCallIdleTimer = useCallback(', exitCallStart);
   const exitCallBody = widgetSrc.slice(exitCallStart, exitCallEnd);
-  assert.ok(exitCallBody.includes('autoSpeakRef.current = false;'), 'Exiting Call Mode must leave Chatbox silent');
+  assert.ok(exitCallBody.includes('const restoreChatVoice = chatAutoSpeakRef.current;'), 'Exiting Call Mode must restore Chatbox sound preference (default OFF)');
 
   assert.ok(widgetSrc.includes('const blockEnglishForBn ='), 'tryConsumeLiveStream must block English-only/dominant chunks before queuing Bangla Call TTS');
   assert.ok(
@@ -5170,16 +5170,15 @@ test('Prompt 108: Default language & greeting stay full Bangla (UI stays Bangla)
   const freshPrefs = readXonaVoicePrefs(`prompt108_fresh_${Date.now()}`);
   assert.equal(freshPrefs.enabled, false, 'Default Xona voice preference must be OFF (false)');
 
-  // 2) Chat voice initializes OFF and does not re-enable from localStorage or toggle in Chat Mode
+  // 2) Chat voice initializes OFF and stays OFF when opening Chat until user explicitly toggles ON
   assert.ok(widgetSrc.includes('const [autoSpeak, setAutoSpeak] = useState<boolean>(false);'), 'Chat autoSpeak state must initialize OFF');
-  assert.ok(widgetSrc.includes("if (!callModeRef.current) {\n                      autoSpeakRef.current = false;\n                      setAutoSpeak(false);\n                      return;\n                    }"), 'Speaker toggle in Chat Mode must stay silent and never enable Chat auto-speak');
 
   // 3) Opening Xona and starting a new Call ALWAYS greet in full Bangla and keep UI chrome Bangla
   const openStart = widgetSrc.indexOf('const handleOpenSheet = (initialMode');
   const openEnd = widgetSrc.indexOf('const handleEnterCallMode =', openStart);
   const openBody = widgetSrc.slice(openStart, openEnd);
   assert.ok(openBody.includes("setSessionReplyLang('bn');") && openBody.includes("lang: 'bn'"), 'Opening Xona must always reset UI & greeting to Bangla');
-  assert.ok(openBody.includes('autoSpeakRef.current = false;'), 'Opening Chat must force autoSpeak OFF');
+  assert.ok(openBody.includes('autoSpeakRef.current = false;') && openBody.includes('chatAutoSpeakRef.current = false;'), 'Opening Chat must default autoSpeak OFF');
 
   assert.ok(!widgetSrc.includes('setSessionReplyLang(replyLang);'), 'Answering one English question must never flip the Xona UI chrome to English');
   assert.ok(!widgetSrc.includes('setSessionReplyLang(guideLang);'), 'Clicking a guide chip must never flip the Xona UI chrome to English');
@@ -5261,3 +5260,41 @@ test('Prompt 109: Bangla Call Mode bn-BD recognition picks best domain alternati
   assert.ok(widgetSrc.includes('evaluateCallTranscriptClarity({'), 'Call Mode must run confirm-once clarity check before askXona');
   assert.ok(widgetSrc.includes('lastTtsFinishedAtRef.current'), 'Call Mode must guard against speakerphone echo right after TTS ends');
 });
+
+test('Prompt 111: Chat sound defaults OFF (silent text), speaker toggle turns Chat Bangla voice ON/OFF anytime, Call speaks Bangla fast with native bn-BD fallback', async () => {
+  const fs = await import('node:fs');
+  const widgetSrc = fs.readFileSync(new URL('../components/XonaAssistantWidget.tsx', import.meta.url), 'utf8');
+  const ttsSrc = fs.readFileSync(new URL('./xonaTts.ts', import.meta.url), 'utf8');
+
+  // 1) Chat sound initializes strictly muted/OFF and exposes aria-pressed state on speaker button
+  assert.ok(widgetSrc.includes('const [autoSpeak, setAutoSpeak] = useState<boolean>(false);'));
+  assert.ok(widgetSrc.includes('const chatAutoSpeakRef = useRef(false);'));
+  assert.ok(widgetSrc.includes('aria-pressed={autoSpeak}'));
+
+  // 2) Speaker toggle works in Chat Mode (no early !callModeRef blocker), unlocks audio, persists chatAutoSpeakRef, speaks when ON, stops when OFF
+  const toggleStart = widgetSrc.indexOf('data-testid="xona-autospeak-toggle"');
+  const toggleEnd = widgetSrc.indexOf('data-testid="xona-clear-history-btn"', toggleStart);
+  const toggleBody = widgetSrc.slice(toggleStart, toggleEnd);
+  assert.ok(toggleStart > 0 && toggleEnd > toggleStart);
+  assert.ok(!toggleBody.includes('if (!callModeRef.current) {\n                      autoSpeakRef.current = false;'), 'Chat speaker toggle must NOT be blocked');
+  assert.ok(toggleBody.includes('unlockXonaAudioForGesture()'), 'Toggle tap must unlock audio inside user gesture');
+  assert.ok(toggleBody.includes('chatAutoSpeakRef.current = nextEnabled;'), 'Chat toggle must persist chat sound state separately from Call Mode');
+  assert.ok(toggleBody.includes('speakText(latestReply.id, latestReply.text, langToSpeak'), 'Turning Chat sound ON must speak latest reply immediately');
+  assert.ok(toggleBody.includes('} else {\n                      stopSpeaking();'), 'Turning Chat sound OFF must stop active playback immediately');
+
+  // 3) Both Call Mode and Chat-with-sound-ON use fast 800ms remote TTS budget + immediate device Bangla fallback
+  assert.ok(widgetSrc.includes('preferFastDeviceFallback: callModeRef.current || autoSpeakRef.current,'));
+  assert.ok(widgetSrc.includes('preferFastDeviceFallback: q.fromCall || autoSpeakRef.current,'));
+
+  // 4) Exiting Call Mode restores chatAutoSpeakRef so muted Chat never gets stuck ON after a call
+  const exitCallStart = widgetSrc.indexOf('const handleExitCallMode = useCallback(');
+  const exitCallEnd = widgetSrc.indexOf('const resetCallIdleTimer = useCallback(', exitCallStart);
+  const exitCallBody = widgetSrc.slice(exitCallStart, exitCallEnd);
+  assert.ok(exitCallBody.includes('const restoreChatVoice = chatAutoSpeakRef.current;'));
+  assert.ok(exitCallBody.includes('autoSpeakRef.current = restoreChatVoice;'));
+
+  // 5) xonaTts falls through to native bn-BD (voice: null) even if a listed Bangla voice fails with a non-blocked error
+  assert.ok(ttsSrc.includes('let triedListedBnVoice = false;'));
+  assert.ok(ttsSrc.includes("(availableVoices.length === 0 || params.allowNativeBnWithoutListedVoice || triedListedBnVoice)"));
+});
+

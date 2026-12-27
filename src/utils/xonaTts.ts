@@ -2063,6 +2063,7 @@ export async function playXonaSpeechWithFallback(params: {
 
   // 2) If worker/server audio failed, timed out, or was blocked, speak immediately via device speechSynthesis Bangla
   const availableVoices = await ensureDeviceVoicesLoaded();
+  let triedListedBnVoice = false;
   if (isBanglaVoiceAvailable(availableVoices)) {
     const bnVoice = pickXonaFemaleVoice(
       availableVoices,
@@ -2071,6 +2072,7 @@ export async function playXonaSpeechWithFallback(params: {
       params.preferredDeviceVoice
     );
     if (bnVoice) {
+      triedListedBnVoice = true;
       const spoke = await trySpeakSynth({
         text: spokenText,
         lang: 'bn',
@@ -2098,8 +2100,11 @@ export async function playXonaSpeechWithFallback(params: {
         recordXonaTtsAdminStatus('playback', 'synth_err', exactError);
       }
     }
-  } else if (
-    (availableVoices.length === 0 || params.allowNativeBnWithoutListedVoice) &&
+  }
+  if (
+    !params.signal?.aborted &&
+    failureReason !== 'playback_blocked' &&
+    (availableVoices.length === 0 || params.allowNativeBnWithoutListedVoice || triedListedBnVoice) &&
     typeof window !== 'undefined' &&
     'speechSynthesis' in window &&
     typeof SpeechSynthesisUtterance === 'function'

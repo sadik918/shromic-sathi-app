@@ -4,6 +4,7 @@ import type { AttendanceRecord, OvertimeRecord, WorkerProfile } from '../types';
 import type { PlatformAnnouncement } from './adminLogic';
 import {
   computeHomeEidBonusPlan,
+  computeMonthDaysRemaining,
   computeSalaryDayCountdown,
   computeTodayLiveEarning,
   filterVisibleUserAnnouncements,
@@ -146,7 +147,47 @@ test('computeSalaryDayCountdown calculates exact days remaining and never invent
   });
   assert.equal(payDay.isPayDayToday, true);
   assert.equal(payDay.daysRemaining, 0);
+  assert.equal(payDay.salaryForMonthISO, '2026-11');
   assert.equal(payDay.progressPct, 100);
+
+  // Prompt 110: Today 2026-12-27, pay day 7 -> 2027-01-07 (11 days, Thursday), pays December 2026 salary
+  const dec27ToJan7 = computeSalaryDayCountdown({
+    expectedPayDay: 7,
+    todayISO: '2026-12-27',
+    isProfileSetupIncomplete: false,
+  });
+  assert.equal(dec27ToJan7.nextPayDateISO, '2027-01-07');
+  assert.equal(dec27ToJan7.daysRemaining, 11);
+  assert.equal(dec27ToJan7.salaryForMonthISO, '2026-12');
+
+  // Late-month pay day (2026-12-20 -> 2026-12-30) pays same month (December 2026)
+  const lateMonth = computeSalaryDayCountdown({
+    expectedPayDay: 30,
+    todayISO: '2026-12-20',
+    isProfileSetupIncomplete: false,
+  });
+  assert.equal(lateMonth.nextPayDateISO, '2026-12-30');
+  assert.equal(lateMonth.daysRemaining, 10);
+  assert.equal(lateMonth.salaryForMonthISO, '2026-12');
+});
+
+test('computeMonthDaysRemaining calculates exact days left in the current month', () => {
+  const dec27 = computeMonthDaysRemaining('2026-12-27');
+  assert.equal(dec27.daysInMonth, 31);
+  assert.equal(dec27.dayOfMonth, 27);
+  assert.equal(dec27.daysLeftInMonth, 4);
+  assert.equal(dec27.isLastDayOfMonth, false);
+  assert.equal(dec27.currentMonthISO, '2026-12');
+  assert.equal(dec27.monthProgressPct, 87);
+
+  const dec31 = computeMonthDaysRemaining('2026-12-31');
+  assert.equal(dec31.daysLeftInMonth, 0);
+  assert.equal(dec31.isLastDayOfMonth, true);
+  assert.equal(dec31.monthProgressPct, 100);
+
+  const feb2026 = computeMonthDaysRemaining('2026-02-20');
+  assert.equal(feb2026.daysInMonth, 28);
+  assert.equal(feb2026.daysLeftInMonth, 8);
 });
 
 test('computeHomeEidBonusPlan uses only saved basicSalary and never fabricates values when unset', () => {

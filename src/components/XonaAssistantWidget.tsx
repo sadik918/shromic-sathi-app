@@ -430,7 +430,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     null
   );
   const [pendingUndo, setPendingUndo] = useState<XonaPendingUndo | null>(null);
-  // Prompt 108: Chat voice is strictly OFF by default (Call Mode turns voice ON inside Call session only).
+  // Prompt 111: Chat voice defaults strictly mute/OFF; user can toggle ON anytime in Chat (Call Mode enables voice during Call session).
   const [autoSpeak, setAutoSpeak] = useState<boolean>(false);
   const [userVoiceRate, setUserVoiceRate] = useState<number>(() => readXonaVoicePrefs(userId).rate);
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
@@ -459,6 +459,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   const voicesRef = useRef<SpeechSynthesisVoice[]>([]);
   const callModeRef = useRef(false);
   const autoSpeakRef = useRef(autoSpeak);
+  const chatAutoSpeakRef = useRef(false);
   const pendingProposalRef = useRef<XonaActionProposal | null>(null);
   const restartTimerRef = useRef<number | null>(null);
   const callSilenceStreakRef = useRef(0);
@@ -1124,7 +1125,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
               workerUrl: publicConfig.workerUrl,
               voices: availableVoices.length > 0 ? availableVoices : undefined,
               signal: controller.signal,
-              preferFastDeviceFallback: callModeRef.current,
+              preferFastDeviceFallback: callModeRef.current || autoSpeakRef.current,
               allowNativeBnWithoutListedVoice: true,
               onAudioStart: () => {
                 anyChunkPlayed = true;
@@ -1651,8 +1652,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
 
   const speakAndMaybeResume = useCallback(
     (msgId: string, text: string, spokenLang: 'bn' | 'en', fromCall: boolean) => {
-      // Prompt 107: Chatbox is strictly text-only (never auto-speak). Only Call Mode speaks automatically.
-      const shouldSpeak = fromCall && autoSpeakRef.current;
+      // Prompt 111: Default Chat voice is mute/OFF (silent text). Speaks when Call Mode is active OR user toggled Chat sound ON.
+      const shouldSpeak = autoSpeakRef.current;
       if (fromCall && callModeRef.current) {
         setLastCallReply({ id: msgId, text, replyLang: spokenLang, isStreaming: false });
       }
@@ -1749,7 +1750,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             workerUrl: publicConfig.workerUrl,
             voices: availableVoices.length > 0 ? availableVoices : undefined,
             signal: q.controller.signal,
-            preferFastDeviceFallback: q.fromCall,
+            preferFastDeviceFallback: q.fromCall || autoSpeakRef.current,
             allowNativeBnWithoutListedVoice: true,
             onAudioStart: () => {
               if (!q.cancelled && !q.controller.signal.aborted && ttsQueueRef.current === q) {
@@ -1785,8 +1786,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   const initStreamingTts = useCallback(
     (msgId: string, spokenLang: 'bn' | 'en', fromCall: boolean) => {
       stopSpeaking();
-      // Prompt 107: Chatbox NEVER auto-speaks; streaming TTS runs strictly in Call Mode.
-      if (!fromCall || !autoSpeakRef.current) return null;
+      // Prompt 111: Streaming TTS runs only when voice is ON (Call Mode or user toggled Chat sound ON).
+      if (!autoSpeakRef.current) return null;
       stopListening(true);
       const queue = {
         msgId,
@@ -1851,7 +1852,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       const safeText = String(fullText || '');
       // Preserve whitespace & line breaks cleanly while revealing word-by-word
       const tokens = safeText.match(/\S+\s*|\n+/g) || [safeText];
-      const ttsQueue = fromCall && autoSpeakRef.current ? initStreamingTts(id, replyLang, fromCall) : null;
+      const ttsQueue = autoSpeakRef.current ? initStreamingTts(id, replyLang, fromCall) : null;
       // Start TTS immediately at t=0 (short reply = 1 call, long reply = chunk 1 plays while chunk 2+ prefetch)
       if (ttsQueue && !ttsQueue.cancelled) {
         const preChunks = buildXonaTtsChunks(safeText, replyLang);
@@ -2041,6 +2042,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     setSessionReplyLang('bn');
     sessionReplyLangRef.current = 'bn';
     if (initialMode !== 'call') {
+      chatAutoSpeakRef.current = false;
       autoSpeakRef.current = false;
       setAutoSpeak(false);
     }
@@ -2087,8 +2089,9 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     callTurnHasFinalRef.current = false;
     callManualFlushRef.current = null;
     callModeRef.current = false;
-    autoSpeakRef.current = false;
-    setAutoSpeak(false);
+    const restoreChatVoice = chatAutoSpeakRef.current;
+    autoSpeakRef.current = restoreChatVoice;
+    setAutoSpeak(restoreChatVoice);
     stopListening(true);
     stopSpeaking();
     setLiveTranscript('');
@@ -3434,7 +3437,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           messagesRef.current = [...messagesRef.current, dupMsg];
           setMessages((prev) => [...prev, dupMsg]);
         }
-        if (fromCall && autoSpeakRef.current) {
+        if (autoSpeakRef.current) {
           speakText(parsed.proposal.id, speakPrompt, replyLang);
         }
         return;
@@ -3721,7 +3724,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         let buffer = '';
         let accumulated = '';
         let consumedLen = 0;
-        const ttsQueue = fromCall && autoSpeakRef.current ? initStreamingTts(assistantMsgId, replyLang, fromCall) : null;
+        const ttsQueue = autoSpeakRef.current ? initStreamingTts(assistantMsgId, replyLang, fromCall) : null;
         let createdBubble = false;
         streamMsgIdRef.current = assistantMsgId;
 
@@ -3894,7 +3897,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                         isStreaming: false,
                       });
                     }
-                    if (fromCall && autoSpeakRef.current) {
+                    if (autoSpeakRef.current) {
                       speakText(assistantMsgId, checkedLive, replyLang, () => {
                         if (fromCall) maybeResumeCallListen();
                       });
@@ -4001,7 +4004,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                       isStreaming: false,
                     });
                   }
-                  if (fromCall && autoSpeakRef.current) {
+                  if (autoSpeakRef.current) {
                     speakText(assistantMsgId, checkedLive, replyLang, () => {
                       if (fromCall) maybeResumeCallListen();
                     });
@@ -4525,6 +4528,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                 <button
                   type="button"
                   data-testid="xona-autospeak-toggle"
+                  aria-pressed={autoSpeak}
                   aria-label={
                     speakingMsgId
                       ? isReplySessionBn
@@ -4555,15 +4559,12 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                       }
                       return;
                     }
-                    // Prompt 108: Chatbox stays silent text-only; speaker toggle controls Call Mode voice only.
-                    if (!callModeRef.current) {
-                      autoSpeakRef.current = false;
-                      setAutoSpeak(false);
-                      return;
-                    }
                     unlockXonaAudioForGesture();
                     const nextEnabled = !autoSpeak;
                     autoSpeakRef.current = nextEnabled;
+                    if (!callModeRef.current) {
+                      chatAutoSpeakRef.current = nextEnabled;
+                    }
                     setAutoSpeak(nextEnabled);
                     if (nextEnabled) {
                       const latestReply = [...messagesRef.current]
@@ -4578,13 +4579,15 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                           }
                         });
                       }
+                    } else {
+                      stopSpeaking();
                     }
                   }}
                   className={`relative w-10 h-10 rounded-full backdrop-blur-md border flex items-center justify-center cursor-pointer shadow-[0_4px_14px_-6px_rgba(6,78,59,0.22)] transition-all duration-150 hover:scale-105 active:scale-95 motion-reduce:transform-none ${
                     speakingMsgId
                       ? 'bg-[#ECFDF5] dark:bg-emerald-950/75 border-emerald-400/90 dark:border-emerald-500/80 text-[#047857] dark:text-emerald-300'
                       : autoSpeak
-                      ? 'bg-white/85 dark:bg-slate-800/80 border-emerald-200/80 dark:border-slate-700/80 text-[#064E3B] dark:text-emerald-200 hover:bg-[#ECFDF5] dark:hover:bg-emerald-950/60'
+                      ? 'bg-[#ECFDF5] dark:bg-emerald-950/70 border-emerald-400/80 dark:border-emerald-500/70 text-[#047857] dark:text-emerald-300 hover:bg-emerald-100/90 dark:hover:bg-emerald-900/70'
                       : 'bg-white/70 dark:bg-slate-800/65 border-slate-200/90 dark:border-slate-700/75 text-slate-400 dark:text-slate-500 hover:bg-slate-100/80 dark:hover:bg-slate-700/70'
                   }`}
                 >

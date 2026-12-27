@@ -39,6 +39,7 @@ import { evaluateBonusRiskWarning } from '../utils/featureHelpers';
 import { computeExactPiePercentages } from '../utils/homeAnalytics';
 import {
   computeHomeEidBonusPlan,
+  computeMonthDaysRemaining,
   computeSalaryDayCountdown,
   computeTodayLiveEarning,
 } from '../utils/homeDashboardV2';
@@ -311,6 +312,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     [profile.expectedPayDay, todayISO, isProfileSetupIncomplete]
   );
 
+  // Days remaining in the current calendar month (shown clearly in hero ring)
+  const monthCountdown = useMemo(() => computeMonthDaysRemaining(todayISO), [todayISO]);
+
   // Today's live earning
   const todayLive = useMemo(
     () =>
@@ -558,7 +562,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const countdownRadius = 26;
   const countdownCirc = 2 * Math.PI * countdownRadius;
   const countdownOffset = salaryCountdown.hasSavedPayDay
-    ? countdownCirc * (1 - salaryCountdown.progressPct / 100)
+    ? countdownCirc * (1 - monthCountdown.monthProgressPct / 100)
     : countdownCirc;
 
   const bonusRequiredDays = profile.attendanceBonusDays || 30;
@@ -600,20 +604,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
       {/* Row 1 Desktop: Hero + Today's Earning (stacks smoothly below 1120px) */}
       <div className="ss-split-stretch">
-      {/* 2. Emerald Gradient Hero Card: ONE big number + 1 info line + Salary-day countdown ring */}
+      {/* 2. Distinct Deep Teal-Emerald Jewel Hero Card: ONE big number + 1 info line + Clear Salary Countdown */}
       <section
         data-testid="home-earned-salary-hero-card"
         style={{ animationDelay: '0ms' }}
-        className="wow-fade-rise relative overflow-hidden rounded-[22px] sm:rounded-[24px] p-4 sm:p-6 bg-gradient-to-br from-[#064E3B] via-[#047857] to-[#059669] text-white shadow-[0_14px_34px_-12px_rgba(6,78,59,0.55)] flex flex-col justify-center"
+        className="wow-fade-rise relative overflow-hidden rounded-[24px] sm:rounded-[26px] p-4 sm:p-6 bg-gradient-to-br from-[#063E34] via-[#0B5D4F] to-[#0D9488] border border-emerald-200/20 text-white shadow-[0_18px_42px_-16px_rgba(6,62,52,0.62)] flex flex-col justify-center"
       >
-        {/* Soft Mint Glow */}
+        {/* Subtle Luminous Depth Accents */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute -top-14 -right-10 w-44 h-44 rounded-full bg-[#6EE7B7]/20 blur-2xl"
+          className="pointer-events-none absolute -top-16 -right-12 w-48 h-48 rounded-full bg-amber-300/20 blur-3xl"
         />
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute -bottom-16 -left-10 w-36 h-36 rounded-full bg-emerald-300/15 blur-2xl"
+          className="pointer-events-none absolute -bottom-20 -left-12 w-44 h-44 rounded-full bg-cyan-300/18 blur-3xl"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-emerald-200/45 to-transparent"
         />
 
         <div className="relative ss-fluid-hero">
@@ -704,16 +712,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 type="button"
                 data-testid="home-salary-countdown-ring"
                 onClick={() => onNavigateTab('salary')}
-                className="min-h-[48px] w-full sm:w-auto px-3.5 py-2.5 rounded-2xl bg-white/12 hover:bg-white/18 border border-white/20 flex items-center gap-3 active:scale-[0.98] transition-all cursor-pointer"
+                className="min-h-[64px] w-full sm:w-auto px-3.5 py-2.5 rounded-2xl bg-slate-950/24 hover:bg-slate-950/32 backdrop-blur-md border border-white/22 shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] flex items-center gap-3 active:scale-[0.98] transition-all cursor-pointer"
               >
                 <div className="relative w-14 h-14 flex items-center justify-center shrink-0">
                   <svg className="w-14 h-14 -rotate-90" viewBox="0 0 64 64" aria-hidden="true">
+                    <defs>
+                      <linearGradient id="ssPaydayRingGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                        <stop offset="0%" stopColor={monthCountdown.isLastDayOfMonth ? '#FBBF24' : '#5EEAD4'} />
+                        <stop offset="100%" stopColor={monthCountdown.isLastDayOfMonth ? '#F59E0B' : '#FDE68A'} />
+                      </linearGradient>
+                    </defs>
                     <circle
                       cx="32"
                       cy="32"
                       r={countdownRadius}
                       fill="none"
-                      stroke="rgba(255,255,255,0.2)"
+                      stroke="rgba(255,255,255,0.18)"
                       strokeWidth="5"
                     />
                     <circle
@@ -721,7 +735,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       cy="32"
                       r={countdownRadius}
                       fill="none"
-                      stroke={salaryCountdown.isPayDayToday ? '#F59E0B' : '#A7F3D0'}
+                      stroke="url(#ssPaydayRingGrad)"
                       strokeWidth="5"
                       strokeLinecap="round"
                       strokeDasharray={countdownCirc}
@@ -729,29 +743,47 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     />
                   </svg>
                   <span className="absolute text-sm font-black text-white tabular-nums">
-                    {salaryCountdown.isPayDayToday
+                    {monthCountdown.isLastDayOfMonth
                       ? lang === 'bn'
-                        ? 'আজ'
+                        ? 'শেষ'
                         : '0d'
                       : lang === 'bn'
-                      ? toBengaliDigits(salaryCountdown.daysRemaining)
-                      : salaryCountdown.daysRemaining}
+                      ? toBengaliDigits(monthCountdown.daysLeftInMonth)
+                      : monthCountdown.daysLeftInMonth}
                   </span>
                 </div>
-                <div className="text-left">
-                  <p className="text-sm font-extrabold text-white leading-tight">
+                <div className="text-left min-w-0 space-y-0.5">
+                  <p
+                    data-testid="home-salary-days-left"
+                    className="text-sm font-extrabold text-white leading-tight whitespace-nowrap"
+                  >
+                    {monthCountdown.isLastDayOfMonth
+                      ? lang === 'bn'
+                        ? 'মাসের শেষ দিন'
+                        : 'Last day of month'
+                      : lang === 'bn'
+                      ? `মাসের বাকি ${toBengaliDigits(monthCountdown.daysLeftInMonth)} দিন`
+                      : `${monthCountdown.daysLeftInMonth} day${monthCountdown.daysLeftInMonth === 1 ? '' : 's'} left in month`}
+                  </p>
+                  <p
+                    data-testid="home-salary-next-date"
+                    className="text-[12px] font-semibold text-teal-50/95 tabular-nums leading-snug"
+                  >
                     {salaryCountdown.isPayDayToday
                       ? lang === 'bn'
                         ? 'আজ বেতনের দিন'
                         : 'Pay Day Today'
                       : lang === 'bn'
-                      ? `${toBengaliDigits(salaryCountdown.daysRemaining)} দিন বাকি`
-                      : `${salaryCountdown.daysRemaining} days left`}
+                      ? `বেতন: ${formatDateWithWeekday(salaryCountdown.nextPayDateISO, lang)}`
+                      : `Payday: ${formatDateWithWeekday(salaryCountdown.nextPayDateISO, lang)}`}
                   </p>
-                  <p className="text-xs font-medium text-emerald-100/90 tabular-nums mt-0.5">
+                  <p
+                    data-testid="home-salary-for-month"
+                    className="text-[11px] font-bold text-amber-200 leading-tight whitespace-nowrap"
+                  >
                     {lang === 'bn'
-                      ? `বেতনের দিন: ${toBengaliDigits(salaryCountdown.expectedPayDay)} তারিখ`
-                      : `Pay day: ${salaryCountdown.expectedPayDay}th`}
+                      ? `${formatMonthLabel(salaryCountdown.salaryForMonthISO, 'bn')}-এর বেতন`
+                      : `${formatMonthLabel(salaryCountdown.salaryForMonthISO, 'en')} salary`}
                   </p>
                 </div>
               </button>
