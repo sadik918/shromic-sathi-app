@@ -643,7 +643,7 @@ async function startServer() {
         return;
       }
       if (lang === 'bn') {
-        const safeBn = buildXonaBanglaFallback(question, activeTab, moreSubView);
+        const safeBn = buildXonaBanglaFallback(question, activeTab, moreSubView, subTabs, panelContext);
         sendFastReply(safeBn, 'local-fallback', 'external_xona', 0);
         return;
       }
@@ -729,7 +729,7 @@ async function startServer() {
 
     const result = raceWinner.result;
     if (result.source === 'worker_error' && lang === 'bn') {
-      const safeBn = buildXonaBanglaFallback(question, activeTab, moreSubView);
+      const safeBn = buildXonaBanglaFallback(question, activeTab, moreSubView, subTabs, panelContext);
       sendFastReply(safeBn, 'local-fallback', 'external_xona', result.retriedCount || 0);
       return;
     }

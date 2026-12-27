@@ -39,6 +39,9 @@ import { filterPublishedPlans } from '../utils/subscriptionLogic';
 import { getConfiguredPaymentMethods, hasPaidPlansLive } from '../utils/subscriptionV2';
 import {
   XONA_ASSISTANT_NAME_BN,
+  XONA_CALL_SENTENCE_SILENCE_MS,
+  XONA_CLIENT_ANSWER_RETRIES,
+  XONA_CLIENT_RETRY_DELAYS_MS,
   XONA_DAILY_LIMIT_REPLY_BN,
   XONA_DAILY_LIMIT_REPLY_EN,
   XONA_DAILY_WORKER_LIMIT,
@@ -46,7 +49,6 @@ import {
   XONA_DEFAULT_WORKER_URL,
   XONA_FALLBACK_MODEL,
   XONA_FAST_CHAT_TIMEOUT_MS,
-  XONA_FAST_MAX_RETRIES,
   XONA_MAX_HISTORY_TURNS,
   XONA_OFFLINE_QUEUED_BN,
   XONA_OFFLINE_QUEUED_EN,
@@ -89,6 +91,7 @@ import {
   isXonaGuideQuestion,
   isXonaNavStubReply,
   isXonaUnintelligibleInput,
+  mergeCallSentenceTranscript,
   readXonaAdminDeviceVoice,
   readXonaHiddenPreference,
   readXonaQueue,
@@ -469,6 +472,11 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   const micStoppedAtRef = useRef(0);
   const callIdleTimerRef = useRef<number | null>(null);
   const callIdleEndingRef = useRef(false);
+  const sentenceSilenceTimerRef = useRef<number | null>(null);
+  const callTurnBufferRef = useRef<string>('');
+  const callTurnLastResultAtRef = useRef<number>(0);
+  const callTurnHasFinalRef = useRef<boolean>(false);
+  const chatProxySpaFallbackRef = useRef<boolean>(false);
   const sessionReplyLangRef = useRef<'bn' | 'en'>(sessionReplyLang);
   const resetCallIdleTimerRef = useRef<() => void>(() => {});
   const ttsQueueRef = useRef<{
@@ -828,6 +836,13 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     return () => window.clearTimeout(timer);
   }, [pendingUndo]);
 
+  const clearSentenceSilenceTimer = useCallback(() => {
+    if (sentenceSilenceTimerRef.current !== null) {
+      window.clearTimeout(sentenceSilenceTimerRef.current);
+      sentenceSilenceTimerRef.current = null;
+    }
+  }, []);
+
   const clearRestartTimer = useCallback(() => {
     if (restartTimerRef.current !== null) {
       window.clearTimeout(restartTimerRef.current);
@@ -845,6 +860,12 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   const stopListening = useCallback(
     (suppressOnEnd = false) => {
       clearRestartTimer();
+      clearSentenceSilenceTimer();
+      if (!suppressOnEnd) {
+        callTurnBufferRef.current = '';
+        callTurnLastResultAtRef.current = 0;
+        callTurnHasFinalRef.current = false;
+      }
       const activeRec = recognitionRef.current;
       if (activeRec) {
         if (suppressOnEnd) {
@@ -860,7 +881,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       }
       setIsListening(false);
     },
-    [clearRestartTimer]
+    [clearRestartTimer, clearSentenceSilenceTimer]
   );
 
   const clearStreamTimer = useCallback(() => {
@@ -952,8 +973,10 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   useEffect(() => {
     return () => {
       clearRestartTimer();
+      clearSentenceSilenceTimer();
       clearCallIdleTimer();
       clearStreamTimer();
+      callTurnBufferRef.current = '';
       try {
         streamAbortRef.current?.abort();
       } catch {
@@ -984,7 +1007,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         // ignore
       }
     };
-  }, [clearCallIdleTimer, clearRestartTimer, clearStreamTimer]);
+  }, [clearCallIdleTimer, clearRestartTimer, clearSentenceSilenceTimer, clearStreamTimer]);
 
   const speakText = useCallback(
     (msgId: string, text: string, spokenLang?: 'bn' | 'en', onFinished?: () => void) => {
@@ -1128,7 +1151,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   >(async () => {});
 
   const startRecognition = useCallback(
-    (forCall: boolean, forceEnFallback = false) => {
+    (forCall: boolean, forceEnFallback = false, preserveTurnBuffer = false) => {
       setVoiceError('');
       const SpeechRec =
         typeof window !== 'undefined'
@@ -1151,16 +1174,62 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         stopSpeaking();
         clearRestartTimer();
         stopListening(true);
+        if (!preserveTurnBuffer) {
+          callTurnBufferRef.current = '';
+          callTurnLastResultAtRef.current = 0;
+          callTurnHasFinalRef.current = false;
+        }
 
         const rec = new SpeechRec();
-        // Auto bn-BD first regardless of app UI language; fall back to en-US only if unsupported
+        // Auto bn-BD first regardless of app UI language; fall back to en-US only if unsupported.
+        // Continuous mode in Call Mode prevents Android/Chrome from cutting off after 2-3 words.
         voiceLangFallbackRef.current = forceEnFallback;
         voiceRestartingRef.current = false;
         rec.lang = forceEnFallback ? 'en-US' : 'bn-BD';
+        rec.continuous = forCall;
         rec.interimResults = true;
         rec.maxAlternatives = 1;
         let finalTranscript = '';
         let latestTranscript = '';
+        let silenceFlushRequested = false;
+
+        const submitAccumulatedCallSentence = (rawCandidate: string) => {
+          clearSentenceSilenceTimer();
+          const finalFull = mergeCallSentenceTranscript(callTurnBufferRef.current, rawCandidate);
+          callTurnBufferRef.current = '';
+          callTurnLastResultAtRef.current = 0;
+          callTurnHasFinalRef.current = false;
+          if (!finalFull) return;
+          callSilenceStreakRef.current = 0;
+          setLiveTranscript(finalFull);
+          void askXonaRef.current(finalFull, 'voice', { fromCall: true });
+        };
+
+        const armSentenceSilenceFlush = (waitMs: number) => {
+          if (!forCall) return;
+          clearSentenceSilenceTimer();
+          sentenceSilenceTimerRef.current = window.setTimeout(() => {
+            sentenceSilenceTimerRef.current = null;
+            if (!callModeRef.current || pendingProposalRef.current) return;
+            const pendingText = mergeCallSentenceTranscript(
+              callTurnBufferRef.current,
+              mergeCallSentenceTranscript(finalTranscript, latestTranscript)
+            );
+            if (!pendingText) return;
+            if (recognitionRef.current === rec) {
+              // Stop recognition cleanly so the browser flushes any trailing interim into finalTranscript before replying
+              silenceFlushRequested = true;
+              try {
+                rec.stop();
+              } catch {
+                submitAccumulatedCallSentence(pendingText);
+              }
+              return;
+            }
+            // Recognition already stopped cleanly earlier on Android/WebView; submit accumulated full sentence now
+            submitAccumulatedCallSentence(pendingText);
+          }, Math.max(250, waitMs));
+        };
 
         const handleCallSilenceRecovery = () => {
           const step = evaluateCallModeSilenceStep({
@@ -1209,7 +1278,9 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
 
         rec.onstart = () => {
           setIsListening(true);
-          setLiveTranscript('');
+          if (!preserveTurnBuffer || !callTurnBufferRef.current) {
+            setLiveTranscript('');
+          }
           if (forCall && callModeRef.current) setCallPhase('listening');
         };
 
@@ -1217,7 +1288,12 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           // Barge-in only when this recognition instance is still the active listener
           if (recognitionRef.current !== rec) return;
           callSilenceStreakRef.current = 0;
-          if (forCall) resetCallIdleTimerRef.current();
+          if (forCall) {
+            resetCallIdleTimerRef.current();
+            if (callTurnBufferRef.current || latestTranscript) {
+              armSentenceSilenceFlush(XONA_CALL_SENTENCE_SILENCE_MS);
+            }
+          }
           stopSpeaking();
         };
 
@@ -1227,21 +1303,32 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           if (forCall) resetCallIdleTimerRef.current();
           stopSpeaking();
           let interim = '';
+          let sawFinal = false;
           for (let i = event.resultIndex || 0; i < (event.results?.length || 0); i++) {
             const res = event.results[i];
-            const chunk = res?.[0]?.transcript || '';
+            const chunk = String(res?.[0]?.transcript || '').trim();
+            if (!chunk) continue;
             if (res.isFinal) {
-              finalTranscript += ` ${chunk}`;
+              sawFinal = true;
+              finalTranscript = mergeCallSentenceTranscript(finalTranscript, chunk);
             } else {
-              interim += chunk;
+              interim = interim ? `${interim} ${chunk}` : chunk;
             }
           }
-          const combined = `${finalTranscript} ${interim}`.trim();
-          latestTranscript = combined;
-          setLiveTranscript(combined);
-          if (!forCall && combined) {
-            inputTextRef.current = combined;
-            setInputText(combined);
+          const runCombined = mergeCallSentenceTranscript(finalTranscript, interim);
+          const fullCombined = forCall
+            ? mergeCallSentenceTranscript(callTurnBufferRef.current, runCombined)
+            : runCombined;
+          latestTranscript = runCombined;
+          setLiveTranscript(fullCombined);
+          if (!forCall && fullCombined) {
+            inputTextRef.current = fullCombined;
+            setInputText(fullCombined);
+          }
+          if (forCall && fullCombined) {
+            callTurnLastResultAtRef.current = Date.now();
+            if (sawFinal) callTurnHasFinalRef.current = true;
+            armSentenceSilenceFlush(XONA_CALL_SENTENCE_SILENCE_MS);
           }
         };
 
@@ -1249,16 +1336,22 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           const errCode = String(evt?.error || '');
           setIsListening(false);
           recognitionRef.current = null;
-          if (errCode === 'aborted') return;
+          if (errCode === 'aborted') {
+            clearSentenceSilenceTimer();
+            return;
+          }
 
           if (errCode === 'language-not-supported' && !voiceLangFallbackRef.current) {
+            clearSentenceSilenceTimer();
             voiceLangFallbackRef.current = true;
             voiceRestartingRef.current = true;
-            window.setTimeout(() => startRecognition(forCall, true), 120);
+            window.setTimeout(() => startRecognition(forCall, true, preserveTurnBuffer), 120);
             return;
           }
 
           if (errCode === 'not-allowed' || errCode === 'service-not-allowed') {
+            clearSentenceSilenceTimer();
+            callTurnBufferRef.current = '';
             setVoiceError(
               sessionReplyLang === 'bn'
                 ? 'মাইক্রোফোন অনুমতি দেওয়া হয়নি। ব্রাউজার সেটিংস থেকে অনুমতি দিন অথবা চ্যাটে লিখে জিজ্ঞেস করুন।'
@@ -1269,12 +1362,32 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           }
 
           if (errCode === 'no-speech' && forCall && callModeRef.current && !pendingProposalRef.current) {
-            // Natural quiet pause — gently prompt "বলুন, শুনছি" and resume listening
+            const bufferedNow = mergeCallSentenceTranscript(
+              callTurnBufferRef.current,
+              mergeCallSentenceTranscript(finalTranscript, latestTranscript)
+            );
+            if (bufferedNow) {
+              // User already spoke part of a sentence before a short quiet gap -> let 1.8s timer or submit run
+              voiceRestartingRef.current = true;
+              const elapsedSinceSpeech = Date.now() - (callTurnLastResultAtRef.current || Date.now());
+              if (elapsedSinceSpeech >= XONA_CALL_SENTENCE_SILENCE_MS && callTurnHasFinalRef.current) {
+                submitAccumulatedCallSentence(bufferedNow);
+              } else {
+                callTurnBufferRef.current = bufferedNow;
+                armSentenceSilenceFlush(
+                  Math.max(300, XONA_CALL_SENTENCE_SILENCE_MS - elapsedSinceSpeech)
+                );
+              }
+              return;
+            }
+            // Natural quiet pause with nothing spoken yet -> gently prompt "বলুন, শুনছি" and resume
             voiceRestartingRef.current = true;
             handleCallSilenceRecovery();
             return;
           }
 
+          clearSentenceSilenceTimer();
+          callTurnBufferRef.current = '';
           void logXonaUsageEventClient({
             inputType: 'voice',
             actionCategory: 'unknown',
@@ -1297,14 +1410,61 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             voiceRestartingRef.current = false;
             return;
           }
-          // Fall back to latestTranscript if mobile WebView/Chrome ended before marking isFinal
-          const spoken = finalTranscript.trim() || latestTranscript.trim();
-          if (spoken) {
-            callSilenceStreakRef.current = 0;
-            setLiveTranscript(spoken);
-            void askXonaRef.current(spoken, 'voice', { fromCall: forCall });
-          } else if (forCall && callModeRef.current && !pendingProposalRef.current) {
-            handleCallSilenceRecovery();
+          const runSpoken = mergeCallSentenceTranscript(finalTranscript, latestTranscript);
+          if (!forCall) {
+            clearSentenceSilenceTimer();
+            if (runSpoken) {
+              callSilenceStreakRef.current = 0;
+              setLiveTranscript(runSpoken);
+              void askXonaRef.current(runSpoken, 'voice', { fromCall: false });
+            }
+            return;
+          }
+
+          // Call Mode: accumulate partial/final segments and WAIT 1.8s silence + final before replying
+          const merged = mergeCallSentenceTranscript(callTurnBufferRef.current, runSpoken);
+          if (runSpoken) {
+            if (finalTranscript.trim()) callTurnHasFinalRef.current = true;
+            callTurnBufferRef.current = merged;
+          }
+
+          if (!merged) {
+            clearSentenceSilenceTimer();
+            if (callModeRef.current && !pendingProposalRef.current) {
+              handleCallSilenceRecovery();
+            }
+            return;
+          }
+
+          const elapsedSinceSpeech = callTurnLastResultAtRef.current
+            ? Date.now() - callTurnLastResultAtRef.current
+            : XONA_CALL_SENTENCE_SILENCE_MS;
+
+          if (
+            silenceFlushRequested ||
+            (callTurnHasFinalRef.current && elapsedSinceSpeech >= XONA_CALL_SENTENCE_SILENCE_MS)
+          ) {
+            submitAccumulatedCallSentence(merged);
+            return;
+          }
+
+          // Mobile WebView/Chrome ended early mid-sentence (< 1.8s silence): keep accumulating & resume mic!
+          if (callModeRef.current && !pendingProposalRef.current && !callIdleEndingRef.current) {
+            callTurnBufferRef.current = merged;
+            setLiveTranscript(merged);
+            setCallPhase('listening');
+            const remainingWait = Math.max(350, XONA_CALL_SENTENCE_SILENCE_MS - elapsedSinceSpeech);
+            armSentenceSilenceFlush(remainingWait);
+            restartTimerRef.current = window.setTimeout(() => {
+              if (
+                callModeRef.current &&
+                !pendingProposalRef.current &&
+                !callIdleEndingRef.current &&
+                callTurnBufferRef.current
+              ) {
+                startRecognition(true, voiceLangFallbackRef.current, true);
+              }
+            }, 90);
           }
         };
 
@@ -1323,6 +1483,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     },
     [
       clearRestartTimer,
+      clearSentenceSilenceTimer,
       currentGuide.id,
       data.isDemoMode,
       sessionReplyLang,
@@ -1754,13 +1915,17 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   const handleExitCallMode = useCallback(() => {
     callIdleEndingRef.current = false;
     clearCallIdleTimer();
+    clearSentenceSilenceTimer();
+    callTurnBufferRef.current = '';
+    callTurnLastResultAtRef.current = 0;
+    callTurnHasFinalRef.current = false;
     callModeRef.current = false;
     stopListening(true);
     stopSpeaking();
     setLiveTranscript('');
     setCallPhase('idle');
     setViewMode('chat');
-  }, [clearCallIdleTimer, stopListening, stopSpeaking]);
+  }, [clearCallIdleTimer, clearSentenceSilenceTimer, stopListening, stopSpeaking]);
 
   // Arms or resets the 2.5-minute idle timer while Call Mode is active.
   // If no speech/response arrives within 2.5 minutes, জোনা speaks a polite goodbye and returns to chat.
@@ -3334,7 +3499,9 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           } catch {
             // Fall back to safe Bangla reply below
           }
-          out = regenerated || buildXonaBanglaFallback(question, activeTab, moreSubView);
+          out =
+            regenerated ||
+            buildXonaBanglaFallback(question, activeTab, moreSubView, activeSubTabs, panelContext);
         }
         return coerceShortXonaReply(sanitizeXonaWorkerReply(out, replyLang), detailed);
       };
@@ -3446,111 +3613,118 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
 
       try {
         let workerAnswered = false;
-        try {
-          const token = await auth.currentUser?.getIdToken().catch(() => null);
-          const headers: Record<string, string> = token
-            ? { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }
-            : { 'Content-Type': 'application/json' };
-          const proxyResult = await fetchWithXonaRetry({
-            url: '/api/xona/chat',
-            init: { method: 'POST', headers },
-            getBodyForAttempt: (_attempt, model) =>
-              JSON.stringify({
-                question: questionForWorker,
-                message: questionForWorker,
-                activeTab,
-                moreSubView,
-                subTabs: activeSubTabs,
-                panelContext,
-                tabContext,
-                workerVersion: 3,
-                lang: replyLang,
-                strictBangla: replyLang === 'bn',
-                maxTokens,
-                max_output_tokens: maxTokens,
-                inputType,
-                eventId,
-                skipLocalGuide: true,
-                stream: true,
-                history: sessionHistory,
-                userSummary,
-                systemPrompt,
-                model,
-                fallbackModel: XONA_FALLBACK_MODEL,
-              }),
-            signal: controller.signal,
-            maxRetries: XONA_FAST_MAX_RETRIES,
-            timeoutMs: XONA_FAST_CHAT_TIMEOUT_MS,
-          });
-          const resp = proxyResult.response;
-          if (resp) {
-            const liveText = await tryConsumeLiveStream(resp);
-            if (liveText) {
-              workerAnswered = true;
-              const checkedLive = await ensureBanglaReply(liveText);
-              if (checkedLive !== liveText) {
-                stopSpeaking();
-                messagesRef.current = messagesRef.current.map((m) =>
-                  m.id === assistantMsgId ? { ...m, text: checkedLive, isStreaming: false } : m
-                );
-                setMessages((prev) =>
-                  prev.map((m) =>
-                    m.id === assistantMsgId ? { ...m, text: checkedLive, isStreaming: false } : m
-                  )
-                );
-                if (fromCall && callModeRef.current) {
-                  setLastCallReply({
-                    id: assistantMsgId,
-                    text: checkedLive,
-                    replyLang,
-                    navTarget: optionalNavTarget,
-                    isStreaming: false,
-                  });
-                }
-                if (autoSpeakRef.current) {
-                  speakText(assistantMsgId, checkedLive, replyLang, () => {
-                    if (fromCall) maybeResumeCallListen();
-                  });
-                } else if (fromCall) {
-                  maybeResumeCallListen();
-                }
-              }
-              replyText = checkedLive;
-              isUnknown = false;
-              outcome = 'success';
-              incrementDailyWorkerCount(userId);
-              writeXonaGuideCache(cacheKey, replyText);
-              clearMatchingQueued();
-            } else if (!streamStoppedRef.current) {
-              const ct = (resp.headers.get('content-type') || '').toLowerCase();
-              if (ct.includes('application/json')) {
-                const resData = await resp.json().catch(() => ({}));
-                const candidate = typeof resData.reply === 'string' ? resData.reply.trim() : '';
-                if (
-                  resp.ok &&
-                  resData.ok &&
-                  resData.source === 'external_xona' &&
-                  candidate &&
-                  !isXonaNavStubReply(candidate)
-                ) {
+        if (!chatProxySpaFallbackRef.current) {
+          try {
+            const token = await auth.currentUser?.getIdToken().catch(() => null);
+            const headers: Record<string, string> = token
+              ? { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }
+              : { 'Content-Type': 'application/json' };
+            const proxyResult = await fetchWithXonaRetry({
+              url: '/api/xona/chat',
+              init: { method: 'POST', headers },
+              getBodyForAttempt: (_attempt, model) =>
+                JSON.stringify({
+                  question: questionForWorker,
+                  message: questionForWorker,
+                  activeTab,
+                  moreSubView,
+                  subTabs: activeSubTabs,
+                  panelContext,
+                  tabContext,
+                  workerVersion: 3,
+                  lang: replyLang,
+                  strictBangla: replyLang === 'bn',
+                  maxTokens,
+                  max_output_tokens: maxTokens,
+                  inputType,
+                  eventId,
+                  skipLocalGuide: true,
+                  stream: true,
+                  history: sessionHistory,
+                  userSummary,
+                  systemPrompt,
+                  model,
+                  fallbackModel: XONA_FALLBACK_MODEL,
+                }),
+              signal: controller.signal,
+              maxRetries: XONA_CLIENT_ANSWER_RETRIES,
+              retryDelaysMs: XONA_CLIENT_RETRY_DELAYS_MS,
+            });
+            const resp = proxyResult.response;
+            if (resp) {
+              const ctRaw = (resp.headers.get('content-type') || '').toLowerCase();
+              if (ctRaw.includes('text/html')) {
+                chatProxySpaFallbackRef.current = true;
+              } else {
+                const liveText = await tryConsumeLiveStream(resp);
+                if (liveText) {
                   workerAnswered = true;
-                  replyText = await ensureBanglaReply(candidate);
+                  const checkedLive = await ensureBanglaReply(liveText);
+                  if (checkedLive !== liveText) {
+                    stopSpeaking();
+                    messagesRef.current = messagesRef.current.map((m) =>
+                      m.id === assistantMsgId ? { ...m, text: checkedLive, isStreaming: false } : m
+                    );
+                    setMessages((prev) =>
+                      prev.map((m) =>
+                        m.id === assistantMsgId ? { ...m, text: checkedLive, isStreaming: false } : m
+                      )
+                    );
+                    if (fromCall && callModeRef.current) {
+                      setLastCallReply({
+                        id: assistantMsgId,
+                        text: checkedLive,
+                        replyLang,
+                        navTarget: optionalNavTarget,
+                        isStreaming: false,
+                      });
+                    }
+                    if (autoSpeakRef.current) {
+                      speakText(assistantMsgId, checkedLive, replyLang, () => {
+                        if (fromCall) maybeResumeCallListen();
+                      });
+                    } else if (fromCall) {
+                      maybeResumeCallListen();
+                    }
+                  }
+                  replyText = checkedLive;
                   isUnknown = false;
                   outcome = 'success';
                   incrementDailyWorkerCount(userId);
                   writeXonaGuideCache(cacheKey, replyText);
                   clearMatchingQueued();
-                } else if (resData.source === 'worker_error') {
-                  proxyReturnedWorkerError = true;
+                } else if (!streamStoppedRef.current) {
+                  const ct = (resp.headers.get('content-type') || '').toLowerCase();
+                  if (ct.includes('application/json')) {
+                    const resData = await resp.json().catch(() => ({}));
+                    const candidate = typeof resData.reply === 'string' ? resData.reply.trim() : '';
+                    if (
+                      resp.ok &&
+                      resData.ok &&
+                      resData.source === 'external_xona' &&
+                      candidate &&
+                      !isXonaNavStubReply(candidate)
+                    ) {
+                      workerAnswered = true;
+                      replyText = await ensureBanglaReply(candidate);
+                      isUnknown = false;
+                      outcome = 'success';
+                      incrementDailyWorkerCount(userId);
+                      writeXonaGuideCache(cacheKey, replyText);
+                      clearMatchingQueued();
+                    } else if (resData.source === 'worker_error') {
+                      proxyReturnedWorkerError = true;
+                    }
+                  }
                 }
               }
             }
+          } catch {
+            // Proxy unreachable or aborted
           }
-        } catch {
-          // Proxy unreachable or aborted
         }
 
-        // Only call direct Worker when Express proxy itself was unreachable (not after proxy already retried 2x)
+        // Only call direct Worker when Express proxy itself was unreachable (not after proxy already tried)
         if (!workerAnswered && !proxyReturnedWorkerError && !streamStoppedRef.current) {
           try {
             const workerRes = await fetchWithXonaRetry({
@@ -3583,7 +3757,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                   fallbackModel: XONA_FALLBACK_MODEL,
                 }),
               signal: controller.signal,
-              maxRetries: XONA_FAST_MAX_RETRIES,
+              maxRetries: XONA_CLIENT_ANSWER_RETRIES,
+              retryDelaysMs: XONA_CLIENT_RETRY_DELAYS_MS,
               timeoutMs: XONA_WORKER_FAST_TIMEOUT_MS,
             });
             const workerResp = workerRes.response;
@@ -3650,7 +3825,13 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
 
         if (!workerAnswered) {
           if (isReplyBn) {
-            replyText = buildXonaBanglaFallback(question, activeTab, moreSubView);
+            replyText = buildXonaBanglaFallback(
+              question,
+              activeTab,
+              moreSubView,
+              activeSubTabs,
+              panelContext
+            );
             isUnknown = false;
             outcome = 'success';
           } else {
@@ -3662,7 +3843,13 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       } catch {
         if (controller.signal.aborted || streamStoppedRef.current) return;
         if (isReplyBn) {
-          replyText = buildXonaBanglaFallback(question, activeTab, moreSubView);
+          replyText = buildXonaBanglaFallback(
+            question,
+            activeTab,
+            moreSubView,
+            activeSubTabs,
+            panelContext
+          );
           isUnknown = false;
           outcome = 'success';
         } else {

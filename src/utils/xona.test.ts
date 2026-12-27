@@ -58,6 +58,10 @@ import {
   readXonaAdminDeviceVoice,
   readXonaHiddenPreference,
   readXonaQueue,
+  XONA_CALL_SENTENCE_SILENCE_MS,
+  XONA_CLIENT_ANSWER_RETRIES,
+  XONA_CLIENT_RETRY_DELAYS_MS,
+  mergeCallSentenceTranscript,
   readXonaVoicePrefs,
   removeXonaQueuedMessage,
   resolveActiveXonaGuide,
@@ -70,6 +74,7 @@ import {
   writeXonaHiddenPreference,
   writeXonaVoicePrefs,
   type XonaConversationTurn,
+  type XonaPanelContext,
 } from './xonaGuide.ts';
 import {
   XONA_SOURCE_BADGE_BN,
@@ -1750,10 +1755,8 @@ test('Prompt 75: Bangla-first default always, normal duty/small talk, and automa
       retryDelaysMs: [1, 1],
     });
     assert.equal(hasBengaliScript(safeFallbackRes.reply), true);
-    assert.equal(
-      safeFallbackRes.reply.includes('দুঃখিত') || safeFallbackRes.reply.includes('উত্তরটা'),
-      true
-    );
+    assert.equal(isEnglishReplyToBanglaInput(safeFallbackRes.reply, 'bn'), false);
+    assert.ok(!/দুঃখিত.*উত্তরটা? আনা যায়নি/.test(safeFallbackRes.reply));
     assert.ok(hasBengaliScript(buildXonaBanglaFallback('টেস্ট', 'dashboard')));
   } finally {
     globalThis.fetch = originalFetch;
@@ -2046,11 +2049,11 @@ test('Prompt 79: fast reply constants, 6-turn history cap, zero retry loop, cach
     ['গার্মেন্টসে ছুটির দিনে কাজ করলে কীভাবে হিসাব হয়?', /ছুটির দিনে/],
     ['ওভারটাইম হিসাব কীভাবে করবো?', /ওভারটাইম|দ্বিগুণ/],
     ['আজ বাজারের খরচ কীভাবে রাখবো?', /পাতায়|বিস্তারিত|উত্তরটা/],
-    ['সাধারণ একটি প্রশ্ন করছি', /দুঃখিত|উত্তরটা/],
+    ['সাধারণ একটি প্রশ্ন করছি', /শুনছি|জিজ্ঞেস|হাজিরা|ওভারটাইম|খরচ/],
   ] as const) {
     const fb = buildXonaBanglaFallback(q, 'dashboard');
     assert.match(fb, expectedRe);
-    assert.ok(!/সার্ভার সাড়া দিচ্ছে না|আবার চেষ্টা করুন/.test(fb));
+    assert.ok(!/সার্ভার সাড়া দিচ্ছে না|আবার চেষ্টা করুন|দুঃখিত.*উত্তরটা? আনা যায়নি/.test(fb));
   }
 
   // 5. Widget & server wiring: cache-first lookup, keep-warm ping, 6-turn history, SSE streaming, no retry banner
@@ -2059,7 +2062,7 @@ test('Prompt 79: fast reply constants, 6-turn history cap, zero retry loop, cach
   assert.ok(widgetSrc.includes('pingXonaKeepWarmHealth()'));
   assert.ok(widgetSrc.includes('const cachedFreeReply = readXonaGuideCache(cacheKey);'));
   assert.ok(widgetSrc.includes('.slice(-XONA_MAX_HISTORY_TURNS)'));
-  assert.ok(widgetSrc.includes('maxRetries: XONA_FAST_MAX_RETRIES'));
+  assert.ok(widgetSrc.includes('maxRetries: XONA_CLIENT_ANSWER_RETRIES'));
   assert.ok(!widgetSrc.includes('onRetry: onRetryNotice'));
   assert.ok(serverSrc.includes("req.query.warm"));
   assert.ok(serverSrc.includes('text/event-stream'));
@@ -4206,9 +4209,246 @@ test('Prompt 100: direct <audio> blob URL playback on user tap unlock (zero Audi
     else (globalThis as { SpeechSynthesisUtterance: unknown }).SpeechSynthesisUtterance = origUtterance;
   }
 });
+test('Prompt 101: Call Mode 1.8s full-sentence accumulation (no 2-3 word cutoff), silent 2x answer retry, grounded Bangla answer without sorry error, and Worker TTS response Admin log', async () => {
+  const {
+    clearXonaTtsAdminLogs,
+    clearXonaTtsCaches,
+    fetchXonaTtsAudio,
+    getXonaTtsAdminLogs,
+    playXonaSpeechWithFallback,
+    resetXonaAudioPlaybackForTest,
+    unlockXonaAudioForGesture,
+  } = await import('./xonaTts');
 
+  // 1. Long Call Mode full sentence: 1.8s silence + continuous + multi-clause merge without 2-3 word cutoff
+  assert.equal(XONA_CALL_SENTENCE_SILENCE_MS, 1800);
+  let buffered = '';
+  // Simulate Android Chrome sending 2-3 word interim, early restart, then rest of long sentence
+  buffered = mergeCallSentenceTranscript(buffered, 'জোনা আমার');
+  buffered = mergeCallSentenceTranscript(buffered, 'জোনা আমার এই মাসের');
+  buffered = mergeCallSentenceTranscript(buffered, 'এই মাসের সাবস্ক্রিপশন ফি কত টাকা হবে আর বিকাশে পেমেন্ট করব কীভাবে?');
+  assert.equal(
+    buffered,
+    'জোনা আমার এই মাসের সাবস্ক্রিপশন ফি কত টাকা হবে আর বিকাশে পেমেন্ট করব কীভাবে?',
+    'Long multi-clause speech must merge cleanly without cutting off after 2-3 words or duplicating tail overlap'
+  );
 
+  const widgetSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/XonaAssistantWidget.tsx'), 'utf8');
+  assert.ok(widgetSrc.includes('rec.continuous = forCall;'), 'Call Mode must use continuous recognition');
+  assert.ok(
+    widgetSrc.includes('armSentenceSilenceFlush(XONA_CALL_SENTENCE_SILENCE_MS)'),
+    'Call Mode must wait 1.8s silence after final/interim before flushing'
+  );
+  assert.ok(
+    widgetSrc.includes('startRecognition(true, voiceLangFallbackRef.current, true)'),
+    'Early mobile onend mid-sentence must preserve buffer and resume mic instead of cutting off'
+  );
 
+  // 2. Silent 2x retry for answer fetch (attempt 1=502, attempt 2=502, attempt 3=200) with zero retry UI text
+  assert.equal(XONA_CLIENT_ANSWER_RETRIES, 2);
+  assert.deepEqual([...XONA_CLIENT_RETRY_DELAYS_MS], [250, 500]);
+  const origFetch = globalThis.fetch;
+  let chatHits = 0;
+  let retryNoticeCalled = false;
+  try {
+    globalThis.fetch = (async () => {
+      chatHits += 1;
+      if (chatHits <= 2) {
+        return new Response(JSON.stringify({ error: 'busy' }), {
+          status: 502,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          reply: 'আপনার সাবস্ক্রিপশন প্যানেলে মাসিক ও বার্ষিক প্ল্যানের লাইভ মূল্য দেখানো আছে।',
+          lang: 'bn',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }) as typeof fetch;
 
+    const retryRes = await fetchWithXonaRetry({
+      url: 'https://worker.example/xona/chat',
+      init: {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      },
+      getBodyForAttempt: () => JSON.stringify({ question: 'সাবস্ক্রিপশন ফি কত?' }),
+      timeoutMs: 4000,
+      maxRetries: XONA_CLIENT_ANSWER_RETRIES,
+      retryDelaysMs: XONA_CLIENT_RETRY_DELAYS_MS,
+      onRetry: () => {
+        retryNoticeCalled = true;
+      },
+    });
+    assert.equal(chatHits, 3, 'Answer fetch must silently retry 2x before failing');
+    assert.equal(retryNoticeCalled, true);
+    assert.equal(retryRes.response?.ok, true);
+    assert.ok(widgetSrc.includes('maxRetries: XONA_CLIENT_ANSWER_RETRIES'));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 
+  // 3. Normal & subscription questions NEVER show "দুঃখিত, এই মুহূর্তে উত্তরটা আনা যায়নি"
+  const subPanelContext: XonaPanelContext = {
+    activeTab: 'more',
+    moreSubView: 'subscriptions',
+    isSubscriptionSystemEnabled: true,
+    isSubscriptionFormVisible: true,
+    subscriptionPlans: [
+      { id: 'monthly', nameBn: 'মাসিক প্রো', nameEn: 'Monthly Pro', priceBDT: 100, billingDuration: '৩০ দিন', durationDays: 30 },
+      { id: 'half_yearly', nameBn: '৬ মাসের প্রো', nameEn: '6-Month Pro', priceBDT: 500, billingDuration: '১৮০ দিন', durationDays: 180 },
+      { id: 'yearly', nameBn: 'বার্ষিক প্রো', nameEn: 'Yearly Pro', priceBDT: 900, billingDuration: '৩৬৫ দিন', durationDays: 365 },
+    ],
+  };
+  const subFallback1 = buildXonaBanglaFallback(
+    'সাবস্ক্রিপশনে কি টাকা লাগবে নাকি ফ্রি?',
+    'more',
+    'subscriptions',
+    undefined,
+    subPanelContext
+  );
+  assert.match(subFallback1, /১০০|৫০০|৯০০|টাকা|প্ল্যান/);
+  assert.ok(!/দুঃখিত.*উত্তরটা? আনা যায়নি/.test(subFallback1));
 
+  const subFallback2 = buildXonaBanglaFallback(
+    'সাবস্ক্রিপশন ফি কত?',
+    'more',
+    'subscriptions',
+    undefined,
+    subPanelContext
+  );
+  assert.match(subFallback2, /১০০|৫০০|৯০০/);
+  assert.ok(!/দুঃখিত.*উত্তরটা? আনা যায়নি/.test(subFallback2));
+
+  const normalFallback = buildXonaBanglaFallback(
+    'হ্যালো জোনা আজকের কাজ ও হিসাব নিয়ে একটা সাধারণ প্রশ্ন বলছি',
+    'dashboard'
+  );
+  assert.match(normalFallback, /শুনছি|হাজিরা|ওভারটাইম|খরচ/);
+  assert.ok(!/দুঃখিত|উত্তরটা? আনা যায়নি/.test(normalFallback));
+
+  // 4. Worker TTS response status/keys recorded in Admin log + Call reply audible direct <audio> blob
+  resetXonaAudioPlaybackForTest();
+  clearXonaTtsCaches();
+  clearXonaTtsAdminLogs();
+
+  const origWindow = (globalThis as { window?: unknown }).window;
+  const origAudio = (globalThis as { Audio?: unknown }).Audio;
+  const origUrl = (globalThis as { URL?: unknown }).URL;
+  const origUtterance = (globalThis as { SpeechSynthesisUtterance?: unknown }).SpeechSynthesisUtterance;
+
+  try {
+    const playedSrcs: string[] = [];
+    class FakeAudio {
+      muted = false;
+      volume = 1;
+      playbackRate = 1;
+      preload = '';
+      duration = 1.1;
+      currentTime = 0;
+      private _src = '';
+      onended: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onplaying: (() => void) | null = null;
+      setAttribute() {}
+      pause() {}
+      removeAttribute() {}
+      set src(v: string) {
+        this._src = v;
+      }
+      get src() {
+        return this._src;
+      }
+      play() {
+        playedSrcs.push(this._src);
+        queueMicrotask(() => {
+          this.onplaying?.();
+          this.currentTime = 1.1;
+          this.onended?.();
+        });
+        return Promise.resolve();
+      }
+    }
+    const BaseURL = origUrl as typeof URL;
+    class FakeURL extends BaseURL {
+      static createObjectURL() {
+        return 'blob:call-reply-wav';
+      }
+      static revokeObjectURL() {}
+    }
+    (globalThis as { Audio: unknown }).Audio = FakeAudio;
+    (globalThis as { URL: unknown }).URL = FakeURL;
+    (globalThis as { window: unknown }).window = {
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+      speechSynthesis: {
+        speaking: false,
+        pending: false,
+        paused: false,
+        resume() {},
+        cancel() {},
+        getVoices: () => [],
+      },
+    };
+
+    unlockXonaAudioForGesture();
+    const pcmB64 = Buffer.from(new Uint8Array(2048).fill(7)).toString('base64');
+    const okWorkerFetch = (async () =>
+      new Response(JSON.stringify({ audio: pcmB64, mime: 'audio/L16;codec=pcm;rate=24000' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch;
+
+    const callSpeakRes = await playXonaSpeechWithFallback({
+      text: 'আপনার সাবস্ক্রিপশনে মাসিক ১০০ টাকার প্ল্যান রয়েছে।',
+      lang: 'bn',
+      bypassWorkerCooldown: true,
+      fetchImpl: okWorkerFetch,
+    });
+    assert.equal(callSpeakRes.ok, true);
+    assert.equal(callSpeakRes.used, 'worker');
+    assert.ok(playedSrcs.includes('blob:call-reply-wav'));
+
+    // Check malformed non-audio Worker JSON logs exact keys into Admin TTS log
+    clearXonaTtsCaches();
+    const badWorkerFetch = (async () =>
+      new Response(JSON.stringify({ error: 'tts_quota', model: 'gemini-tts' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch;
+    await fetchXonaTtsAudio({
+      text: 'অ্যাডমিন লগ চেক',
+      lang: 'bn',
+      bypassWorkerCooldown: true,
+      fetchImpl: badWorkerFetch,
+    });
+
+    const adminLogs = getXonaTtsAdminLogs();
+    assert.ok(
+      adminLogs.some(
+        (l) => l.stage === 'worker' && l.status === 200 && /ok audio\/wav/.test(l.reason)
+      ),
+      'Worker 200 audio response must be logged in Admin log'
+    );
+    assert.ok(
+      adminLogs.some(
+        (l) => l.stage === 'worker' && l.status === 200 && /keys:error,model/.test(l.reason)
+      ),
+      'Malformed Worker JSON response must log exact keys in Admin log'
+    );
+  } finally {
+    resetXonaAudioPlaybackForTest();
+    if (origWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window: unknown }).window = origWindow;
+    if (origAudio === undefined) delete (globalThis as { Audio?: unknown }).Audio;
+    else (globalThis as { Audio: unknown }).Audio = origAudio;
+    if (origUrl === undefined) delete (globalThis as { URL?: unknown }).URL;
+    else (globalThis as { URL: unknown }).URL = origUrl;
+    if (origUtterance === undefined) delete (globalThis as { SpeechSynthesisUtterance?: unknown }).SpeechSynthesisUtterance;
+    else (globalThis as { SpeechSynthesisUtterance: unknown }).SpeechSynthesisUtterance = origUtterance;
+  }
+});

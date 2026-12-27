@@ -981,6 +981,11 @@ export async function fetchXonaTtsAudio(params: {
           if (decoded) {
             directWorkerTtsCooldownUntil = 0;
             saveCachedAudio(cacheKey, spokenText, decoded);
+            recordXonaTtsAdminStatus(
+              'worker',
+              resp.status,
+              `ok ${decoded.mimeType} (${decoded.bytes.byteLength}B)`
+            );
             return {
               ok: true,
               bytes: decoded.bytes,
@@ -989,21 +994,51 @@ export async function fetchXonaTtsAudio(params: {
               spokenText,
             };
           }
-          // Inspect non-audio JSON gracefully without exposing raw text to user UI
+          // Inspect non-audio JSON keys/error gracefully without exposing raw text to user UI
           let reasonSlug = 'invalid_audio_payload';
+          let diagDetail = '';
           try {
-            const parsedErr = (await resp.json()) as { error?: unknown; ok?: unknown };
-            if (parsedErr && (typeof parsedErr.error === 'string' || parsedErr.ok === false)) {
-              reasonSlug = 'worker_error_json';
+            const parsedErr = (await resp.json()) as Record<string, unknown>;
+            if (parsedErr && typeof parsedErr === 'object') {
+              const keys = Object.keys(parsedErr).slice(0, 5).join(',');
+              if (typeof parsedErr.error === 'string' && parsedErr.error.trim()) {
+                reasonSlug = 'worker_error_json';
+                diagDetail = `keys:${keys} (${parsedErr.error.trim().slice(0, 48)})`;
+              } else if (parsedErr.ok === false) {
+                reasonSlug = 'worker_error_json';
+                diagDetail = keys ? `keys:${keys}` : '';
+              } else if (keys) {
+                diagDetail = `keys:${keys}`;
+              }
             }
           } catch {
             // ignore non-JSON
           }
-          recordXonaTtsAdminStatus('worker', resp.status, reasonSlug);
+          recordXonaTtsAdminStatus(
+            'worker',
+            resp.status,
+            diagDetail ? `${reasonSlug} [${diagDetail}]` : reasonSlug
+          );
           lastDetailReason = reasonSlug;
           directWorkerTtsCooldownUntil = Date.now() + 60_000;
         } else {
-          recordXonaTtsAdminStatus('worker', resp.status, `worker_http_${resp.status}`);
+          let errSnippet = '';
+          try {
+            const ctErr = (resp.headers.get('content-type') || '').toLowerCase();
+            if (ctErr.includes('application/json')) {
+              const parsedErr = (await resp.json()) as { error?: unknown; detail?: unknown };
+              const rawMsg =
+                typeof parsedErr?.detail === 'string' && parsedErr.detail.trim()
+                  ? parsedErr.detail.trim()
+                  : typeof parsedErr?.error === 'string'
+                  ? parsedErr.error.trim()
+                  : '';
+              if (rawMsg) errSnippet = `: ${rawMsg.slice(0, 64)}`;
+            }
+          } catch {
+            // ignore error body read failure
+          }
+          recordXonaTtsAdminStatus('worker', resp.status, `worker_http_${resp.status}${errSnippet}`);
           lastDetailReason = `worker_http_${resp.status}`;
           if (
             resp.status === 404 ||
@@ -1020,7 +1055,11 @@ export async function fetchXonaTtsAudio(params: {
         if (effectiveSignal?.aborted) {
           return { ok: false, aborted: true, reason: 'aborted', detailReason: 'aborted', spokenText };
         }
-        lastDetailReason = linked.didTimeout() ? 'worker_timeout' : 'network_or_cors';
+        const didTimeOut = linked.didTimeout();
+        lastDetailReason = didTimeOut ? 'worker_timeout' : 'network_or_cors';
+        if (didTimeOut) {
+          directWorkerTtsCooldownUntil = Date.now() + 30_000;
+        }
         recordXonaTtsAdminStatus('worker', 'network', lastDetailReason);
       } finally {
         linked.cleanup();
@@ -1768,13 +1807,13 @@ export async function playXonaSpeechWithFallback(params: {
     isOnline: params.isOnline,
     bypassWorkerCooldown: params.bypassWorkerCooldown,
   });
-  // Only run transient retry for brief network/timeout glitches (NOT HTTP 502 / static SPA fallback so device speech runs immediately)
+  // Retry once on brief network glitch (skip slow retry on timeout/502/SPA fallback so Call Mode speaks fast)
   if (
     !fetchedBn.ok &&
     !fetchedBn.aborted &&
     fetchedBn.reason === 'unavailable' &&
     !serverTtsSpaFallback &&
-    (fetchedBn.detailReason === 'worker_timeout' || fetchedBn.detailReason === 'network_or_cors') &&
+    fetchedBn.detailReason === 'network_or_cors' &&
     !params.signal?.aborted
   ) {
     await new Promise((resolve) => setTimeout(resolve, 250));
@@ -1805,6 +1844,7 @@ export async function playXonaSpeechWithFallback(params: {
       return { ok: false, aborted: true, used: fetchedBn.source, spokenText, reason: 'aborted' };
     }
     if (played.ok) {
+      recordXonaTtsAdminStatus('playback', 'ok', `${fetchedBn.source} <audio> (${fetchedBn.bytes.byteLength}B)`);
       return { ok: true, used: fetchedBn.source, spokenText };
     }
     failureReason = played.reason || 'playback_error';

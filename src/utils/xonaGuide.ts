@@ -128,11 +128,13 @@ export const XONA_WORKER_MODELS = [XONA_PRIMARY_MODEL, XONA_FALLBACK_MODEL] as c
 export const XONA_DEFAULT_MAX_RETRIES = 2;
 export const XONA_DEFAULT_RETRY_DELAYS_MS = [450, 900] as const;
 
-// Prompt 79 fast-chat runtime tuning (no slow retry loops during live chat)
+// Prompt 79 fast-chat runtime tuning (server hedge skips slow loops; client retries silently 2x)
 export const XONA_MAX_HISTORY_TURNS = 6;
 export const XONA_FAST_CHAT_TIMEOUT_MS = 8000;
 export const XONA_WORKER_FAST_TIMEOUT_MS = 3500;
 export const XONA_FAST_MAX_RETRIES = 0;
+export const XONA_CLIENT_ANSWER_RETRIES = 2;
+export const XONA_CLIENT_RETRY_DELAYS_MS = [250, 500] as const;
 
 export const XONA_DAILY_LIMIT_REPLY_BN =
   'আজকের জন্য আপনার জোনা প্রশ্ন সীমা (২৫টি) শেষ হয়েছে। আগামীকাল আবার নতুন প্রশ্ন করতে পারবেন। তবে অ্যাপের কুইক গাইড ও হিসাব-সংরক্ষণের কমান্ড এখনো ব্যবহার করতে পারবেন!';
@@ -1043,10 +1045,10 @@ export function answerXonaFromInAppGuide(params: {
 
   // Live Subscription price / plan / duration lookup (on Subscription panel OR mentioning subscription/plan explicitly)
   const asksSubMoneyOrPlan =
-    /(কত\s*টাকা|টাকা\s*কত|দাম\s*কত|মূল্য\s*কত|ফি\s*কত|কত\s*দিন|মেয়াদ|মেয়াদ|কোন\s*প্ল্যান|প্ল্যান\s*(?:কী|কি|কয়টা|কত)|প্যাকেজ|price|cost|how\s*much|duration|validity|plans?)/i.test(
+    /(কত\s*টাকা|টাকা\s*কত|দাম\s*কত|মূল্য\s*কত|ফি\s*কত|কত\s*দিন|মেয়াদ|মেয়াদ|কোন\s*প্ল্যান|প্ল্যান\s*(?:কী|কি|কয়টা|কত)|প্যাকেজ|টাকা\s*লাগবে|টাকা\s*দিতে\s*হবে|ফ্রি\s*নাকি|price|cost|how\s*much|duration|validity|plans?)/i.test(
       q
     ) ||
-    /(?:সাবস্ক্রিপশন|প্ল্যান|প্যাকেজ|subscription|plan|vip|pro).*(?:কত|দাম|মেয়াদ|মেয়াদ|ফ্রি|price|cost)/i.test(
+    /(?:সাবস্ক্রিপশন|প্ল্যান|প্যাকেজ|subscription|plan|vip|pro).*(?:কত|দাম|মেয়াদ|মেয়াদ|ফ্রি|সুবিধা|পেমেন্ট|নিব|কিনব|লাগবে|price|cost|benefit)/i.test(
       q
     ) ||
     (activeGuide.id === 'subscriptions' &&
@@ -1240,8 +1242,13 @@ export function answerXonaFromInAppGuide(params: {
   for (const guide of XONA_TAB_GUIDES) {
     let score = 0;
     for (const kw of guide.keywords) {
-      if (q.includes(kw.toLowerCase())) {
-        score += kw.length >= 4 ? 2 : 1;
+      const lowKw = kw.toLowerCase();
+      const matched =
+        lowKw.length <= 3 && !/\s/.test(lowKw)
+          ? new RegExp(`(?:^|[\\s,।!?.;:\\-—/])${lowKw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(q)
+          : q.includes(lowKw);
+      if (matched) {
+        score += lowKw.length >= 4 ? 2 : 1;
       }
     }
     if (score > bestScore) {
@@ -3251,21 +3258,58 @@ export function coerceShortXonaReply(reply: string, detailed = false): string {
 export function buildXonaBanglaFallback(
   question: string,
   activeTab: string,
-  moreSubView?: string
+  moreSubView?: string,
+  subTabs?: XonaActiveSubTabs,
+  panelContext?: XonaPanelContext
 ): string {
-  const guide = resolveActiveXonaGuide(moreSubView || activeTab);
+  const guide = resolveActiveXonaGuide(activeTab, moreSubView, subTabs || panelContext?.subTabs);
   const q = String(question || '').trim().toLowerCase();
+
+  // 1) Try full in-app knowledge/tab/subscription guide first (covers law, subscription, sub-tabs, TrxID, badge)
+  const guided = answerXonaFromInAppGuide({
+    question,
+    activeTab,
+    moreSubView,
+    subTabs: subTabs || panelContext?.subTabs,
+    panelContext,
+    lang: 'bn',
+  });
+  if (!guided.isUnknown && guided.reply.trim()) {
+    return guided.reply;
+  }
+
+  // 2) Try warm natural conversation / follow-up brain with active panel context
+  const natural = buildXonaNaturalConversationReply({
+    message: question,
+    history: [],
+    activeTab,
+    moreSubView,
+    subTabs: subTabs || panelContext?.subTabs,
+    panelContext,
+    replyLang: 'bn',
+  });
+  if (natural?.handled && natural.reply.trim()) {
+    return natural.reply;
+  }
 
   if (/(ছুটির\s*দিন|শুক্রবার|সাপ্তাহিক\s*ছুটি|holiday|friday)/.test(q)) {
     return 'বাংলাদেশ শ্রম আইন অনুযায়ী সপ্তাহে ১ দিন পূর্ণ সাপ্তাহিক ছুটি প্রাপ্য (সাধারণত শুক্রবার)। ছুটির দিনে কাজ করলে সাধারণত বিকল্প ছুটি বা দ্বিগুণ হারের মজুরি প্রযোজ্য হয় — নিশ্চিত হতে আপনার নিয়োগপত্র বা এইচআর থেকে জেনে নিন।';
   }
-  if (isOvertimeDoubleRateLawQuestion(q) || (/(ওভারটাইম|ওটি|overtime|\bot\b)/.test(q) && /(আইন|নিয়ম|নিয়ম|রেট|হার|সূত্র|গুণ|কত|rate|law|rule|formula)/.test(q))) {
+  if (
+    isOvertimeDoubleRateLawQuestion(q) ||
+    (/(ওভারটাইম|ওটি|overtime|\bot\b)/.test(q) &&
+      /(আইন|নিয়ম|নিয়ম|রেট|হার|সূত্র|গুণ|কত|rate|law|rule|formula)/.test(q))
+  ) {
     return XONA_OT_RATE_HARDCODED_ANSWER_BN;
   }
-  if (/(কীভাবে|কিভাবে|কী\s*করে|কি\s*করে|শেখাও|শিখাও|বুঝাও|গাইড|ট্যাব\s*ব্যবহার|কী\s*কাজ)/.test(q)) {
+  if (
+    /(কীভাবে|কিভাবে|কী\s*করে|কি\s*করে|শেখাও|শিখাও|বুঝাও|গাইড|ট্যাব\s*ব্যবহার|কী\s*কাজ)/.test(q)
+  ) {
     return `${guide.labelBn} পাতায় ${guide.whatIsBn}\nআরও ধাপ জানতে "বিস্তারিত বলো" লিখুন।`;
   }
-  return 'দুঃখিত, এই মুহূর্তে উত্তরটা আনা যায়নি — আরেকবার একটু ছোট করে জিজ্ঞেস করবেন?';
+
+  // 3) Warm, helpful response grounded in active panel & capabilities (NEVER "দুঃখিত, উত্তর আনা যায়নি")
+  return `আমি শুনছি! "${guide.labelBn}" পাতায় ${guide.whatIsBn} যেমন: «${guide.exampleBn}»।\n\nহাজিরা, ওভারটাইম, বেতন, বাজার খরচ, সাবস্ক্রিপশন বা শ্রম আইন নিয়ে যেকোনো কথা বলুন — আমি সাথে সাথে সাহায্য করছি।`;
 }
 
 /**
@@ -3530,7 +3574,7 @@ export function buildXonaNaturalConversationReply(params: {
     !/(\d+\s*টাকা|\d+\s*ঘণ্টা)/.test(normalized)
   ) {
     const empBn = [
-      `শুনতে সত্যিই কষ্ট লাগছে${nameSuffixBn}। সারা দিন মেশিনের সামনে দাঁড়িয়ে কাজ করা মোটেও সহজ নয়! একটু পানি খেয়ে হাত-পা ছড়িয়ে বিশ্রাম নিন। চাইলে আজকের হাজিরা বা ওভারটাইমটা শুধু মুখে বলে দিন — আমি লিখে রাখছি।`,
+      `শুনতে সত্যিই কষ্ট লাগছে${nameSuffixBn}। সারা দিন মেশিনের সামনে দাঁড়িয়ে কাজ করা মোটেও সহজ নয়! একটু পানি খেয়ে হাত-পা ছড়িয়ে বিশ্রাম নিন। একটু স্বস্তি লাগলে যেকোনো কাজের হিসাব বা কথা বলবেন — আমি পাশে আছি।`,
       `অনেক খাটুনি গেছে আজ তাই না${nameSuffixBn}? নিজের শরীরের যত্ন নেওয়া সবার আগে। একটু জিরিয়ে নিন, আর কাজের কোনো হিসাব বাকি থাকলে আমাকে বলুন — আমি সামলে নেবো।`,
       `মন খারাপ করবেন না${nameSuffixBn}, পরিশ্রমের দিনগুলো আসলেই ভারী মনে হয়। একটু চা বা পানি খেয়ে আরাম করুন। কিছু মনে করিয়ে দিতে বা হিসাব লিখতে হলে আমাকে ডাকবেন।`,
     ];
@@ -3853,6 +3897,34 @@ export function evaluateCallModeSilenceStep(params: {
         ? 'বলুন, শুনছি — কথা বলতে মাইক চাপুন'
         : 'Listening paused — tap mic to speak',
   };
+}
+
+/** 1.8s silence after final/interim speech before Call Mode sends a long sentence for reply. */
+export const XONA_CALL_SENTENCE_SILENCE_MS = 1800;
+
+/**
+ * Merges accumulated Call Mode transcript segments without losing long sentences
+ * or repeating overlapping tail words when mobile SpeechRecognition auto-restarts mid-turn.
+ */
+export function mergeCallSentenceTranscript(accumulated: string, incoming: string): string {
+  const prev = String(accumulated || '').replace(/\s+/g, ' ').trim();
+  const next = String(incoming || '').replace(/\s+/g, ' ').trim();
+  if (!prev) return next;
+  if (!next) return prev;
+  if (next === prev || next.startsWith(prev)) return next;
+  if (prev.endsWith(next)) return prev;
+
+  const prevWords = prev.split(' ');
+  const nextWords = next.split(' ');
+  const maxOverlap = Math.min(prevWords.length, nextWords.length, 6);
+  for (let k = maxOverlap; k >= 1; k -= 1) {
+    const tail = prevWords.slice(-k).join(' ').toLowerCase();
+    const head = nextWords.slice(0, k).join(' ').toLowerCase();
+    if (tail === head) {
+      return [...prevWords, ...nextWords.slice(k)].join(' ').trim();
+    }
+  }
+  return `${prev} ${next}`.trim();
 }
 
 /** 2.5 minutes (within 2-3 min window) before an unanswered voice call auto-ends politely. */
