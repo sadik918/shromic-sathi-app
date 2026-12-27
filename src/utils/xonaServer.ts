@@ -41,8 +41,10 @@ import {
   isXonaDetailedRequest,
   normalizeTextForXonaTts,
   sanitizeXonaErrorForUser,
+  type XonaActiveSubTabs,
   type XonaAdminStatus,
   type XonaConversationTurn,
+  type XonaPanelContext,
   type XonaPublicConfig,
   type XonaVoiceProfileId,
 } from './xonaGuide.ts';
@@ -478,6 +480,8 @@ export async function generateXonaReply(
     question: string;
     activeTab: string;
     moreSubView?: string;
+    subTabs?: XonaActiveSubTabs;
+    panelContext?: XonaPanelContext;
     lang: 'bn' | 'en';
     inputType?: XonaInputType;
     eventId?: string;
@@ -531,6 +535,8 @@ export async function generateXonaReply(
     history: Array.isArray(input.history) ? input.history : [],
     activeTab: input.activeTab,
     moreSubView: input.moreSubView,
+    subTabs: input.subTabs,
+    panelContext: input.panelContext,
     replyLang: input.lang,
   });
   if (naturalSmallTalk?.handled && naturalSmallTalk.category === 'smalltalk') {
@@ -555,6 +561,8 @@ export async function generateXonaReply(
 
   const local = answerXonaFromInAppGuide({
     ...input,
+    subTabs: input.subTabs || input.panelContext?.subTabs,
+    panelContext: input.panelContext,
     adminNote: state.config.knowledgeNote,
   });
   if (!input.skipLocalGuide && !local.isUnknown) {
@@ -626,20 +634,27 @@ export async function generateXonaReply(
     const detailed = isXonaDetailedRequest(input.question);
     const maxTokens = detailed ? XONA_WORKER_DETAILED_MAX_TOKENS : XONA_WORKER_MAX_TOKENS;
     const safeUserSummary =
-      typeof input.userSummary === 'string' ? input.userSummary.trim().slice(0, 500) : '';
+      typeof input.userSummary === 'string' ? input.userSummary.trim().slice(0, 720) : '';
     const safeSystemPrompt =
       typeof input.systemPrompt === 'string' && input.systemPrompt.trim()
-        ? input.systemPrompt.trim().slice(0, 2800)
+        ? input.systemPrompt.trim().slice(0, 3400)
         : buildXonaWorkerSystemPrompt({
             lang: input.lang,
             activeTab: input.activeTab,
             moreSubView: input.moreSubView,
+            subTabs: input.subTabs,
+            panelContext: input.panelContext,
             userSummary: safeUserSummary,
             detailed,
             adminNote: state.config.knowledgeNote,
-          }).slice(0, 2800);
+          }).slice(0, 3400);
 
-    const tabContext = buildXonaTabContext(input.activeTab, input.moreSubView);
+    const tabContext = buildXonaTabContext(
+      input.activeTab,
+      input.moreSubView,
+      input.subTabs,
+      input.panelContext
+    );
 
     const fetchRes = await fetchWithXonaRetry({
       url: `${workerUrl}/xona/chat`,
@@ -662,6 +677,8 @@ export async function generateXonaReply(
           workerVersion: 3,
           activeTab: input.activeTab,
           ...(input.moreSubView ? { moreSubView: input.moreSubView } : {}),
+          ...(input.subTabs ? { subTabs: input.subTabs } : {}),
+          ...(input.panelContext ? { panelContext: input.panelContext } : {}),
           tabContext,
           ...(sanitizedHistory.length > 0 ? { history: sanitizedHistory } : {}),
           ...(safeUserSummary ? { userSummary: safeUserSummary } : {}),

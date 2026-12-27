@@ -1378,6 +1378,8 @@ export async function playAudioBytesInBrowser(opts: PlayAudioBytesOptions): Prom
   return res.ok;
 }
 
+let activeDeviceUtterance: SpeechSynthesisUtterance | null = null;
+
 /** Speaks via browser SpeechSynthesisVoice when explicitly chosen and available. */
 export function speakViaDeviceSynthesis(opts: SpeakSynthesisOptions): Promise<boolean> {
   return new Promise((resolve) => {
@@ -1393,16 +1395,33 @@ export function speakViaDeviceSynthesis(opts: SpeakSynthesisOptions): Promise<bo
     }
 
     let settled = false;
+    let started = false;
     let watchdogTimer: number | null = null;
+    let startGuardTimer: number | null = null;
+    let cancelDelayTimer: number | null = null;
+    let resumeKeepAliveTimer: number | null = null;
 
     const cleanup = () => {
       if (watchdogTimer !== null) {
         window.clearTimeout(watchdogTimer);
         watchdogTimer = null;
       }
+      if (startGuardTimer !== null) {
+        window.clearTimeout(startGuardTimer);
+        startGuardTimer = null;
+      }
+      if (cancelDelayTimer !== null) {
+        window.clearTimeout(cancelDelayTimer);
+        cancelDelayTimer = null;
+      }
+      if (resumeKeepAliveTimer !== null) {
+        window.clearInterval(resumeKeepAliveTimer);
+        resumeKeepAliveTimer = null;
+      }
       if (opts.signal) {
         opts.signal.removeEventListener('abort', onAbort);
       }
+      activeDeviceUtterance = null;
     };
 
     const finish = (ok: boolean) => {
@@ -1422,12 +1441,12 @@ export function speakViaDeviceSynthesis(opts: SpeakSynthesisOptions): Promise<bo
     };
 
     try {
-      window.speechSynthesis.cancel();
       const utter = new SpeechSynthesisUtterance(opts.text);
       utter.voice = opts.voice;
       utter.lang = opts.voice.lang || (opts.lang === 'bn' ? 'bn-BD' : 'en-US');
       utter.rate = clampXonaVoiceRate(opts.rate);
       utter.pitch = opts.pitch;
+      activeDeviceUtterance = utter;
 
       if (opts.signal) {
         if (opts.signal.aborted) {
@@ -1438,6 +1457,11 @@ export function speakViaDeviceSynthesis(opts: SpeakSynthesisOptions): Promise<bo
       }
 
       utter.onstart = () => {
+        started = true;
+        if (startGuardTimer !== null) {
+          window.clearTimeout(startGuardTimer);
+          startGuardTimer = null;
+        }
         if (!settled && !opts.signal?.aborted) {
           opts.onStart?.();
         }
@@ -1448,8 +1472,46 @@ export function speakViaDeviceSynthesis(opts: SpeakSynthesisOptions): Promise<bo
       const watchdogMs = Math.min(26_000, Math.max(4500, opts.text.length * 145));
       watchdogTimer = window.setTimeout(() => finish(false), watchdogMs);
 
-      window.speechSynthesis.resume?.();
-      window.speechSynthesis.speak(utter);
+      const beginSpeak = () => {
+        if (settled || opts.signal?.aborted) return;
+        // Guard against silent Chrome/WebView SpeechSynthesis hangs so Call Mode never freezes
+        startGuardTimer = window.setTimeout(() => {
+          if (!started && !settled) {
+            try {
+              window.speechSynthesis.cancel();
+            } catch {
+              // ignore
+            }
+            finish(false);
+          }
+        }, 4500);
+
+        if (!opts.voice?.localService) {
+          resumeKeepAliveTimer = window.setInterval(() => {
+            try {
+              if (window.speechSynthesis.paused) {
+                window.speechSynthesis.resume();
+              }
+            } catch {
+              // ignore
+            }
+          }, 9_500);
+        }
+
+        window.speechSynthesis.resume?.();
+        window.speechSynthesis.speak(utter);
+      };
+
+      const needsCancel = Boolean(
+        window.speechSynthesis.speaking || window.speechSynthesis.pending
+      );
+      if (needsCancel) {
+        window.speechSynthesis.cancel();
+        // Yield briefly after cancel() so Chromium does not cancel the newly queued utterance
+        cancelDelayTimer = window.setTimeout(beginSpeak, 35);
+      } else {
+        beginSpeak();
+      }
     } catch {
       finish(false);
     }
@@ -1496,7 +1558,7 @@ export async function playXonaSpeechWithFallback(params: {
       ? window.speechSynthesis.getVoices() || []
       : []);
   if (
-    !params.voices &&
+    (!params.voices || params.voices.length === 0) &&
     availableVoices.length === 0 &&
     typeof window !== 'undefined' &&
     'speechSynthesis' in window &&
@@ -1511,7 +1573,7 @@ export async function playXonaSpeechWithFallback(params: {
         resolve();
       };
       window.speechSynthesis.addEventListener?.('voiceschanged', finishWait, { once: true });
-      setTimeout(finishWait, 150);
+      setTimeout(finishWait, 180);
     });
     availableVoices = window.speechSynthesis.getVoices() || [];
   }

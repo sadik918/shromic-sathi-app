@@ -37,10 +37,15 @@ import {
 } from './calculations';
 import { formatDateWithWeekday, getWeekdayName } from './i18n';
 import {
+  buildPanelLiveFactsSummary,
+  buildSubscriptionLivePriceReply,
   isXonaGeneralKnowledgeQuestion,
   isXonaGuideQuestion,
   isXonaSmallTalkOrGreeting,
   normalizeBanglishForIntent,
+  resolveActiveXonaGuide,
+  type XonaConversationTurn,
+  type XonaPanelContext,
   type XonaRichBlock,
 } from './xonaGuide';
 
@@ -946,17 +951,143 @@ function formatMonthDeltaDaysBn(curr: number, prev: number): string {
   return `${diff > 0 ? '+' : '-'}${toBengaliDigits(Math.abs(diff))} দিন`;
 }
 
+type XonaTopicDomain =
+  | 'subscriptions'
+  | 'expenses'
+  | 'overtime'
+  | 'attendance'
+  | 'salary'
+  | 'personal_loans'
+  | 'reports';
+
+function inferRecentTopicInfo(history?: XonaConversationTurn[]): {
+  domain: XonaTopicDomain | null;
+  recentText: string;
+} {
+  if (!Array.isArray(history) || history.length === 0) {
+    return { domain: null, recentText: '' };
+  }
+  const recentTurns = history.slice(-4);
+  const combined = recentTurns.map((t) => String(t?.text || '')).join(' ');
+  for (let i = recentTurns.length - 1; i >= 0; i--) {
+    const raw = String(recentTurns[i]?.text || '').trim();
+    if (!raw) continue;
+    const norm = normalizeBanglishForIntent(toEnglishDigits(raw).toLowerCase());
+    if (/(সাবস্ক্রিপশন|প্ল্যান|প্যাকেজ|মেয়াদ|মেয়াদ|trxid|subscription|plan\b|vip|pro\b)/.test(norm)) {
+      return { domain: 'subscriptions', recentText: combined };
+    }
+    if (
+      /(বাজার|খরচ|চাল|ডাল|সবজি|মাছ|মাংস|খাবার|নাস্তা|টিফিন|বাসা\s*ভাড়া|রিকশা|ওষুধ|বিল|bazar|expense|grocery|market)/.test(
+        norm
+      )
+    ) {
+      return { domain: 'expenses', recentText: combined };
+    }
+    if (/(ওভারটাইম|ওটি|overtime|\bot\b)/.test(norm)) {
+      return { domain: 'overtime', recentText: combined };
+    }
+    if (/(ধার|দেনা|পাওনা|লোন|loan)/.test(norm)) {
+      return { domain: 'personal_loans', recentText: combined };
+    }
+    if (/(বেতন|স্যালারি|salary|বেতন\s*পেয়েছি)/.test(norm)) {
+      return { domain: 'salary', recentText: combined };
+    }
+    if (/(হাজিরা|উপস্থিত|অনুপস্থিত|দেরি|ছুটি|attendance|present|absent)/.test(norm)) {
+      return { domain: 'attendance', recentText: combined };
+    }
+    if (/(রিপোর্ট|report)/.test(norm)) {
+      return { domain: 'reports', recentText: combined };
+    }
+  }
+  return { domain: null, recentText: combined };
+}
+
 function buildQueryResponse(
   normalized: string,
-  snapshot: XonaDataSnapshot
+  snapshot: XonaDataSnapshot,
+  panelContext?: XonaPanelContext,
+  history?: XonaConversationTurn[]
 ): XonaIntentResult | null {
+  const activeGuide = panelContext
+    ? resolveActiveXonaGuide(panelContext.activeTab, panelContext.moreSubView, panelContext.subTabs)
+    : null;
+  const activePanelId = activeGuide?.id || null;
+  const recentTopic = inferRecentTopicInfo(history);
+
   // 0. Report query ("আমার রিপোর্ট", "রিপোর্ট দেখাও", "মাসিক রিপোর্ট", "এই মাসের হিসাব", "my report")
-  const isReportQuery =
+  const explicitReportQuery =
     /(আমার\s*রিপোর্ট|রিপোর্ট(?:টা|টি|ের)?\s*(?:কত|দেখাও|দাও|বলো|চাই|কী|কি)?|মাসিক\s*রিপোর্ট|(?:এই|গত)\s*মাসের\s*রিপোর্ট|(?:কাজ|বেতন|খরচ)(?:ের)?\s*রিপোর্ট|এই\s*মাসের\s*হিসাব|মাসের\s*হিসাব|সারাংশ|my\s*report|monthly\s*report|show\s*(?:my\s*)?report|\breport\b)/.test(
       normalized
     );
+
+  const hasExplicitOtherDomain =
+    /(ওভারটাইম|ওটি|overtime|\bot\b|হাজিরা|হাজির|উপস্থিত|অনুপস্থিত|ছুটি|দেরি|attendance|present|absent|leave|বেতন|স্যালারি|salary|খরচ|বাজার|ব্যয়|ব্যয়|expense|spent|ধার|দেনা|পাওনা|লোন|loan)/.test(
+      normalized
+    );
+
+  const asksSubMoneyOrPlan =
+    /(কত\s*টাকা|টাকা\s*কত|দাম\s*কত|মূল্য\s*কত|ফি\s*কত|কত\s*দিন|মেয়াদ|মেয়াদ|কোন\s*প্ল্যান|প্ল্যান\s*(?:কী|কি|কয়টা|কত)|প্যাকেজ|price|cost|how\s*much|duration|validity|plans?)/i.test(
+      normalized
+    ) ||
+    /(?:সাবস্ক্রিপশন|প্ল্যান|প্যাকেজ|subscription|plan|vip|pro).*(?:কত|দাম|মেয়াদ|মেয়াদ|ফ্রি|price|cost)/i.test(
+      normalized
+    ) ||
+    ((activePanelId === 'subscriptions' || recentTopic.domain === 'subscriptions') &&
+      /^(?:কত|দাম|টাকা|মেয়াদ|মেয়াদ|প্ল্যান|ফ্রি|সাবস্ক্রিপশন|price|cost|how\s*much|free\??)\s*[?!।]*$/i.test(
+        normalized
+      ));
+
+  if (
+    !hasExplicitOtherDomain &&
+    asksSubMoneyOrPlan &&
+    (activePanelId === 'subscriptions' ||
+      recentTopic.domain === 'subscriptions' ||
+      /(সাবস্ক্রিপশন|প্ল্যান|প্যাকেজ|subscription|vip|pro)/i.test(normalized))
+  ) {
+    const effectiveSubCtx: XonaPanelContext = panelContext || {
+      activeTab: 'more',
+      moreSubView: 'subscriptions',
+    };
+    const resBn = buildSubscriptionLivePriceReply({ panelContext: effectiveSubCtx, lang: 'bn' });
+    const resEn = buildSubscriptionLivePriceReply({ panelContext: effectiveSubCtx, lang: 'en' });
+    return {
+      type: 'query',
+      hasData: true,
+      replyBn: resBn.reply,
+      replyEn: resEn.reply,
+      navigate: {
+        tab: 'more',
+        sub: 'subscriptions',
+        labelBn: 'সাবস্ক্রিপশন দেখুন',
+        labelEn: 'Open Subscription',
+      },
+    };
+  }
+
+  const isContextFollowUpQuery =
+    !hasExplicitOtherDomain &&
+    !explicitReportQuery &&
+    /(কত\s*টাকা|টাকা\s*কত|দাম\s*কত|টোটাল\s*কত|মোট\s*কত|হিসাব\s*কত|কয়দিন|কয়দিন|কত\s*ঘণ্টা|কত\s*ঘন্টা|কত\??$|how\s*much|how\s*many|total|balance)/i.test(
+      normalized
+    );
+
+  const contextDomain: XonaTopicDomain | null =
+    isContextFollowUpQuery
+      ? activePanelId === 'expenses' ||
+        activePanelId === 'salary' ||
+        activePanelId === 'overtime' ||
+        activePanelId === 'attendance' ||
+        activePanelId === 'personal_loans' ||
+        activePanelId === 'reports'
+        ? activePanelId
+        : recentTopic.domain
+      : null;
+
+  const isReportQuery = explicitReportQuery || contextDomain === 'reports';
+
   const isQuery =
     isReportQuery ||
+    Boolean(contextDomain) ||
     /(কত|কয়দিন|কয়দিন|কতগুলো|কতটা|হিসাব\s*বল|কত\s*টাকা|কত\s*ঘণ্টা|কত\s*ঘন্টা|how\s*much|how\s*many|total\s*|balance)/.test(
       normalized
     );
@@ -1284,7 +1415,7 @@ function buildQueryResponse(
   }
 
   // 1. Overtime query
-  if (/(ওভারটাইম|ওটি|overtime|\bot\b)/.test(normalized)) {
+  if (contextDomain === 'overtime' || /(ওভারটাইম|ওটি|overtime|\bot\b)/.test(normalized)) {
     const otRecords = snapshot.overtime.filter((r) => r.month === targetMonth);
     const todayOt = snapshot.overtime.filter((r) => r.date === snapshot.todayISO);
     if (isTodayScope) {
@@ -1354,7 +1485,10 @@ function buildQueryResponse(
   }
 
   // 2. Attendance query
-  if (/(হাজিরা|হাজির|উপস্থিত|অনুপস্থিত|ছুটি|দেরি|attendance|present|absent|leave)/.test(normalized)) {
+  if (
+    contextDomain === 'attendance' ||
+    /(হাজিরা|হাজির|উপস্থিত|অনুপস্থিত|ছুটি|দেরি|attendance|present|absent|leave)/.test(normalized)
+  ) {
     const monthAtt = snapshot.attendance.filter((a) => a.month === targetMonth);
     if (monthAtt.length === 0) {
       return {
@@ -1405,7 +1539,7 @@ function buildQueryResponse(
   }
 
   // 3. Salary query
-  if (/(বেতন|স্যালারি|salary|pay|আয়|আয়)/.test(normalized)) {
+  if (contextDomain === 'salary' || /(বেতন|স্যালারি|salary|pay|আয়|আয়)/.test(normalized)) {
     const monthSalaryRec = snapshot.salaryRecords.find((s) => s.month === targetMonth) || null;
     const monthAtt = snapshot.attendance.filter((a) => a.month === targetMonth);
     const monthPayments = snapshot.payments.filter((p) => p.month === targetMonth);
@@ -1489,7 +1623,7 @@ function buildQueryResponse(
   }
 
   // 4. Expense query
-  if (/(খরচ|বাজার|ব্যয়|ব্যয়|expense|spent)/.test(normalized)) {
+  if (contextDomain === 'expenses' || /(খরচ|বাজার|ব্যয়|ব্যয়|expense|spent)/.test(normalized)) {
     const filtered = isTodayScope
       ? snapshot.expenses.filter((e) => e.date === snapshot.todayISO)
       : snapshot.expenses.filter((e) => e.month === targetMonth);
@@ -1590,7 +1724,7 @@ function buildQueryResponse(
   }
 
   // 5. Loan query
-  if (/(ধার|দেনা|পাওনা|লোন|loan)/.test(normalized)) {
+  if (contextDomain === 'personal_loans' || /(ধার|দেনা|পাওনা|লোন|loan)/.test(normalized)) {
     const activeLoans = snapshot.loans.filter((l) => !l.isArchived);
     if (activeLoans.length === 0) {
       return {
@@ -1742,7 +1876,9 @@ function buildOvertimeProposal(params: {
 export function parseXonaIntent(
   rawText: string,
   snapshot: XonaDataSnapshot,
-  pendingClarification?: XonaClarificationPrompt | null
+  pendingClarification?: XonaClarificationPrompt | null,
+  panelContext?: XonaPanelContext,
+  history?: XonaConversationTurn[]
 ): XonaIntentResult {
   const text = (rawText || '').trim();
   if (!text) return { type: 'none' };
@@ -2000,8 +2136,8 @@ export function parseXonaIntent(
     };
   }
 
-  // 3. Query intents (real user data, "তথ্য নেই" if empty)
-  const queryRes = buildQueryResponse(normalized, snapshot);
+  // 3. Query intents (real user data, live panel/subscription pricing, "তথ্য নেই" if empty)
+  const queryRes = buildQueryResponse(normalized, snapshot, panelContext, history);
   if (queryRes) return queryRes;
 
   // Detect delete/edit intent verbs
@@ -2639,8 +2775,9 @@ export function parseXonaIntent(
     };
   }
 
-  // 12. Bare explicit money amount with no clear type → ask ONE short clarifying question (NEVER invent a card!).
-  //     Date expressions ("25", "২৫ ডিসেম্বর", "আজ ২৫ ডিসেম্বর, শুক্রবার", "25 তারিখ") NEVER trigger a money clarification.
+  // 12. Bare explicit money amount with no clear type:
+  //     First check active panel OR recent conversation history (e.g. talking about বাজার -> "৫০০ টাকা" logs expense directly).
+  //     Otherwise ask ONE short clarifying question (NEVER invent a card!).
   const bareDateInfo = parseExplicitDateFromText(normalized, snapshot.todayISO, false);
   const bareMoneyText = bareDateInfo.cleaned;
   const hasExplicitCurrencyUnit = /(টাকা|taka|tk|৳|bdt)/i.test(bareMoneyText);
@@ -2652,6 +2789,78 @@ export function parseXonaIntent(
     /^\d{1,2}$/.test(bareMoneyText.trim()) &&
     Number(bareMoneyText.trim()) >= 1 &&
     Number(bareMoneyText.trim()) <= 31;
+
+  const activeGuideForBare = panelContext
+    ? resolveActiveXonaGuide(panelContext.activeTab, panelContext.moreSubView, panelContext.subTabs)
+    : null;
+  const recentForBare = inferRecentTopicInfo(history);
+  const bazarInHistory = /(বাজার|চাল|ডাল|সবজি|মাছ|মাংস|খাবার|নাস্তা|টিফিন|মুদি|bazar|grocery|food)/i.test(
+    recentForBare.recentText
+  );
+
+  // Guard: on Subscription panel, money queries like "৪৯ টাকা?" refer to plan pricing, NEVER personal expense clarification.
+  if (activeGuideForBare?.id === 'subscriptions' && bareAmount !== null && bareAmount > 0 && hasExplicitCurrencyUnit) {
+    const subBn = buildSubscriptionLivePriceReply({ panelContext, lang: 'bn' });
+    const subEn = buildSubscriptionLivePriceReply({ panelContext, lang: 'en' });
+    return {
+      type: 'query',
+      hasData: true,
+      replyBn: subBn.reply,
+      replyEn: subEn.reply,
+      navigate: {
+        tab: 'more',
+        sub: 'subscriptions',
+        labelBn: 'সাবস্ক্রিপশন দেখুন',
+        labelEn: 'Open Subscription',
+      },
+    };
+  }
+
+  if (
+    !isPureDateLike &&
+    bareAmount !== null &&
+    bareAmount > 0 &&
+    (recentForBare.domain === 'expenses' || activeGuideForBare?.id === 'expenses') &&
+    (hasExplicitCurrencyUnit || !isBareSmallDayNumber || bazarInHistory) &&
+    !/(tab|ট্যাব|কী|কিভাবে|কীভাবে|কোথায়|কোথায়|what|how|why|\?)/.test(normalized)
+  ) {
+    const inferredCat: ExpenseCategory = bazarInHistory ? 'food' : 'other';
+    const dup = snapshot.expenses.find(
+      (e) =>
+        e.date === bareDateInfo.dateISO &&
+        e.category === inferredCat &&
+        Math.abs(e.amount - bareAmount) < 0.005
+    );
+    const titleLabel = bazarInHistory
+      ? 'বাজার'
+      : getExpenseCategoryLabel(inferredCat, 'bn');
+    return {
+      type: 'action',
+      proposal: {
+        id: makeProposalId(),
+        operation: 'create',
+        kind: 'expense',
+        date: bareDateInfo.dateISO,
+        amount: roundCurrency(bareAmount),
+        expenseCategory: inferredCat,
+        title: titleLabel,
+        notes: `${titleLabel} — ${text}`,
+        rawTranscript: text,
+        duplicateWarningBn: dup
+          ? `একই তারিখে ${getExpenseCategoryLabel(inferredCat, 'bn')} ${formatBDT(
+              dup.amount,
+              'bn'
+            )} আগে থেকেই আছে।`
+          : undefined,
+        duplicateWarningEn: dup
+          ? `Duplicate ${getExpenseCategoryLabel(inferredCat, 'en')} ${formatBDT(
+              dup.amount,
+              'en'
+            )} already exists on this date.`
+          : undefined,
+      },
+    };
+  }
 
   if (
     !isPureDateLike &&
@@ -2854,7 +3063,10 @@ export function formatSavedSummary(
  * Builds a compact, privacy-safe summary of the worker's real saved data for the active month.
  * Never includes phone numbers, NID, passwords, or private identifiers; never invents figures.
  */
-export function buildXonaUserDataSummary(snapshot: XonaDataSnapshot): string {
+export function buildXonaUserDataSummary(
+  snapshot: XonaDataSnapshot,
+  panelContext?: XonaPanelContext
+): string {
   const month = snapshot.selectedMonth || snapshot.currentMonthISO;
   const firstName = (snapshot.profile?.fullName || '').trim().split(/\s+/)[0] || '';
   const monthAtt = snapshot.attendance.filter((a) => a.month === month);
@@ -2918,7 +3130,11 @@ export function buildXonaUserDataSummary(snapshot: XonaDataSnapshot): string {
   if (activeAlarms > 0) {
     parts.push(`ActiveAlarms=${activeAlarms}`);
   }
-  return parts.join('; ').slice(0, 480);
+  const livePanel = buildPanelLiveFactsSummary(panelContext);
+  if (livePanel) {
+    parts.push(livePanel);
+  }
+  return parts.join('; ').slice(0, 720);
 }
 
 /**

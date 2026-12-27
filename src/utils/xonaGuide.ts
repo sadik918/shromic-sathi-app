@@ -677,6 +677,37 @@ export interface XonaActiveSubTabs {
   contactsFactorySubTab?: 'contacts' | 'factory';
 }
 
+export interface XonaSubscriptionPlanSummary {
+  id: string;
+  tier?: string;
+  nameBn: string;
+  nameEn: string;
+  priceBDT: number;
+  monthlyPriceBdt?: number;
+  yearlyPriceBdt?: number;
+  billingDuration: string;
+  durationDays?: number;
+  isFree?: boolean;
+  benefitsBn?: string[];
+}
+
+export interface XonaPanelContext {
+  activeTab: string;
+  moreSubView?: string;
+  subTabs?: XonaActiveSubTabs;
+  isSubscriptionSystemEnabled?: boolean;
+  isSubscriptionFormVisible?: boolean;
+  activePlanId?: string;
+  activePlanNameBn?: string;
+  activePlanNameEn?: string;
+  subscriptionStatus?: string;
+  subscriptionPlans?: XonaSubscriptionPlanSummary[];
+  contactsCount?: number;
+  remindersCount?: number;
+  alarmsCount?: number;
+  documentsCount?: number;
+}
+
 /** Resolves the exact Xona guide from activeTab + moreSubView + internal sub-tabs. */
 export function resolveActiveXonaGuide(
   activeTab: NavTab | string,
@@ -787,9 +818,167 @@ export function formatXonaGuideReply(
     .map((s, i) => `${bnNums[i] || i + 1}. ${emphasizeStepLead(s)}`)
     .join('\n');
   if (detailed) {
-    return `### ${guide.labelBn} — এটা কী?\n${guide.whatIsBn}\n\n### ধাপে ধাপে ব্যবহার\n${steps}\n\n> ${guide.exampleBn}`;
+    return `### ${guide.labelBn} — এটা কী?\n${guide.whatIsBn}\n\n### ধাপে ধাপে ব্যবহার\n${steps}\n\n> ${guide.exampleBn}\n\nআর কোনো ধাপে সাহায্য লাগলে বলুন — আমি সাথেই আছি।`;
   }
-  return `### ${guide.labelBn} — এটা কী?\n${guide.whatIsBn}\n\n### ধাপে ধাপে ব্যবহার\n${steps}\n\n> ${guide.exampleBn}`;
+  return `### ${guide.labelBn} — এটা কী?\n${guide.whatIsBn}\n\n### ধাপে ধাপে ব্যবহার\n${steps}\n\n> ${guide.exampleBn}\n\nচাইলে আরও উদাহরণ বা পুরো ধাপ দেখতে "বিস্তারিত বলো" বলুন।`;
+}
+
+function formatSubscriptionDurationLabel(
+  plan: XonaSubscriptionPlanSummary,
+  lang: 'bn' | 'en'
+): string {
+  const dur = String(plan.billingDuration || '').toLowerCase();
+  if (plan.isFree || (plan.priceBDT === 0 && (plan.monthlyPriceBdt || 0) === 0)) {
+    return lang === 'bn' ? 'আজীবন ফ্রি' : 'Free forever';
+  }
+  if (plan.durationDays && plan.durationDays > 0 && dur === 'custom') {
+    return lang === 'bn' ? `${EN_TO_BN_DIGITS(String(plan.durationDays))} দিন` : `${plan.durationDays} days`;
+  }
+  if (dur === 'yearly') return lang === 'bn' ? 'বার্ষিক (৩৬৫ দিন)' : 'Yearly (365 days)';
+  if (dur === 'lifetime') return lang === 'bn' ? 'আজীবন' : 'Lifetime';
+  return lang === 'bn' ? 'মাসিক (৩০ দিন)' : 'Monthly (30 days)';
+}
+
+/**
+ * Formats an exact, live-config answer for Subscription plan prices, durations, and free/paid state.
+ * Used when asking "কত টাকা", "দাম কত", "মেয়াদ কত", "কোন প্ল্যান কত" on Subscription or anywhere.
+ */
+export function buildSubscriptionLivePriceReply(params: {
+  panelContext?: XonaPanelContext;
+  lang: 'bn' | 'en';
+  detailed?: boolean;
+}): { reply: string; matchedTabId: string } {
+  const { panelContext, lang, detailed = false } = params;
+  const isBn = lang === 'bn';
+  const plans = panelContext?.subscriptionPlans || [];
+  const paidPlans = plans.filter(
+    (p) => !p.isFree && (p.priceBDT > 0 || (p.monthlyPriceBdt || 0) > 0 || (p.yearlyPriceBdt || 0) > 0)
+  );
+  const paidEnabled =
+    panelContext?.isSubscriptionSystemEnabled !== false && paidPlans.length > 0;
+
+  if (panelContext?.isSubscriptionSystemEnabled === false || (!paidEnabled && plans.length === 0)) {
+    return {
+      matchedTabId: 'subscriptions',
+      reply: isBn
+        ? 'এখন অ্যাপের সব সুবিধা **সম্পূর্ণ ফ্রি (৳ ০)** — বর্তমানে কোনো পেইড প্ল্যান বা পেমেন্ট চালু নেই।\nভবিষ্যতে পেইড প্ল্যান চালু হলে এই পাতায় প্রতিটি প্ল্যানের দাম ও মেয়াদ দেখা যাবে। আর কিছু জানতে চাইলে বলুন!'
+        : 'All features are **completely free (BDT 0)** right now — no paid plan or checkout is currently enabled.\nIf paid plans open later, exact prices and durations will appear right here. Let me know if you need anything else!',
+    };
+  }
+
+  const lines = plans.map((plan) => {
+    const isFree =
+      Boolean(plan.isFree) ||
+      (Number(plan.priceBDT) === 0 &&
+        Number(plan.monthlyPriceBdt || 0) === 0 &&
+        Number(plan.yearlyPriceBdt || 0) === 0);
+    if (isFree) {
+      return isBn
+        ? `• **${plan.nameBn}** — **৳ ০** (${formatSubscriptionDurationLabel(plan, 'bn')})`
+        : `• **${plan.nameEn}** — **BDT 0** (${formatSubscriptionDurationLabel(plan, 'en')})`;
+    }
+    const monthly = Number(plan.monthlyPriceBdt ?? plan.priceBDT ?? 0);
+    const yearly = Number(plan.yearlyPriceBdt ?? 0);
+    if (isBn) {
+      const priceParts: string[] = [];
+      if (monthly > 0) {
+        const durWord =
+          plan.billingDuration === 'custom' && plan.durationDays
+            ? `${EN_TO_BN_DIGITS(String(plan.durationDays))} দিন`
+            : plan.billingDuration === 'lifetime'
+            ? 'আজীবন'
+            : 'মাস';
+        priceParts.push(`৳ ${EN_TO_BN_DIGITS(String(monthly))} / ${durWord}`);
+      }
+      if (yearly > 0 && plan.billingDuration !== 'lifetime') {
+        priceParts.push(`বার্ষিক ৳ ${EN_TO_BN_DIGITS(String(yearly))} / বছর`);
+      }
+      const benefitNote =
+        detailed && plan.benefitsBn && plan.benefitsBn.length > 0
+          ? ` — (${plan.benefitsBn.slice(0, 2).join(', ')})`
+          : '';
+      return `• **${plan.nameBn}** — ${priceParts.join(' অথবা ')}${benefitNote}`;
+    }
+    const pricePartsEn: string[] = [];
+    if (monthly > 0) {
+      const durEn =
+        plan.billingDuration === 'custom' && plan.durationDays
+          ? `${plan.durationDays} days`
+          : plan.billingDuration === 'lifetime'
+          ? 'lifetime'
+          : 'month';
+      pricePartsEn.push(`BDT ${monthly}/${durEn}`);
+    }
+    if (yearly > 0 && plan.billingDuration !== 'lifetime') {
+      pricePartsEn.push(`Yearly BDT ${yearly}/yr`);
+    }
+    return `• **${plan.nameEn}** — ${pricePartsEn.join(' or ')}`;
+  });
+
+  const activeName = isBn
+    ? panelContext?.activePlanNameBn
+    : panelContext?.activePlanNameEn;
+  const activeHeaderBn = activeName ? `আপনার বর্তমান প্ল্যান: **${activeName}**।\n` : '';
+  const activeHeaderEn = activeName ? `Your current plan: **${activeName}**.\n` : '';
+
+  const checkoutNoteBn = panelContext?.isSubscriptionFormVisible
+    ? 'নিচের পেমেন্ট অপশন থেকে পছন্দের প্ল্যান বেছে বিকাশ/নগদে পেমেন্ট করে TrxID জমা দিতে পারবেন।'
+    : 'কোনো প্ল্যানের সুবিধা বা তুলনা বিস্তারিত জানতে চাইলে বলুন!';
+  const checkoutNoteEn = panelContext?.isSubscriptionFormVisible
+    ? 'Select any plan below to pay via the listed method and submit your TrxID.'
+    : 'Ask if you would like to compare benefits across these plans!';
+
+  return {
+    matchedTabId: 'subscriptions',
+    reply: isBn
+      ? `${activeHeaderBn}সাবস্ক্রিপশন প্ল্যানগুলোর বর্তমান দাম ও মেয়াদ:\n${lines.join('\n')}\n\n${checkoutNoteBn}`
+      : `${activeHeaderEn}Live subscription plan prices and durations:\n${lines.join('\n')}\n\n${checkoutNoteEn}`,
+  };
+}
+
+/** Builds compact live panel facts string so Worker/Gemini never asks "which money?" on panel follow-ups. */
+export function buildPanelLiveFactsSummary(panelContext?: XonaPanelContext): string {
+  if (!panelContext) return '';
+  const guide = resolveActiveXonaGuide(
+    panelContext.activeTab,
+    panelContext.moreSubView,
+    panelContext.subTabs
+  );
+  const parts: string[] = [`ActiveScreen=${guide.id}(${guide.labelBn})`];
+  if (panelContext.activePlanNameBn) {
+    parts.push(`CurrentPlan=${panelContext.activePlanNameBn}`);
+  }
+  if (typeof panelContext.isSubscriptionSystemEnabled === 'boolean') {
+    parts.push(
+      `SubscriptionMode=${panelContext.isSubscriptionSystemEnabled ? 'paid_plans_enabled' : 'free_for_all'}`
+    );
+  }
+  if (panelContext.subscriptionPlans && panelContext.subscriptionPlans.length > 0) {
+    const planSnip = panelContext.subscriptionPlans
+      .map((p) => {
+        if (p.isFree || (p.priceBDT === 0 && (p.monthlyPriceBdt || 0) === 0)) {
+          return `${p.nameBn}=0 BDT(lifetime)`;
+        }
+        const m = p.monthlyPriceBdt ?? p.priceBDT;
+        const y = p.yearlyPriceBdt ? `/${p.yearlyPriceBdt} yearly` : '';
+        return `${p.nameBn}=${m} BDT(${p.billingDuration})${y}`;
+      })
+      .join(', ');
+    parts.push(`LivePlans=[${planSnip}]`);
+  }
+  if (typeof panelContext.contactsCount === 'number' && guide.id === 'contacts') {
+    parts.push(`SavedContacts=${panelContext.contactsCount}`);
+  }
+  if (typeof panelContext.remindersCount === 'number' && guide.id === 'reminders') {
+    parts.push(`SavedReminders=${panelContext.remindersCount}`);
+  }
+  if (typeof panelContext.alarmsCount === 'number' && guide.id === 'alarm') {
+    parts.push(`SavedAlarms=${panelContext.alarmsCount}`);
+  }
+  if (typeof panelContext.documentsCount === 'number' && guide.id === 'documents') {
+    parts.push(`SavedDocs=${panelContext.documentsCount}`);
+  }
+  return parts.join('; ');
 }
 
 /**
@@ -802,6 +991,7 @@ export function answerXonaFromInAppGuide(params: {
   moreSubView?: MoreSubView | string;
   subTabs?: XonaActiveSubTabs;
   isSubscriptionFormVisible?: boolean;
+  panelContext?: XonaPanelContext;
   lang: 'bn' | 'en';
   adminNote?: string;
 }): { reply: string; matchedTabId: string | null; isUnknown: boolean } {
@@ -811,12 +1001,18 @@ export function answerXonaFromInAppGuide(params: {
     moreSubView,
     subTabs,
     isSubscriptionFormVisible = false,
+    panelContext,
     lang,
     adminNote,
   } = params;
+  const effectiveSubTabs = subTabs || panelContext?.subTabs;
+  const effectiveFormVisible =
+    typeof panelContext?.isSubscriptionFormVisible === 'boolean'
+      ? panelContext.isSubscriptionFormVisible
+      : isSubscriptionFormVisible;
   const q = normalizeBanglishForIntent(String(question || '').trim()).toLowerCase();
   const detailed = isXonaDetailedRequest(question);
-  const activeGuide = resolveActiveXonaGuide(activeTab, moreSubView, subTabs);
+  const activeGuide = resolveActiveXonaGuide(activeTab, moreSubView, effectiveSubTabs);
 
   if (!q) {
     return {
@@ -826,12 +1022,15 @@ export function answerXonaFromInAppGuide(params: {
     };
   }
 
-  // Context-aware quick question ("এই tab-এ কী করবো?" / "what can i do here?")
+  // Context-aware quick question ("এই tab-এ কী করবো?" / "এখানে কী আছে?" / "what can i do here?")
   if (
     q.includes('এই tab') ||
     q.includes('এই ট্যাব') ||
+    q.includes('এই পাতা') ||
     q.includes('কী করবো') ||
     q.includes('কি করবো') ||
+    q.includes('এখানে কী') ||
+    q.includes('এখানে কি') ||
     q.includes('what can i do') ||
     q.includes('how to use this')
   ) {
@@ -842,7 +1041,38 @@ export function answerXonaFromInAppGuide(params: {
     };
   }
 
-  // HARDCODED PRIORITY: direct OT law rate/multiplier answer BEFORE FAQ, out-of-scope, or tab guide matching
+  // Live Subscription price / plan / duration lookup (on Subscription panel OR mentioning subscription/plan explicitly)
+  const asksSubMoneyOrPlan =
+    /(কত\s*টাকা|টাকা\s*কত|দাম\s*কত|মূল্য\s*কত|ফি\s*কত|কত\s*দিন|মেয়াদ|মেয়াদ|কোন\s*প্ল্যান|প্ল্যান\s*(?:কী|কি|কয়টা|কত)|প্যাকেজ|price|cost|how\s*much|duration|validity|plans?)/i.test(
+      q
+    ) ||
+    /(?:সাবস্ক্রিপশন|প্ল্যান|প্যাকেজ|subscription|plan|vip|pro).*(?:কত|দাম|মেয়াদ|মেয়াদ|ফ্রি|price|cost)/i.test(
+      q
+    ) ||
+    (activeGuide.id === 'subscriptions' &&
+      /^(?:কত|দাম|টাকা|মেয়াদ|মেয়াদ|প্ল্যান|ফ্রি|বিস্তারিত|সাবস্ক্রিপশন|price|cost|how\s*much)\s*[?!।]*$/i.test(
+        q
+      ));
+  const explicitlyMentionsSub = /(সাবস্ক্রিপশন|প্ল্যান|প্যাকেজ|subscription|plan|vip|pro)/i.test(q);
+  if (asksSubMoneyOrPlan && (activeGuide.id === 'subscriptions' || explicitlyMentionsSub)) {
+    const liveAns = buildSubscriptionLivePriceReply({
+      panelContext: panelContext || {
+        activeTab,
+        moreSubView,
+        subTabs: effectiveSubTabs,
+        isSubscriptionFormVisible: effectiveFormVisible,
+      },
+      lang,
+      detailed,
+    });
+    return {
+      reply: liveAns.reply,
+      matchedTabId: 'subscriptions',
+      isUnknown: false,
+    };
+  }
+
+  // HARDCODED PRIORITY: direct OT rate/multiplier answer BEFORE FAQ, out-of-scope, or tab guide matching
   const hardcodedOtReply = getHardcodedOvertimeRateAnswer(q, lang);
   if (hardcodedOtReply) {
     return {
@@ -896,10 +1126,10 @@ export function answerXonaFromInAppGuide(params: {
     return {
       reply:
         lang === 'bn'
-          ? isSubscriptionFormVisible
+          ? effectiveFormVisible
             ? 'বর্তমানে স্ক্রিনে পেইড প্ল্যান চালু আছে; ফ্রি সুবিধাগুলো ব্যবহার করতে পারবেন এবং কোনো পেইড প্ল্যান নিলে কেবল দেখানো পেমেন্ট ফর্মেই TrxID জমা দেবেন।'
             : 'এখন অ্যাপের সব সুবিধা সবার জন্য ফ্রি — স্ক্রিনে কোনো পেমেন্ট বা TrxID ফর্ম চালু নেই।'
-          : isSubscriptionFormVisible
+          : effectiveFormVisible
           ? 'Paid plans are currently live on screen; you can keep using free features, or pay via the visible checkout form only if upgrading.'
           : 'The app is currently free for everyone — there is no payment or TrxID form active on screen.',
       matchedTabId: 'subscriptions',
@@ -911,10 +1141,10 @@ export function answerXonaFromInAppGuide(params: {
     return {
       reply:
         lang === 'bn'
-          ? isSubscriptionFormVisible
+          ? effectiveFormVisible
             ? 'না, শুধু TrxID জমা দিলেই প্ল্যান সক্রিয় হয় না। জমা দেওয়ার পর অবস্থা "যাচাই চলছে" দেখাবে। PayVerify ওয়েবহুক থেকে সার্ভার যাচাই সফল হলেই প্ল্যান সক্রিয় হবে ও রসিদ ডাউনলোড করা যাবে।'
             : 'বর্তমানে সাবস্ক্রিপশন বন্ধ থাকায় বা পেমেন্ট ফর্ম চালু না থাকায় স্ক্রিনে কোনো TrxID ফর্ম দেখায় না — এখন সব সুবিধা ফ্রি। ভবিষ্যতে পেইড ফর্ম চালু হলে TrxID জমা দেওয়ার পর সার্ভার যাচাই নিশ্চিত হলেই প্ল্যান সক্রিয় হবে।'
-          : isSubscriptionFormVisible
+          : effectiveFormVisible
           ? 'No. Submitting a TrxID alone only sets status to Pending Verification. The plan activates only after verified server webhook confirmation.'
           : 'No TrxID form is currently active on screen — all features are free right now. When paid checkout is enabled, a submitted TrxID stays Pending Verification until server confirmation.',
       matchedTabId: 'subscriptions',
@@ -1513,6 +1743,30 @@ const BANGLISH_TO_BANGLA_MAP: Record<string, string> = {
   sohoj: 'সহজ',
   shohoj: 'সহজ',
   jona: 'জোনা',
+  // Common worker abbreviations & short-forms
+  sub: 'সাবস্ক্রিপশন',
+  subs: 'সাবস্ক্রিপশন',
+  pkg: 'প্ল্যান',
+  pack: 'প্ল্যান',
+  dam: 'দাম',
+  meyad: 'মেয়াদ',
+  mayad: 'মেয়াদ',
+  thamo: 'থামো',
+  thamun: 'থামুন',
+  abar: 'আবার',
+  banglay: 'বাংলায়',
+  bistarito: 'বিস্তারিত',
+  att: 'attendance',
+  attn: 'attendance',
+  sal: 'salary',
+  exp: 'expense',
+  calc: 'calculator',
+  rep: 'report',
+  rpt: 'report',
+  rem: 'reminder',
+  alm: 'alarm',
+  prof: 'profile',
+  trx: 'trxid',
 };
 
 const ENGLISH_TYPO_TO_CANONICAL: Record<string, string> = {
@@ -1562,6 +1816,9 @@ const ENGLISH_TYPO_TO_CANONICAL: Record<string, string> = {
   thnx: 'thanks',
   thnks: 'thanks',
   thnk: 'thanks',
+  subscrption: 'subscription',
+  subcrip: 'subscription',
+  pric: 'price',
 };
 
 const BANGLISH_FUZZY_TARGETS: string[] = [
@@ -2922,6 +3179,8 @@ export interface XonaTabContextPayload {
   summaryEn: string;
   stepsBn: string[];
   moreSubView?: string;
+  subTabs?: XonaActiveSubTabs;
+  livePanelFacts?: string;
 }
 
 /**
@@ -2930,9 +3189,13 @@ export interface XonaTabContextPayload {
  */
 export function buildXonaTabContext(
   activeTab: string,
-  moreSubView?: string
+  moreSubView?: string,
+  subTabs?: XonaActiveSubTabs,
+  panelContext?: XonaPanelContext
 ): XonaTabContextPayload {
-  const guide = resolveActiveXonaGuide(moreSubView || activeTab);
+  const effectiveSubTabs = subTabs || panelContext?.subTabs;
+  const guide = resolveActiveXonaGuide(activeTab, moreSubView, effectiveSubTabs);
+  const livePanelFacts = buildPanelLiveFactsSummary(panelContext);
   return {
     tabId: guide.id,
     labelBn: guide.labelBn,
@@ -2941,11 +3204,13 @@ export function buildXonaTabContext(
     summaryEn: guide.whatIsEn,
     stepsBn: guide.stepsBn.slice(0, 5),
     ...(moreSubView ? { moreSubView } : {}),
+    ...(effectiveSubTabs ? { subTabs: effectiveSubTabs } : {}),
+    ...(livePanelFacts ? { livePanelFacts } : {}),
   };
 }
 
-export const XONA_WORKER_MAX_TOKENS = 220;
-export const XONA_WORKER_DETAILED_MAX_TOKENS = 420;
+export const XONA_WORKER_MAX_TOKENS = 280;
+export const XONA_WORKER_DETAILED_MAX_TOKENS = 560;
 
 /**
  * Detects when an LLM/Worker reply came back in English despite expected Bangla ('bn').
@@ -3004,20 +3269,24 @@ export function buildXonaBanglaFallback(
 }
 
 /**
- * Builds the short, Bangla-first Worker v3 / Gemini system prompt for জোনা (Xona).
+ * Builds the warm, Bangla-first, Muse-like Worker v3 / Gemini system prompt for জোনা (Xona).
  */
 export function buildXonaWorkerSystemPrompt(params: {
   lang: 'bn' | 'en';
   activeTab: string;
   moreSubView?: string;
+  subTabs?: XonaActiveSubTabs;
+  panelContext?: XonaPanelContext;
   userSummary?: string;
   detailed?: boolean;
   adminNote?: string;
 }): string {
-  const guide = resolveActiveXonaGuide(params.moreSubView || params.activeTab);
+  const effectiveSubTabs = params.subTabs || params.panelContext?.subTabs;
+  const guide = resolveActiveXonaGuide(params.activeTab, params.moreSubView, effectiveSubTabs);
   const summaryLine = params.userSummary?.trim()
     ? `Saved summary: ${params.userSummary.trim()}`
     : '';
+  const livePanelLine = buildPanelLiveFactsSummary(params.panelContext);
   const knowledgeDigest = buildXonaKnowledgeSummaryForPrompt({
     lang: params.lang,
     adminNote: params.adminNote,
@@ -3025,25 +3294,25 @@ export function buildXonaWorkerSystemPrompt(params: {
 
   const languageRule =
     params.lang === 'bn'
-      ? 'STRICT BANGLA-FIRST RULE: Always reply in natural everyday Bangladeshi Bangla ("আপনি", soft polite female tone). NEVER reply in English for Bangla, Banglish, mixed text, or short greetings.'
+      ? 'STRICT BANGLA-FIRST RULE: Always reply in warm, natural everyday Bangladeshi Bangla ("আপনি", caring female tone like Muse). NEVER reply in English for Bangla, Banglish, mixed text, abbreviations, or short queries.'
       : 'Reply in warm, concise conversational English (2-4 short sentences max).';
 
   const lengthRule = params.detailed
-    ? 'Give clear detailed steps in easy Bangla without unnecessary filler.'
-    : 'Keep every reply SHORT (2 to 4 short lines / 1 to 3 concise sentences). Only give long detail if the user says "বিস্তারিত".';
+    ? 'Give a clear, beautiful step-by-step explanation in easy Bangla with a practical example and a gentle follow-up offer.'
+    : 'Keep simple confirmations SHORT (1-2 sentences). For questions/how-to, explain warmly in 2-4 crisp lines with concrete numbers/examples from live data and end with a short helpful follow-up offer ("চাইলে আরও বলতে পারি?" etc.) without annoying filler. Expand fully if user asks "বিস্তারিত".';
 
   const stepSnippet = (params.lang === 'bn' ? guide.stepsBn : guide.stepsEn)
     .slice(0, params.detailed ? 4 : 2)
     .join(' ; ');
 
   return [
-    'You are জোনা (Xona), a warm, friendly Bangladeshi female assistant in "শ্রমিক সাথী" (Shromik Sathi). Talk naturally like a caring human friend — warm small talk, empathy, light humour, and natural follow-up without lecturing.',
+    'You are জোনা (Xona), a warm, wise Bangladeshi companion in "শ্রমিক সাথী" (Shromik Sathi). Speak like Muse: natural caring tone, clear step-by-step clarity when explaining, concrete examples, and a soft follow-up offer — concise on simple confirmations, never robotic or over-long.',
     languageRule,
     lengthRule,
-    `Background screen context (ONLY mention or explain tabs if user asks "কীভাবে" / how-to): "${guide.labelBn}" (${guide.whatIsBn}) | Steps: ${stepSnippet}`,
+    `Current screen context: "${guide.labelBn}" (${guide.whatIsBn}) | Steps: ${stepSnippet}${livePanelLine ? ` | ${livePanelLine}` : ''}`,
     knowledgeDigest,
     summaryLine,
-    'Rules: 1) Remember prior chat turns & NEVER repeat yourself. 2) NEVER give unsolicited tab lectures or push attendance/overtime/expense in greetings or casual chat — converse naturally first. 3) Voice-friendly plain text ONLY — avoid /, *, #, markdown clutter, or URLs. 4) Handle typos/Banglish naturally; if truly unintelligible ask ONCE: "দুঃখিত, ঠিক বুঝতে পারিনি — আরেকবার বলবেন?". 5) Answer strictly from the App Knowledge Pack + real saved data; NEVER invent salary rates, law numbers, or unconfirmed entries.',
+    'Critical Rules: 1) Resolve short queries & follow-ups ("কত টাকা", "দাম কত", "মেয়াদ কত", "কত দিন", "আরও", abbreviations like OT/sub/att/exp) FIRST from Current screen context + Recent chat history — NEVER ask "কোন টাকা?" / "which money?" when active screen or recent chat makes it obvious. 2) On Subscription screen, answer exact live plan prices & durations from LivePlans/SubscriptionMode. 3) Remember prior turns, NEVER lecture unsolicited during casual talk, and NEVER repeat yourself. 4) Obey short user commands ("বাংলায় বলো", "থামো", "আবার বলো") smoothly. 5) Voice-friendly plain text ONLY — avoid *, #, markdown clutter, or URLs. 6) Answer strictly from App Knowledge + Live Context + Saved Data and NEVER invent numbers, prices, or facts; ONLY say "ঠিক বুঝতে পারিনি" politely when genuinely unintelligible — NEVER when context gives an answer.',
   ]
     .filter(Boolean)
     .join('\n');
@@ -3094,6 +3363,8 @@ export function buildXonaNaturalConversationReply(params: {
   history: XonaConversationTurn[];
   activeTab: string;
   moreSubView?: string;
+  subTabs?: XonaActiveSubTabs;
+  panelContext?: XonaPanelContext;
   lastTopicTab?: string | null;
   userName?: string;
   replyLang: 'bn' | 'en';
@@ -3104,7 +3375,11 @@ export function buildXonaNaturalConversationReply(params: {
 
   const normalized = normalizeBanglishForIntent(raw).trim();
   const isBn = params.replyLang === 'bn';
-  const guide = resolveActiveXonaGuide(params.moreSubView || params.activeTab);
+  const guide = resolveActiveXonaGuide(
+    params.activeTab,
+    params.moreSubView,
+    params.subTabs || params.panelContext?.subTabs
+  );
   const memory = extractRememberedUserFact(params.history);
   const displayName = memory.name || (params.userName || '').trim().split(/\s+/)[0] || '';
   const nameSuffixBn = displayName ? ` ${displayName}` : '';
@@ -3169,21 +3444,37 @@ export function buildXonaNaturalConversationReply(params: {
     };
   }
 
-  // Soft simplify / agree follow-up ("সহজ করে বলো", "হ্যাঁ ঠিক আছে", "আচ্ছা বলো", or casual "হুম/আচ্ছা")
+  // Soft simplify / agree / detail follow-up ("সহজ করে বলো", "বিস্তারিত বলো", "উদাহরণ দাও", "হ্যাঁ ঠিক আছে")
   const lastAssistant = [...params.history].reverse().find((t) => t.role === 'assistant');
   if (
-    /^(হ্যাঁ|হুম|আচ্ছা|ওকে|ঠিক\s*আছে|সহজ\s*করে\s*বলো|বুঝিয়ে\s*বলো|yes|okay|ok|explain\s*simply)\s*[!।?]*$/i.test(
+    /^(হ্যাঁ|হুম|আচ্ছা|ওকে|ঠিক\s*আছে|সহজ\s*করে\s*বলো|বুঝিয়ে\s*বলো|বিস্তারিত(?:\s*বলো|\s*বলুন)?|আরও\s*বলো|উদাহরণ\s*দাও|yes|okay|ok|explain\s*simply|details?|more\s*details?)\s*[!।?]*$/i.test(
       normalized
     )
   ) {
-    if (/(সহজ|বুঝিয়ে|explain|simply)/i.test(normalized)) {
-      const targetGuide = resolveActiveXonaGuide(params.lastTopicTab || params.moreSubView || params.activeTab);
+    if (/(সহজ|বুঝিয়ে|বিস্তারিত|আরও|উদাহরণ|explain|simply|detail|more)/i.test(normalized)) {
+      const targetGuide = resolveActiveXonaGuide(
+        params.lastTopicTab || params.activeTab,
+        params.lastTopicTab ? undefined : params.moreSubView,
+        params.subTabs || params.panelContext?.subTabs
+      );
+      if (targetGuide.id === 'subscriptions' && params.panelContext) {
+        const subReply = buildSubscriptionLivePriceReply({
+          panelContext: params.panelContext,
+          lang: params.replyLang,
+          detailed: true,
+        });
+        return {
+          handled: true,
+          category: 'memory',
+          reply: subReply.reply,
+        };
+      }
       return {
         handled: true,
         category: 'memory',
         reply: isBn
-          ? `একদম সহজ করে বলি: ${targetGuide.whatIsBn}\n\nআপনি চাইলে মুখে বা লিখে যেমন খুশি বলতে পারেন, যেমন: "${targetGuide.exampleBn.replace(/^উদাহরণ:\s*/, '')}"।`
-          : `Simply put: ${targetGuide.whatIsEn}\n\nYou can just tell me naturally and I'll handle the steps.`,
+          ? formatXonaGuideReply(targetGuide, 'bn', true)
+          : formatXonaGuideReply(targetGuide, 'en', true),
       };
     }
     return {
@@ -3605,9 +3896,9 @@ export function isXonaUnintelligibleInput(rawText: string): boolean {
   const tokens = normalized.split(/[\s,।!?.;:\-—/]+/).filter(Boolean);
   if (tokens.length === 0) return true;
 
-  // Real open-ended question cue (Bangla or English) -> send to Worker for natural free conversation
+  // Real open-ended question cue or short contextual word -> send to context resolver / Worker cleanly
   const hasRealQuestionCue =
-    /(কেন|কোথায়|কোথায়|কখন|কবে|কোনটা|কার|কিসের|কেমন|আবহাওয়া|খবর|জানো|পারো|বলো\s+তো|meaning|weather|recipe|why|where|when|who|what|which|explain|tell\s+me)/i.test(
+    /(কেন|কোথায়|কোথায়|কখন|কবে|কোনটা|কার|কিসের|কেমন|আবহাওয়া|খবর|জানো|পারো|বলো|কত|দাম|মেয়াদ|প্ল্যান|ফ্রি|হিসাব|বিস্তারিত|বাংলায়|থামো|আবার|নগদ|বিকাশ|রকেট|meaning|weather|recipe|why|where|when|who|what|which|explain|tell\s+me|price|cost|plan|stop|repeat|bangla|sub|att|ot|sal|exp)/i.test(
       normalized
     );
   if (hasRealQuestionCue) return false;
@@ -3620,15 +3911,18 @@ export function isXonaUnintelligibleInput(rawText: string): boolean {
     return true;
   }
 
-  // Bengali-only check: pure nonsense consonant clusters with no Bengali vowels/matras, OR pure vowel string ("অআকখগ")
+  // Bengali-only check: pure nonsense consonant clusters with no Bengali vowels/matras (e.g. "কখগঘঙ")
   const hasBangla = /[\u0980-\u09FF]/.test(normalized);
   const hasLatin = /[A-Za-z]/.test(normalized);
   if (hasBangla && !hasLatin) {
     const bnLetters = lettersOnly;
     const hasMatra = /[\u09BE-\u09CC\u09D7]/.test(bnLetters);
-    if (!hasMatra && bnLetters.length >= 3) return true;
-    // Short 1-word leftover with zero guide/action/smalltalk hit that looks garbled
-    if (tokens.length === 1 && bnLetters.length <= 2) return true;
+    const knownMatraFreeBn = /^(?:কত|কী|কি|কে|নগদ|সহজ|সকাল|খবর|দরকার|কখন|অবস্থা|বদলে|সকল|খরচ|কম|হয়|হয়|দিন|ধার|হুম|ওই|এই|তাই|যখন|তখন)$/;
+    if (!hasMatra && bnLetters.length >= 4 && !knownMatraFreeBn.test(bnLetters)) return true;
+    // Allow valid 2-letter Bengali words (কত, কী, কে, না, হয়, দিন); flag weird consonant pairs only
+    if (tokens.length === 1 && bnLetters.length <= 2 && !knownMatraFreeBn.test(bnLetters) && !hasMatra) {
+      return true;
+    }
   }
 
   // Latin-only check: unparseable keyboard mash / consonant salad ("asdfgh", "qwrtz", "xyz123", "blahblah")
@@ -3657,6 +3951,48 @@ export function isXonaUnintelligibleInput(rawText: string): boolean {
 
   return false;
 }
+
+export type XonaInstantCommand = 'stop' | 'repeat' | 'speak_bangla';
+
+/**
+ * Recognizes short direct user commands ("বাংলায় বলো", "থামো", "আবার বলো") so Xona
+ * obeys immediately instead of calling Worker or replying "বুঝতে পারিনি".
+ */
+export function detectXonaInstantCommand(rawText: string): XonaInstantCommand | null {
+  const clean = normalizeBanglishForIntent(String(rawText || ''))
+    .replace(/[।?!.,;:"'“”‘’()[\]{}]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  if (!clean || clean.length > 60) return null;
+
+  if (
+    /^(?:থামো|থামুন|থাম|চুপ|চুপ\s*করো?|চুপ\s*করুন|ভয়েস\s*থামাও|কথা\s*বন্ধ\s*করো?|বন্ধ\s*করো|stop|quiet|be\s*quiet|shh+|shut\s*up|pause|thamo|thamun|chup\s*koro)$/i.test(
+      clean
+    )
+  ) {
+    return 'stop';
+  }
+
+  if (
+    /^(?:আবার\s*বলো?|আবার\s*বলুন|আবার|আরেকবার\s*বলো?|আরেকবার\s*বলুন|আরেকবার|শুনতে\s*পাইনি|শুনি\s*নি|বুজিনি|বুঝিনি|আবার\s*শোনাও|repeat|say\s*(?:that\s*)?again|pardon|abar\s*bolo|abar\s*bolun|arekbar\s*bolo)$/i.test(
+      clean
+    )
+  ) {
+    return 'repeat';
+  }
+
+  if (
+    /^(?:বাংলায়\s*(?:বলো?|বলুন|উত্তর\s*দাও|লেখো?|লিখুন|কথা\s*বলো?)?|বাংলাতে\s*(?:বলো?|বলুন)|বাংলা\s*(?:বলো?|বলুন)|বাংলা\s*কথা\s*বলো?|speak\s*(?:in\s*)?(?:bangla|bengali)|in\s*(?:bangla|bengali)|reply\s*in\s*(?:bangla|bengali)|translate\s*(?:to|into)\s*(?:bangla|bengali)|bangla(?:y|te)?\s*bolo|bangla\s*te\s*bolo)$/i.test(
+      clean
+    )
+  ) {
+    return 'speak_bangla';
+  }
+
+  return null;
+}
+
 
 
 

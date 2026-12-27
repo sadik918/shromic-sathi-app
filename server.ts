@@ -48,7 +48,9 @@ import {
   hasBengaliScript,
   isEnglishReplyToBanglaInput,
   isXonaDetailedRequest,
+  type XonaActiveSubTabs,
   type XonaConversationTurn,
+  type XonaPanelContext,
 } from './src/utils/xonaGuide.ts';
 import {
   buildExtraIntegrationAdminStatus,
@@ -535,7 +537,15 @@ async function startServer() {
           }))
       : [];
     const userSummary =
-      typeof body.userSummary === 'string' ? body.userSummary.trim().slice(0, 500) : '';
+      typeof body.userSummary === 'string' ? body.userSummary.trim().slice(0, 720) : '';
+    const subTabs =
+      body.subTabs && typeof body.subTabs === 'object'
+        ? (body.subTabs as XonaActiveSubTabs)
+        : undefined;
+    const panelContext =
+      body.panelContext && typeof body.panelContext === 'object'
+        ? (body.panelContext as XonaPanelContext)
+        : undefined;
     const detailed = isXonaDetailedRequest(question);
     const maxTokens =
       typeof body.maxTokens === 'number' && Number.isFinite(body.maxTokens)
@@ -545,15 +555,17 @@ async function startServer() {
         : XONA_WORKER_MAX_TOKENS;
     const systemPrompt =
       typeof body.systemPrompt === 'string' && body.systemPrompt.trim()
-        ? body.systemPrompt.trim().slice(0, 2800)
+        ? body.systemPrompt.trim().slice(0, 3400)
         : buildXonaWorkerSystemPrompt({
             lang,
             activeTab,
             moreSubView,
+            subTabs,
+            panelContext,
             userSummary,
             detailed,
             adminNote: xonaState.config.knowledgeNote,
-          }).slice(0, 2800);
+          }).slice(0, 3400);
     const authUser = await verifyFirebaseBearerToken(req.headers.authorization).catch(() => null);
 
     const sendFastReply = (text: string, usedModel: string, source: string, retriedCount = 0) => {
@@ -641,6 +653,8 @@ async function startServer() {
       question,
       activeTab,
       moreSubView,
+      subTabs,
+      panelContext,
       lang,
       inputType,
       eventId,

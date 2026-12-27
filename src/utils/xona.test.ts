@@ -3190,4 +3190,375 @@ test('Prompt 95: actual worker {error} 502 + SPA HTML rewrite never triggers inv
   assert.ok(!widgetSrc.includes('data-testid="xona-bn-voice-note"'), 'No TTS error strip allowed over card');
 });
 
+test('Prompt 96: Call Mode speaks greeting FIRST before mic listens, Chat & Call replies speak Bangla TTS, and voice toggle persists + defaults ON in Call Mode', async () => {
+  const ttsSrc = fs.readFileSync(path.join(process.cwd(), 'src/utils/xonaTts.ts'), 'utf8');
+  const widgetSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/XonaAssistantWidget.tsx'), 'utf8');
+
+  // 1. Voice toggle preference persists per user across calls
+  const uid = 'prompt96_voice_user';
+  writeXonaVoicePrefs(uid, { enabled: false, rate: 1.05 });
+  assert.deepEqual(readXonaVoicePrefs(uid), { enabled: false, rate: 1.05 });
+  writeXonaVoicePrefs(uid, { enabled: true, rate: 0.95 });
+  assert.deepEqual(readXonaVoicePrefs(uid), { enabled: true, rate: 0.95 });
+
+  // 2. Even when caller passes voices: [] on first paint, playXonaSpeechWithFallback waits for voiceschanged and speaks Bangla
+  const origWindow = (globalThis as { window?: unknown }).window;
+  const origUtterance = (globalThis as { SpeechSynthesisUtterance?: unknown }).SpeechSynthesisUtterance;
+  try {
+    let loadedVoices: SpeechSynthesisVoice[] = [];
+    const listeners = new Map<string, Array<() => void>>();
+    const spokenUtterances: Array<{ text: string; lang: string }> = [];
+    let isSpeaking = true; // Simulate pre-existing speech requiring clean cancel yield
+    let cancelCalls = 0;
+
+    class MockUtterance {
+      text: string;
+      lang = '';
+      voice: SpeechSynthesisVoice | null = null;
+      rate = 1;
+      pitch = 1;
+      onstart: (() => void) | null = null;
+      onend: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(t: string) {
+        this.text = t;
+      }
+    }
+
+    (globalThis as { SpeechSynthesisUtterance: unknown }).SpeechSynthesisUtterance = MockUtterance;
+    (globalThis as { window: unknown }).window = {
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      setInterval: globalThis.setInterval.bind(globalThis),
+      clearInterval: globalThis.clearInterval.bind(globalThis),
+      speechSynthesis: {
+        get speaking() {
+          return isSpeaking;
+        },
+        pending: false,
+        paused: false,
+        getVoices: () => loadedVoices,
+        addEventListener: (evt: string, fn: () => void) => {
+          const list = listeners.get(evt) || [];
+          list.push(fn);
+          listeners.set(evt, list);
+        },
+        removeEventListener: (evt: string, fn: () => void) => {
+          const list = listeners.get(evt) || [];
+          listeners.set(evt, list.filter((f) => f !== fn));
+        },
+        cancel: () => {
+          cancelCalls += 1;
+          isSpeaking = false;
+        },
+        resume: () => {},
+        speak: (u: MockUtterance) => {
+          spokenUtterances.push({ text: u.text, lang: u.lang });
+          globalThis.setTimeout(() => {
+            u.onstart?.();
+            globalThis.setTimeout(() => u.onend?.(), 5);
+          }, 5);
+        },
+      },
+    };
+
+    // Simulate browser populating Google বাংলা voice asynchronously right after voiceschanged fires
+    globalThis.setTimeout(() => {
+      loadedVoices = [
+        { name: 'Google বাংলা', lang: 'bn-BD', localService: false, default: false, voiceURI: 'bn' } as SpeechSynthesisVoice,
+      ];
+      for (const fn of listeners.get('voiceschanged') || []) fn();
+    }, 20);
+
+    clearXonaTtsCaches();
+    const failFetch502 = (async () =>
+      new Response(JSON.stringify({ error: 'tts_down' }), {
+        status: 502,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch;
+
+    const callGreetRes = await playXonaSpeechWithFallback({
+      text: 'হ্যালো! আমি জোনা, আপনার কী সাহায্য লাগবে বলুন?',
+      lang: 'bn',
+      voices: [],
+      bypassWorkerCooldown: true,
+      fetchImpl: failFetch502,
+    });
+    assert.equal(callGreetRes.ok, true);
+    assert.equal(callGreetRes.used, 'device_bn');
+    assert.ok(cancelCalls >= 1, 'Previous speech should be cancelled with yield before speaking new utterance');
+    assert.equal(spokenUtterances.length, 1);
+    assert.equal(spokenUtterances[0].lang, 'bn-BD');
+    assert.ok(spokenUtterances[0].text.includes('আমি জোনা'));
+  } finally {
+    if (origWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window: unknown }).window = origWindow;
+    }
+    if (origUtterance === undefined) {
+      delete (globalThis as { SpeechSynthesisUtterance?: unknown }).SpeechSynthesisUtterance;
+    } else {
+      (globalThis as { SpeechSynthesisUtterance: unknown }).SpeechSynthesisUtterance = origUtterance;
+    }
+  }
+
+  // 3. Verify XonaAssistantWidget Call Mode + Chat TTS architecture & non-overlap guards
+  assert.ok(
+    ttsSrc.includes('(!params.voices || params.voices.length === 0) &&'),
+    'playXonaSpeechWithFallback must wait for voiceschanged when voices array is empty'
+  );
+  assert.ok(
+    ttsSrc.includes('activeDeviceUtterance = utter'),
+    'speakViaDeviceSynthesis must retain active utterance against Chromium GC'
+  );
+  assert.ok(
+    ttsSrc.includes('window.setTimeout(beginSpeak, 35)'),
+    'speakViaDeviceSynthesis must yield briefly after cancel() before speak()'
+  );
+  assert.ok(
+    widgetSrc.includes('startCallSession') &&
+      widgetSrc.includes('autoSpeakRef.current = true;') &&
+      widgetSrc.includes('writeXonaVoicePrefs(userId, { enabled: true, rate: userVoiceRate });'),
+    'Entering Call Mode must default voice ON synchronously and persist preference'
+  );
+
+  // Call greeting MUST speak FIRST, and maybeResumeCallListen MUST run inside speakText onFinished callback (never before greeting finishes)
+  const callSessionStart = widgetSrc.indexOf('const startCallSession = useCallback(');
+  const callSessionEnd = widgetSrc.indexOf('const handleOpenSheet =', callSessionStart);
+  assert.ok(callSessionStart > 0 && callSessionEnd > callSessionStart);
+  const callSessionBody = widgetSrc.slice(callSessionStart, callSessionEnd);
+  assert.ok(callSessionBody.includes('unlockXonaAudioForGesture()'));
+  assert.ok(callSessionBody.includes('stopListening(true)'));
+  assert.ok(callSessionBody.includes("setCallPhase('speaking')"));
+  assert.ok(
+    callSessionBody.includes('speakText(greetId, greetText, sessionReplyLang, () => {') &&
+      callSessionBody.includes('maybeResumeCallListen();'),
+    'startCallSession must speak greeting first and start mic ONLY inside onFinished callback'
+  );
+  assert.ok(
+    !callSessionBody.includes('startRecognition('),
+    'startCallSession must NEVER start SpeechRecognition synchronously alongside greeting'
+  );
+
+  // Prevent mic/TTS overlap across askXona, speakText, initStreamingTts, and stale rec callbacks
+  assert.ok(widgetSrc.includes('if (recognitionRef.current !== rec) return;'));
+  assert.ok(widgetSrc.includes('voices: availableVoices.length > 0 ? availableVoices : undefined'));
+  assert.ok(widgetSrc.includes('if (autoSpeakRef.current) {\n          speakText(parsed.proposal.id, speakPrompt, replyLang);'));
+  assert.ok(widgetSrc.includes('const shouldSpeak = autoSpeakRef.current;'));
+  assert.ok(!widgetSrc.includes('bypassWorkerCooldown: true'), 'Widget must keep worker cooldown guard intact');
+});
+
+test('Prompt 97: live panel/subtab context, Subscription live prices ("কত টাকা"), bazar history follow-up, abbreviations, Muse style, and instant commands (থামো/আবার বলো/বাংলায় বলো)', async () => {
+  const { detectXonaInstantCommand, XonaPanelContext } = await import('./xonaGuide').then((m) => ({
+    detectXonaInstantCommand: m.detectXonaInstantCommand,
+    XonaPanelContext: null as unknown,
+  }));
+  void XonaPanelContext;
+  const { parseXonaIntent, buildXonaUserDataSummary } = await import('./xonaActions');
+
+  const subCtxLive = {
+    activeTab: 'more',
+    moreSubView: 'subscriptions',
+    isSubscriptionSystemEnabled: true,
+    isSubscriptionFormVisible: true,
+    activePlanId: 'starter_free',
+    activePlanNameBn: 'ফ্রি শুরু',
+    activePlanNameEn: 'Starter Free',
+    subscriptionPlans: [
+      {
+        id: 'starter_free',
+        nameBn: 'ফ্রি শুরু',
+        nameEn: 'Starter Free',
+        priceBDT: 0,
+        monthlyPriceBdt: 0,
+        billingDuration: 'lifetime',
+        isFree: true,
+      },
+      {
+        id: 'pro',
+        nameBn: 'প্রো মাসিক',
+        nameEn: 'Pro Monthly',
+        priceBDT: 79,
+        monthlyPriceBdt: 79,
+        yearlyPriceBdt: 790,
+        billingDuration: 'monthly',
+        benefitsBn: ['ক্লাউড সিঙ্ক', 'অফলাইন ব্যাকআপ'],
+      },
+      {
+        id: 'pro_vip',
+        nameBn: 'ভিআইপি প্লাস',
+        nameEn: 'VIP Plus',
+        priceBDT: 159,
+        monthlyPriceBdt: 159,
+        billingDuration: 'custom',
+        durationDays: 90,
+      },
+    ],
+  };
+
+  const snap = {
+    todayISO: '2026-12-27',
+    currentMonthISO: '2026-12',
+    selectedMonth: '2026-12',
+    profile: {
+      fullName: 'রফিকুল ইসলাম',
+      basicSalary: 6700,
+      grossSalary: 12500,
+      otDivisor: 208,
+      otMultiplier: 2,
+      otWageBase: 'basic' as const,
+      otCalculationMode: 'auto' as const,
+    },
+    overtime: [
+      {
+        id: 'ot1',
+        date: '2026-12-26',
+        month: '2026-12',
+        approvedHours: 3,
+        hourlyRate: 64.42,
+        estimatedEarnings: 193.26,
+        notes: '৩ ঘণ্টা',
+        createdAt: '2026-12-26T12:00:00Z',
+        updatedAt: '2026-12-26T12:00:00Z',
+      },
+    ],
+    salaryRecords: [],
+    payments: [],
+    attendance: [
+      {
+        id: 'att1',
+        date: '2026-12-26',
+        month: '2026-12',
+        status: 'present' as const,
+        createdAt: '2026-12-26T08:00:00Z',
+        updatedAt: '2026-12-26T08:00:00Z',
+      },
+    ],
+    expenses: [
+      {
+        id: 'exp1',
+        date: '2026-12-26',
+        month: '2026-12',
+        category: 'food' as const,
+        amount: 750,
+        description: 'বাজার',
+        paymentMethod: 'cash' as const,
+        createdAt: '2026-12-26T11:00:00Z',
+        updatedAt: '2026-12-26T11:00:00Z',
+      },
+    ],
+    loans: [],
+    reminders: [],
+    alarms: [],
+  };
+
+  // 1. Subscription panel: "কত টাকা", "দাম কত?", "মেয়াদ কত?", "কত?", "sub কত"
+  //    MUST answer exact live plan prices & durations — NEVER "কোন টাকা?" / "which money?"
+  for (const subQuery of ['কত টাকা', 'দাম কত?', 'মেয়াদ কত?', 'কত?', 'sub কত']) {
+    const gAns = answerXonaFromInAppGuide({
+      question: subQuery,
+      activeTab: 'more',
+      moreSubView: 'subscriptions',
+      panelContext: subCtxLive,
+      lang: 'bn',
+    });
+    assert.equal(gAns.matchedTabId, 'subscriptions', `Guide match for "${subQuery}"`);
+    assert.ok(gAns.reply.includes('৭৯'), `Live Pro price ৳৭৯ expected in guide reply for "${subQuery}": ${gAns.reply}`);
+    assert.ok(gAns.reply.includes('৭৯০'), `Live yearly price ৳৭৯০ expected for "${subQuery}"`);
+    assert.ok(gAns.reply.includes('৯০ দিন'), `Live custom duration expected for "${subQuery}"`);
+    assert.ok(!/কোন\s*টাকা|which\s*money|বুঝতে\s*পারিনি/i.test(gAns.reply));
+
+    const intentAns = parseXonaIntent(subQuery, snap as never, null, subCtxLive);
+    assert.equal(intentAns.type, 'query', `Intent match for "${subQuery}"`);
+    if (intentAns.type === 'query') {
+      assert.ok(intentAns.replyBn.includes('৭৯'));
+      assert.ok(!/কোন\s*টাকা|which\s*money/i.test(intentAns.replyBn));
+    }
+  }
+
+  // Free mode when subscription system is disabled
+  const subCtxFree = {
+    activeTab: 'more',
+    moreSubView: 'subscriptions',
+    isSubscriptionSystemEnabled: false,
+    isSubscriptionFormVisible: false,
+    subscriptionPlans: subCtxLive.subscriptionPlans,
+  };
+  const freeAns = parseXonaIntent('কত টাকা?', snap as never, null, subCtxFree);
+  assert.equal(freeAns.type, 'query');
+  if (freeAns.type === 'query') {
+    assert.ok(freeAns.replyBn.includes('সম্পূর্ণ ফ্রি (৳ ০)'));
+  }
+
+  // 2. Bazar history context follow-up: talking about বাজার -> "৫০০ টাকা" logs expense food directly (no "খরচ, আয় নাকি ধার?")
+  const bazarHistory = [
+    { role: 'user' as const, text: 'আজ বাজার করছি' },
+    { role: 'assistant' as const, text: 'বাজারের কত টাকা খরচ হয়েছে?' },
+  ];
+  const bazarFollow = parseXonaIntent('৫০০ টাকা', snap as never, null, { activeTab: 'dashboard' }, bazarHistory);
+  assert.equal(bazarFollow.type, 'action', 'Bazar follow-up "৫০০ টাকা" must resolve directly to expense action');
+  if (bazarFollow.type === 'action') {
+    assert.equal(bazarFollow.proposal.kind, 'expense');
+    assert.equal(bazarFollow.proposal.expenseCategory, 'food');
+    assert.equal(bazarFollow.proposal.amount, 500);
+  }
+
+  // Without panel/history, bare "৫০০ টাকা" still clarifies safely
+  const bareClarify = parseXonaIntent('৫০০ টাকা', snap as never);
+  assert.equal(bareClarify.type, 'clarify');
+
+  // Active panel follow-ups across Expenses, Salary, Overtime subtab
+  const expPanelQuery = parseXonaIntent('কত টাকা?', snap as never, null, { activeTab: 'expenses' });
+  assert.equal(expPanelQuery.type, 'query');
+  if (expPanelQuery.type === 'query') {
+    assert.ok(expPanelQuery.replyBn.includes('৭৫০'));
+  }
+
+  const otSubtabQuery = parseXonaIntent('কত?', snap as never, null, {
+    activeTab: 'attendance',
+    subTabs: { attendanceSubTab: 'overtime' },
+  });
+  assert.equal(otSubtabQuery.type, 'query');
+  if (otSubtabQuery.type === 'query') {
+    assert.ok(otSubtabQuery.replyBn.includes('৩ ঘণ্টা'));
+  }
+
+  // 3. Abbreviations & short words NEVER fail as unintelligible while true gibberish still does
+  for (const validShort of ['কত?', 'নগদ', 'sub', 'ot', 'att', 'sal', 'exp', 'থামো', 'বাংলায় বলো', 'আবার বলো']) {
+    assert.equal(isXonaUnintelligibleInput(validShort), false, `Must NOT mark "${validShort}" unintelligible`);
+  }
+  assert.equal(isXonaUnintelligibleInput('asdfgh'), true);
+  assert.equal(isXonaUnintelligibleInput('কখগঘঙ'), true);
+
+  // 4. Instant user commands
+  assert.equal(detectXonaInstantCommand('থামো'), 'stop');
+  assert.equal(detectXonaInstantCommand('stop'), 'stop');
+  assert.equal(detectXonaInstantCommand('আবার বলো'), 'repeat');
+  assert.equal(detectXonaInstantCommand('repeat'), 'repeat');
+  assert.equal(detectXonaInstantCommand('বাংলায় বলো'), 'speak_bangla');
+  assert.equal(detectXonaInstantCommand('speak bangla'), 'speak_bangla');
+
+  // 5. Muse prompt & live panel context forwarding
+  const summary = buildXonaUserDataSummary(snap as never, subCtxLive);
+  assert.ok(summary.includes('ActiveScreen=subscriptions') && summary.includes('LivePlans='));
+  const tabCtx = buildXonaTabContext('attendance', undefined, { attendanceSubTab: 'overtime' }, subCtxLive);
+  assert.equal(tabCtx.tabId, 'overtime');
+  assert.ok(tabCtx.livePanelFacts?.includes('LivePlans='));
+  const prompt = buildXonaWorkerSystemPrompt({
+    lang: 'bn',
+    activeTab: 'more',
+    moreSubView: 'subscriptions',
+    panelContext: subCtxLive,
+    userSummary: summary,
+  });
+  assert.ok(prompt.includes('Muse') && prompt.includes('LivePlans=['));
+
+  const widgetSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/XonaAssistantWidget.tsx'), 'utf8');
+  assert.ok(widgetSrc.includes('detectXonaInstantCommand(question)'));
+  assert.ok(widgetSrc.includes('parseXonaIntent(question, snapshot, pendingClarification, panelContext, sessionHistory)'));
+  assert.ok(widgetSrc.includes('panelContext,'));
+});
+
+
 
