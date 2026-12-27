@@ -5144,7 +5144,7 @@ test('Prompt 107: Chatbox is strictly silent text-only, Call Mode speaks in user
   const callSessionEnd = widgetSrc.indexOf('const handleOpenSheet =', callSessionStart);
   const callSessionBody = widgetSrc.slice(callSessionStart, callSessionEnd);
   assert.ok(callSessionBody.includes('voiceLangFallbackRef.current = false;'), 'New call must reset any stale en-US recognition fallback');
-  assert.ok(callSessionBody.includes("detectXonaReplyLanguage(lastUserMsg.text, 'bn')"), 'Call greeting must mirror user language with Bangla default');
+  assert.ok(callSessionBody.includes("const callGreetLang: 'bn' | 'en' = 'bn';"), 'Call greeting must default to full Bangla on every new call');
 
   const exitCallStart = widgetSrc.indexOf('const handleExitCallMode = useCallback(');
   const exitCallEnd = widgetSrc.indexOf('const resetCallIdleTimer = useCallback(', exitCallStart);
@@ -5157,3 +5157,34 @@ test('Prompt 107: Chatbox is strictly silent text-only, Call Mode speaks in user
     'Bangla speech must never select the English voice profile'
   );
 });
+
+test('Prompt 108: Default language & greeting stay full Bangla (UI stays Bangla), Chat voice defaults OFF with no auto-speak, Call speaks Bangla instantly, and Facebook login is hidden behind flag with code preserved', async () => {
+  const fs = await import('node:fs');
+  const widgetSrc = fs.readFileSync(new URL('../components/XonaAssistantWidget.tsx', import.meta.url), 'utf8');
+  const authViewSrc = fs.readFileSync(new URL('../components/AuthWelcomeView.tsx', import.meta.url), 'utf8');
+
+  // 1) readXonaVoicePrefs defaults OFF (enabled: false)
+  const freshPrefs = readXonaVoicePrefs(`prompt108_fresh_${Date.now()}`);
+  assert.equal(freshPrefs.enabled, false, 'Default Xona voice preference must be OFF (false)');
+
+  // 2) Chat voice initializes OFF and does not re-enable from localStorage or toggle in Chat Mode
+  assert.ok(widgetSrc.includes('const [autoSpeak, setAutoSpeak] = useState<boolean>(false);'), 'Chat autoSpeak state must initialize OFF');
+  assert.ok(widgetSrc.includes("if (!callModeRef.current) {\n                      autoSpeakRef.current = false;\n                      setAutoSpeak(false);\n                      return;\n                    }"), 'Speaker toggle in Chat Mode must stay silent and never enable Chat auto-speak');
+
+  // 3) Opening Xona and starting a new Call ALWAYS greet in full Bangla and keep UI chrome Bangla
+  const openStart = widgetSrc.indexOf('const handleOpenSheet = (initialMode');
+  const openEnd = widgetSrc.indexOf('const handleEnterCallMode =', openStart);
+  const openBody = widgetSrc.slice(openStart, openEnd);
+  assert.ok(openBody.includes("setSessionReplyLang('bn');") && openBody.includes("lang: 'bn'"), 'Opening Xona must always reset UI & greeting to Bangla');
+  assert.ok(openBody.includes('autoSpeakRef.current = false;'), 'Opening Chat must force autoSpeak OFF');
+
+  assert.ok(!widgetSrc.includes('setSessionReplyLang(replyLang);'), 'Answering one English question must never flip the Xona UI chrome to English');
+  assert.ok(!widgetSrc.includes('setSessionReplyLang(guideLang);'), 'Clicking a guide chip must never flip the Xona UI chrome to English');
+
+  // 4) Facebook login is temporarily hidden behind ENABLE_FACEBOOK_LOGIN = false while preserving all code
+  assert.ok(authViewSrc.includes('export const ENABLE_FACEBOOK_LOGIN = false;'), 'Facebook login must be gated OFF via ENABLE_FACEBOOK_LOGIN flag');
+  assert.ok(authViewSrc.includes('{ENABLE_FACEBOOK_LOGIN && ('), 'Facebook button must be conditionally hidden when flag is false');
+  assert.ok(authViewSrc.includes('handleFacebookSignIn') && authViewSrc.includes('loginWithFacebook'), 'Facebook handler code must stay preserved to re-enable later');
+  assert.ok(authViewSrc.includes('data-testid="google-signin-btn"'), 'Google circular login button must remain active');
+});
+

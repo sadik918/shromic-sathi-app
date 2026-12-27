@@ -111,7 +111,6 @@ import {
   splitReadySentences,
   writeXonaHiddenPreference,
   writeXonaUserStyle,
-  writeXonaVoicePrefs,
   type XonaActiveSubTabs,
   type XonaConversationTurn,
   type XonaPanelContext,
@@ -428,7 +427,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     null
   );
   const [pendingUndo, setPendingUndo] = useState<XonaPendingUndo | null>(null);
-  const [autoSpeak, setAutoSpeak] = useState<boolean>(() => readXonaVoicePrefs(userId).enabled);
+  // Prompt 108: Chat voice is strictly OFF by default (Call Mode turns voice ON inside Call session only).
+  const [autoSpeak, setAutoSpeak] = useState<boolean>(false);
   const [userVoiceRate, setUserVoiceRate] = useState<number>(() => readXonaVoicePrefs(userId).rate);
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const [isListening, setIsListening] = useState(false);
@@ -684,15 +684,21 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       const detail = (evt as CustomEvent<{ userId?: string; prefs?: XonaUserVoicePrefs }>).detail;
       if (!detail || detail.userId === (userId || 'guest')) {
         const next = detail?.prefs || readXonaVoicePrefs(userId);
-        setAutoSpeak(next.enabled);
         setUserVoiceRate(next.rate);
+        if (!callModeRef.current) {
+          autoSpeakRef.current = false;
+          setAutoSpeak(false);
+        }
       }
     };
     const onVoiceStorage = (evt: StorageEvent) => {
       if (evt.key === getXonaVoicePrefsStorageKey(userId)) {
         const next = readXonaVoicePrefs(userId);
-        setAutoSpeak(next.enabled);
         setUserVoiceRate(next.rate);
+        if (!callModeRef.current) {
+          autoSpeakRef.current = false;
+          setAutoSpeak(false);
+        }
       }
     };
     window.addEventListener(XONA_VOICE_PREFS_EVENT, onVoicePrefsUpdated);
@@ -729,10 +735,16 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     }
     try {
       const vp = readXonaVoicePrefs(userId);
-      setAutoSpeak(vp.enabled);
       setUserVoiceRate(vp.rate);
+      if (!callModeRef.current) {
+        autoSpeakRef.current = false;
+        setAutoSpeak(false);
+      }
     } catch {
-      setAutoSpeak(true);
+      if (!callModeRef.current) {
+        autoSpeakRef.current = false;
+        setAutoSpeak(false);
+      }
       setUserVoiceRate(0.95);
     }
     try {
@@ -1888,12 +1900,10 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       callModeRef.current = true;
       resetCallIdleTimerRef.current();
 
-      const lastUserMsg = [...messagesRef.current].reverse().find((m) => m.role === 'user');
-      const callGreetLang: 'bn' | 'en' = lastUserMsg
-        ? detectXonaReplyLanguage(lastUserMsg.text, 'bn')
-        : 'bn';
-      setSessionReplyLang(callGreetLang);
-      sessionReplyLangRef.current = callGreetLang;
+      // Prompt 108: Default language, greeting, and UI stay full Bangla on every new Call; English replies only when user speaks English.
+      const callGreetLang: 'bn' | 'en' = 'bn';
+      setSessionReplyLang('bn');
+      sessionReplyLangRef.current = 'bn';
 
       if (pendingProposalRef.current) {
         setCallPhase('confirming');
@@ -1951,6 +1961,13 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     unlockXonaAudioForGesture();
     setVoiceError('');
     setConfirmClearOpen(false);
+    // Prompt 108: Opening Xona always keeps UI & greeting in Bangla, and Chat voice strictly OFF by default.
+    setSessionReplyLang('bn');
+    sessionReplyLangRef.current = 'bn';
+    if (initialMode !== 'call') {
+      autoSpeakRef.current = false;
+      setAutoSpeak(false);
+    }
     setViewMode(initialMode);
     setIsOpen(true);
     pingXonaKeepWarmHealth();
@@ -1959,7 +1976,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       const introText = buildXonaGreeting({
         guideLabelBn: currentGuide.labelBn,
         guideLabelEn: currentGuide.labelEn,
-        lang: sessionReplyLang,
+        lang: 'bn',
         userName: data.profile.fullName,
         seed: prev.length,
         mentionTab: false,
@@ -1972,7 +1989,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           text: introText,
           timestamp: new Date().toISOString(),
           tabId: currentGuide.id,
-          replyLang: sessionReplyLang,
+          replyLang: 'bn',
         },
       ];
     });
@@ -2788,10 +2805,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         setMessages((prev) => [...prev, userMsg]);
       }
 
-      // Mirror reply language strictly to the user's message (Bangla/Banglish -> 'bn', English -> 'en').
-      // Never force reply language from app UI language.
+      // Prompt 108: Reply mirrors English only when user writes/speaks English; UI chrome stays Bangla.
       let replyLang: 'bn' | 'en' = detectXonaReplyLanguage(question, 'bn');
-      setSessionReplyLang(replyLang);
       let isReplyBn = replyLang === 'bn';
       let questionForWorker = question;
 
@@ -4464,17 +4479,22 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                       }
                       return;
                     }
+                    // Prompt 108: Chatbox stays silent text-only; speaker toggle controls Call Mode voice only.
+                    if (!callModeRef.current) {
+                      autoSpeakRef.current = false;
+                      setAutoSpeak(false);
+                      return;
+                    }
                     unlockXonaAudioForGesture();
                     const nextEnabled = !autoSpeak;
                     autoSpeakRef.current = nextEnabled;
                     setAutoSpeak(nextEnabled);
-                    writeXonaVoicePrefs(userId, { enabled: nextEnabled, rate: userVoiceRate });
                     if (nextEnabled) {
                       const latestReply = [...messagesRef.current]
                         .reverse()
                         .find((m) => m.role === 'assistant' && m.text.trim().length > 0);
                       if (latestReply) {
-                        const langToSpeak = latestReply.replyLang || (isReplySessionBn ? 'bn' : 'en');
+                        const langToSpeak = latestReply.replyLang || 'bn';
                         evictXonaTtsCacheEntry(latestReply.text, langToSpeak);
                         speakText(latestReply.id, latestReply.text, langToSpeak, () => {
                           if (callModeRef.current && !pendingProposalRef.current) {
@@ -4772,8 +4792,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                     unlockXonaAudioForGesture();
                     if (chip.includes('এই tab-এ') || chip.toLowerCase().includes('this tab')) {
                       stopStreaming();
-                      const guideLang = detectXonaReplyLanguage(chip, sessionReplyLang);
-                      setSessionReplyLang(guideLang);
+                      const guideLang = detectXonaReplyLanguage(chip, 'bn');
                       const guideText = formatXonaGuideReply(currentGuide, guideLang);
                       lastTopicTabRef.current = currentGuide.id;
                       const u: XonaChatMessage = {

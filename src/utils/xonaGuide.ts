@@ -3016,14 +3016,14 @@ export function getXonaVoicePrefsStorageKey(userId?: string | null): string {
 export function readXonaVoicePrefs(userId?: string | null): XonaUserVoicePrefs {
   try {
     const raw = localStorage.getItem(getXonaVoicePrefsStorageKey(userId));
-    if (!raw) return { enabled: true, rate: 0.95 };
+    if (!raw) return { enabled: false, rate: 0.95 };
     const parsed = JSON.parse(raw) as Partial<XonaUserVoicePrefs>;
     return {
-      enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : true,
+      enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : false,
       rate: clampXonaVoiceRate(typeof parsed.rate === 'number' ? parsed.rate : 0.95),
     };
   } catch {
-    return { enabled: true, rate: 0.95 };
+    return { enabled: false, rate: 0.95 };
   }
 }
 

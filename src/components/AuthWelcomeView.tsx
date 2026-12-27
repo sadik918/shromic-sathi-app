@@ -36,6 +36,10 @@ export interface AuthWelcomeViewProps {
   onForgotPasswordOpened?: () => void;
 }
 
+// Temporarily hidden until Facebook provider credentials are configured in Firebase Console.
+// Flip to true to re-enable the circular Facebook login button immediately.
+export const ENABLE_FACEBOOK_LOGIN = false;
+
 export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
   openForgotPasswordOnMount = false,
   onForgotPasswordOpened,
@@ -685,24 +689,26 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
                 </div>
               )}
 
-              {/* 1. Social Icon Buttons (Facebook + Google — circular icons only, no text) */}
+              {/* 1. Social Icon Buttons (Google active; Facebook temporarily hidden via ENABLE_FACEBOOK_LOGIN) */}
               <div className="space-y-2">
                 <div className="flex items-center justify-center gap-4">
-                  <button
-                    type="button"
-                    data-testid="facebook-signin-btn"
-                    onClick={handleFacebookSignIn}
-                    disabled={isSubmitting}
-                    aria-label={lang === 'bn' ? 'ফেসবুক দিয়ে লগইন' : 'Continue with Facebook'}
-                    title={lang === 'bn' ? 'ফেসবুক' : 'Facebook'}
-                    className={`w-12 h-12 rounded-full bg-[#1877F2] hover:bg-[#166FE5] text-white flex items-center justify-center shadow-[0_6px_16px_-6px_rgba(24,119,242,0.55)] active:scale-95 transition-all cursor-pointer disabled:opacity-60 ${
-                      isFacebookSubmitting ? 'ring-2 ring-[#1877F2]/40 ring-offset-2 dark:ring-offset-slate-900' : ''
-                    }`}
-                  >
-                    <svg className="w-5 h-5" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
-                      <path d="M13.5 22v-8.2h2.75l.41-3.2H13.5V8.56c0-.93.26-1.56 1.59-1.56h1.7V4.14A22.7 22.7 0 0 0 14.31 4c-2.46 0-4.14 1.5-4.14 4.25v2.35H7.4v3.2h2.77V22h3.33Z" />
-                    </svg>
-                  </button>
+                  {ENABLE_FACEBOOK_LOGIN && (
+                    <button
+                      type="button"
+                      data-testid="facebook-signin-btn"
+                      onClick={handleFacebookSignIn}
+                      disabled={isSubmitting}
+                      aria-label={lang === 'bn' ? 'ফেসবুক দিয়ে লগইন' : 'Continue with Facebook'}
+                      title={lang === 'bn' ? 'ফেসবুক' : 'Facebook'}
+                      className={`w-12 h-12 rounded-full bg-[#1877F2] hover:bg-[#166FE5] text-white flex items-center justify-center shadow-[0_6px_16px_-6px_rgba(24,119,242,0.55)] active:scale-95 transition-all cursor-pointer disabled:opacity-60 ${
+                        isFacebookSubmitting ? 'ring-2 ring-[#1877F2]/40 ring-offset-2 dark:ring-offset-slate-900' : ''
+                      }`}
+                    >
+                      <svg className="w-5 h-5" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
+                        <path d="M13.5 22v-8.2h2.75l.41-3.2H13.5V8.56c0-.93.26-1.56 1.59-1.56h1.7V4.14A22.7 22.7 0 0 0 14.31 4c-2.46 0-4.14 1.5-4.14 4.25v2.35H7.4v3.2h2.77V22h3.33Z" />
+                      </svg>
+                    </button>
+                  )}
 
                   <button
                     type="button"
