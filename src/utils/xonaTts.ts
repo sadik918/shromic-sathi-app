@@ -63,8 +63,8 @@ const SESSION_CACHE_PREFIX = 'shromik_xona_tts_v2_';
 const SESSION_CACHE_INDEX_KEY = 'shromik_xona_tts_v2_index';
 const MAX_SESSION_CACHE_ITEMS = 12;
 const MAX_SESSION_CACHE_BYTES = 64 * 1024;
-const WORKER_TTS_TIMEOUT_MS = 2_500;
-const SERVER_TTS_TIMEOUT_MS = 20_000;
+const WORKER_TTS_TIMEOUT_MS = 2_200;
+const SERVER_TTS_TIMEOUT_MS = 5_000;
 const XONA_TTS_ADMIN_LOGS_KEY = 'shromik_xona_tts_admin_logs_v1';
 const MAX_ADMIN_TTS_LOGS = 15;
 // Valid 44-byte silent 16-bit mono WAV used strictly to unlock HTMLAudioElement inside user gesture
@@ -86,8 +86,11 @@ const inFlightTtsRequests = new Map<
   >
 >();
 let directWorkerTtsCooldownUntil = 0;
+let serverTtsCooldownUntil = 0;
 let serverTtsSpaFallback = false;
 let sharedGestureAudioEl: HTMLAudioElement | null = null;
+let sharedAckAudioEl: HTMLAudioElement | null = null;
+let ackToneObjectUrl = '';
 let sharedPlaybackActive = false;
 let gestureAudioElUnlocked = false;
 let silentPrimeSeq = 0;
@@ -100,10 +103,21 @@ export function getUnlockedXonaAudioElement(): HTMLAudioElement | null {
 /** Resets in-memory audio unlock & element references cleanly (used between unit tests). */
 export function resetXonaAudioPlaybackForTest(): void {
   sharedGestureAudioEl = null;
+  sharedAckAudioEl = null;
+  if (ackToneObjectUrl && typeof URL !== 'undefined') {
+    try {
+      URL.revokeObjectURL(ackToneObjectUrl);
+    } catch {
+      // ignore
+    }
+  }
+  ackToneObjectUrl = '';
   sharedPlaybackActive = false;
   gestureAudioElUnlocked = false;
   silentPrimeSeq = 0;
   serverTtsSpaFallback = false;
+  serverTtsCooldownUntil = 0;
+  directWorkerTtsCooldownUntil = 0;
 }
 
 /**
@@ -167,6 +181,59 @@ export function unlockXonaAudioForGesture(): void {
   }
 }
 
+/** Builds a soft 95ms dual-tone PCM WAV chime (pure PCM/WAV blob) for instant Call Mode turn acknowledgement. */
+export function buildXonaAckChimeWav(): Uint8Array {
+  const sampleRate = 16_000;
+  const durationSec = 0.095;
+  const sampleCount = Math.floor(sampleRate * durationSec);
+  const pcm = new Uint8Array(sampleCount * 2);
+  const view = new DataView(pcm.buffer);
+  for (let i = 0; i < sampleCount; i += 1) {
+    const t = i / sampleRate;
+    const freq = t < 0.045 ? 587.33 : 880;
+    const env = Math.sin(Math.PI * (i / Math.max(1, sampleCount - 1)));
+    const sample = Math.sin(2 * Math.PI * freq * t) * env * 0.24;
+    view.setInt16(i * 2, Math.max(-32767, Math.min(32767, Math.round(sample * 32767))), true);
+  }
+  return wrapPcm16ToWav(pcm, sampleRate, 1);
+}
+
+/**
+ * Plays a crisp, non-blocking soft chime via direct `<audio>` blob URL so the user
+ * gets instant audible feedback the moment Call Mode captures a long speech turn.
+ */
+export function playXonaCallAckTone(): void {
+  if (typeof window === 'undefined' || typeof Audio === 'undefined' || typeof URL === 'undefined') {
+    return;
+  }
+  try {
+    if (sharedPlaybackActive) return;
+    if (!ackToneObjectUrl) {
+      const wavBytes = buildXonaAckChimeWav();
+      const safeBytes = new Uint8Array(wavBytes.byteLength);
+      safeBytes.set(wavBytes);
+      ackToneObjectUrl = URL.createObjectURL(new Blob([safeBytes], { type: 'audio/wav' }));
+    }
+    if (!sharedAckAudioEl) {
+      sharedAckAudioEl = new Audio();
+      (sharedAckAudioEl as unknown as { playsInline?: boolean }).playsInline = true;
+      sharedAckAudioEl.setAttribute?.('playsinline', 'true');
+    }
+    sharedAckAudioEl.muted = false;
+    sharedAckAudioEl.volume = 0.4;
+    sharedAckAudioEl.currentTime = 0;
+    sharedAckAudioEl.src = ackToneObjectUrl;
+    const p = sharedAckAudioEl.play?.();
+    if (p && typeof p.catch === 'function') {
+      void p.catch(() => {
+        // Ignore restricted autoplay on non-gesture ack chime; real answer TTS still speaks
+      });
+    }
+  } catch {
+    // ignore ack chime setup errors
+  }
+}
+
 /** Common short phrases prioritized for cross-turn reuse in sessionStorage cache. */
 export const XONA_COMMON_PHRASE_HINTS = [
   'বলুন, শুনছি',
@@ -181,6 +248,7 @@ export const XONA_COMMON_PHRASE_HINTS = [
 export function clearXonaTtsCaches(): void {
   memoryTtsCache.clear();
   directWorkerTtsCooldownUntil = 0;
+  serverTtsCooldownUntil = 0;
   serverTtsSpaFallback = false;
   try {
     if (typeof sessionStorage !== 'undefined') {
@@ -1066,8 +1134,12 @@ export async function fetchXonaTtsAudio(params: {
       }
     }
 
-    // 2. App server route /api/xona/tts (skipped once SPA HTML rewrite detected so static hosting falls back at 0ms)
-    if (!effectiveSignal?.aborted && (!serverTtsSpaFallback || Boolean(params.fetchImpl))) {
+    // 2. App server route /api/xona/tts (skipped once SPA HTML rewrite detected or cooled down after timeout/502)
+    if (
+      !effectiveSignal?.aborted &&
+      (!serverTtsSpaFallback || Boolean(params.fetchImpl)) &&
+      (params.bypassWorkerCooldown || Date.now() > serverTtsCooldownUntil)
+    ) {
       const linked = linkTimeoutSignal(effectiveSignal, SERVER_TTS_TIMEOUT_MS);
       try {
         const resp = await doFetch('/api/xona/tts', {
@@ -1100,6 +1172,7 @@ export async function fetchXonaTtsAudio(params: {
           } else {
             const decoded = await decodeTtsAudioResponse(resp, doFetch);
             if (decoded) {
+              serverTtsCooldownUntil = 0;
               saveCachedAudio(cacheKey, spokenText, decoded);
               return {
                 ok: true,
@@ -1109,6 +1182,7 @@ export async function fetchXonaTtsAudio(params: {
                 spokenText,
               };
             }
+            serverTtsCooldownUntil = Date.now() + 30_000;
             recordXonaTtsAdminStatus('server', resp.status, 'invalid_audio_payload');
             lastDetailReason = 'invalid_audio_payload';
           }
@@ -1122,6 +1196,14 @@ export async function fetchXonaTtsAudio(params: {
           } catch {
             // ignore non-JSON error body
           }
+          if (
+            resp.status === 500 ||
+            resp.status === 502 ||
+            resp.status === 503 ||
+            resp.status === 504
+          ) {
+            serverTtsCooldownUntil = Date.now() + 30_000;
+          }
           recordXonaTtsAdminStatus('server', resp.status, serverReason || `http_${resp.status}`);
           lastDetailReason = serverReason || `http_${resp.status}`;
         }
@@ -1130,6 +1212,7 @@ export async function fetchXonaTtsAudio(params: {
           return { ok: false, aborted: true, reason: 'aborted', detailReason: 'aborted', spokenText };
         }
         if (linked.didTimeout()) {
+          serverTtsCooldownUntil = Date.now() + 30_000;
           lastDetailReason = 'timeout';
         } else if (lastDetailReason === 'worker_unreachable') {
           lastDetailReason = 'network_or_cors';
@@ -1550,6 +1633,7 @@ async function speakViaDeviceSynthesisDetailed(
         opts.signal.addEventListener('abort', onAbort, { once: true });
       }
 
+      let speakInvokedAt = 0;
       utter.onstart = () => {
         started = true;
         if (startGuardTimer !== null) {
@@ -1560,7 +1644,14 @@ async function speakViaDeviceSynthesisDetailed(
           opts.onStart?.();
         }
       };
-      utter.onend = () => finish(true);
+      utter.onend = () => {
+        const elapsed = speakInvokedAt ? Date.now() - speakInvokedAt : 0;
+        if (!started && opts.text.length >= 8 && elapsed > 0 && elapsed < 40) {
+          finish(false, 'instant_silent_end');
+          return;
+        }
+        finish(true);
+      };
       utter.onerror = (evt: unknown) => {
         const errCode = String((evt as { error?: unknown } | null)?.error || 'synthesis_error');
         finish(false, errCode);
@@ -1604,6 +1695,7 @@ async function speakViaDeviceSynthesisDetailed(
           }, 9_500);
         }
 
+        speakInvokedAt = Date.now();
         window.speechSynthesis.resume?.();
         window.speechSynthesis.speak(utter);
       };
@@ -1650,6 +1742,8 @@ export async function playXonaSpeechWithFallback(params: {
   fetchImpl?: typeof fetch;
   isOnline?: boolean;
   bypassWorkerCooldown?: boolean;
+  preferFastDeviceFallback?: boolean;
+  allowNativeBnWithoutListedVoice?: boolean;
   playAudioBytesImpl?: (opts: PlayAudioBytesOptions) => Promise<boolean>;
   speakSynthesisImpl?: (opts: SpeakSynthesisOptions) => Promise<boolean>;
 }): Promise<XonaTtsPlaybackResult> {
@@ -1797,16 +1891,38 @@ export async function playXonaSpeechWithFallback(params: {
   }
 
   // Bangla path:
-  // 1) Worker / Server TTS -> direct <audio> blob URL playback
-  let fetchedBn = await fetchXonaTtsAudio({
-    text: spokenText,
-    lang: 'bn',
-    workerUrl: params.workerUrl,
-    signal: params.signal,
-    fetchImpl: params.fetchImpl,
-    isOnline: params.isOnline,
-    bypassWorkerCooldown: params.bypassWorkerCooldown,
-  });
+  // In Call Mode, if Worker/Server TTS already failed/timed out recently, jump straight to device Bangla TTS immediately (<50ms)
+  const skipSlowRemoteForCall =
+    Boolean(params.preferFastDeviceFallback) &&
+    !params.bypassWorkerCooldown &&
+    Date.now() < directWorkerTtsCooldownUntil &&
+    (serverTtsSpaFallback || Date.now() < serverTtsCooldownUntil);
+
+  let fetchedBn:
+    | ({ ok: true } & XonaTtsAudioPayload)
+    | {
+        ok: false;
+        aborted?: boolean;
+        reason: 'empty' | 'aborted' | 'offline' | 'unavailable';
+        detailReason?: string;
+        spokenText: string;
+      } = skipSlowRemoteForCall
+    ? {
+        ok: false,
+        reason: 'unavailable',
+        detailReason: 'remote_cooldown_fast_device_bn',
+        spokenText,
+      }
+    : await fetchXonaTtsAudio({
+        text: spokenText,
+        lang: 'bn',
+        workerUrl: params.workerUrl,
+        signal: params.signal,
+        fetchImpl: params.fetchImpl,
+        isOnline: params.isOnline,
+        bypassWorkerCooldown: params.bypassWorkerCooldown,
+      });
+
   // Retry once on brief network glitch (skip slow retry on timeout/502/SPA fallback so Call Mode speaks fast)
   if (
     !fetchedBn.ok &&
@@ -1851,7 +1967,7 @@ export async function playXonaSpeechWithFallback(params: {
     exactError = played.exactError;
   }
 
-  // 2) If worker/server audio failed or was blocked, speak immediately via device speechSynthesis Bangla
+  // 2) If worker/server audio failed, timed out, or was blocked, speak immediately via device speechSynthesis Bangla
   const availableVoices = await ensureDeviceVoicesLoaded();
   if (isBanglaVoiceAvailable(availableVoices)) {
     const bnVoice = pickXonaFemaleVoice(
@@ -1874,6 +1990,9 @@ export async function playXonaSpeechWithFallback(params: {
         return { ok: false, aborted: true, used: 'device_bn', spokenText, reason: 'aborted' };
       }
       if (spoke.ok) {
+        if (!customSpeakSynth) {
+          recordXonaTtsAdminStatus('playback', 'ok', `device_bn (${bnVoice.lang})`);
+        }
         return { ok: true, used: 'device_bn', spokenText };
       }
       if (spoke.errorCode === 'not-allowed') {
@@ -1886,7 +2005,7 @@ export async function playXonaSpeechWithFallback(params: {
       }
     }
   } else if (
-    availableVoices.length === 0 &&
+    (availableVoices.length === 0 || params.allowNativeBnWithoutListedVoice) &&
     typeof window !== 'undefined' &&
     'speechSynthesis' in window &&
     typeof SpeechSynthesisUtterance === 'function'
@@ -1904,6 +2023,9 @@ export async function playXonaSpeechWithFallback(params: {
       return { ok: false, aborted: true, used: 'device_bn', spokenText, reason: 'aborted' };
     }
     if (spokeNative.ok) {
+      if (!customSpeakSynth) {
+        recordXonaTtsAdminStatus('playback', 'ok', 'device_bn (native bn-BD)');
+      }
       return { ok: true, used: 'device_bn', spokenText };
     }
     if (spokeNative.errorCode === 'not-allowed') {

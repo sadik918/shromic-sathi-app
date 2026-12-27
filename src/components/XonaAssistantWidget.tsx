@@ -39,6 +39,8 @@ import { filterPublishedPlans } from '../utils/subscriptionLogic';
 import { getConfiguredPaymentMethods, hasPaidPlansLive } from '../utils/subscriptionV2';
 import {
   XONA_ASSISTANT_NAME_BN,
+  XONA_CALL_ACK_TEXT_BN,
+  XONA_CALL_ACK_TEXT_EN,
   XONA_CALL_SENTENCE_SILENCE_MS,
   XONA_CLIENT_ANSWER_RETRIES,
   XONA_CLIENT_RETRY_DELAYS_MS,
@@ -121,6 +123,7 @@ import {
 } from '../utils/xonaKnowledgePack';
 import {
   evictXonaTtsCacheEntry,
+  playXonaCallAckTone,
   playXonaSpeechWithFallback,
   prefetchXonaTtsAudio,
   unlockXonaAudioForGesture,
@@ -476,6 +479,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   const callTurnBufferRef = useRef<string>('');
   const callTurnLastResultAtRef = useRef<number>(0);
   const callTurnHasFinalRef = useRef<boolean>(false);
+  const callManualFlushRef = useRef<(() => boolean) | null>(null);
   const chatProxySpaFallbackRef = useRef<boolean>(false);
   const sessionReplyLangRef = useRef<'bn' | 'en'>(sessionReplyLang);
   const resetCallIdleTimerRef = useRef<() => void>(() => {});
@@ -1090,6 +1094,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
               workerUrl: publicConfig.workerUrl,
               voices: availableVoices.length > 0 ? availableVoices : undefined,
               signal: controller.signal,
+              preferFastDeviceFallback: callModeRef.current,
+              allowNativeBnWithoutListedVoice: true,
               onAudioStart: () => {
                 anyChunkPlayed = true;
                 if (ttsSessionRef.current === sessionToken && !controller.signal.aborted) {
@@ -1195,6 +1201,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
 
         const submitAccumulatedCallSentence = (rawCandidate: string) => {
           clearSentenceSilenceTimer();
+          callManualFlushRef.current = null;
           const finalFull = mergeCallSentenceTranscript(callTurnBufferRef.current, rawCandidate);
           callTurnBufferRef.current = '';
           callTurnLastResultAtRef.current = 0;
@@ -1204,6 +1211,32 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           setLiveTranscript(finalFull);
           void askXonaRef.current(finalFull, 'voice', { fromCall: true });
         };
+
+        if (forCall) {
+          callManualFlushRef.current = () => {
+            const pendingText = mergeCallSentenceTranscript(
+              callTurnBufferRef.current,
+              mergeCallSentenceTranscript(finalTranscript, latestTranscript)
+            );
+            if (!pendingText) {
+              callManualFlushRef.current = null;
+              return false;
+            }
+            silenceFlushRequested = true;
+            clearSentenceSilenceTimer();
+            if (recognitionRef.current === rec) {
+              voiceRestartingRef.current = false;
+              try {
+                rec.stop();
+              } catch {
+                submitAccumulatedCallSentence(pendingText);
+              }
+            } else {
+              submitAccumulatedCallSentence(pendingText);
+            }
+            return true;
+          };
+        }
 
         const armSentenceSilenceFlush = (waitMs: number) => {
           if (!forCall) return;
@@ -1302,19 +1335,22 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           callSilenceStreakRef.current = 0;
           if (forCall) resetCallIdleTimerRef.current();
           stopSpeaking();
+          let rebuiltFinal = '';
           let interim = '';
           let sawFinal = false;
-          for (let i = event.resultIndex || 0; i < (event.results?.length || 0); i++) {
+          // Scan from 0 in continuous mode so Android Chrome index revisions never drop or duplicate earlier clauses
+          for (let i = 0; i < (event.results?.length || 0); i++) {
             const res = event.results[i];
             const chunk = String(res?.[0]?.transcript || '').trim();
             if (!chunk) continue;
             if (res.isFinal) {
               sawFinal = true;
-              finalTranscript = mergeCallSentenceTranscript(finalTranscript, chunk);
+              rebuiltFinal = mergeCallSentenceTranscript(rebuiltFinal, chunk);
             } else {
               interim = interim ? `${interim} ${chunk}` : chunk;
             }
           }
+          finalTranscript = rebuiltFinal;
           const runCombined = mergeCallSentenceTranscript(finalTranscript, interim);
           const fullCombined = forCall
             ? mergeCallSentenceTranscript(callTurnBufferRef.current, runCombined)
@@ -1442,7 +1478,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
 
           if (
             silenceFlushRequested ||
-            (callTurnHasFinalRef.current && elapsedSinceSpeech >= XONA_CALL_SENTENCE_SILENCE_MS)
+            elapsedSinceSpeech >= XONA_CALL_SENTENCE_SILENCE_MS
           ) {
             submitAccumulatedCallSentence(merged);
             return;
@@ -1606,6 +1642,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             workerUrl: publicConfig.workerUrl,
             voices: availableVoices.length > 0 ? availableVoices : undefined,
             signal: q.controller.signal,
+            preferFastDeviceFallback: q.fromCall,
+            allowNativeBnWithoutListedVoice: true,
             onAudioStart: () => {
               if (!q.cancelled && !q.controller.signal.aborted && ttsQueueRef.current === q) {
                 setSpeakingMsgId(q.msgId);
@@ -1709,7 +1747,14 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       // Start TTS immediately at t=0 (short reply = 1 call, long reply = chunk 1 plays while chunk 2+ prefetch)
       if (ttsQueue && !ttsQueue.cancelled) {
         const preChunks = buildXonaTtsChunks(safeText, replyLang);
-        if (preChunks.length > 0) {
+        if (fromCall && safeText.length > 100) {
+          const fastFirst = splitReadySentences(safeText, 0, true, replyLang).ready;
+          if (fastFirst.length > 0) {
+            ttsQueue.items.push(fastFirst[0], ...buildXonaTtsChunks(fastFirst.slice(1).join(' '), replyLang));
+          } else if (preChunks.length > 0) {
+            ttsQueue.items.push(...preChunks);
+          }
+        } else if (preChunks.length > 0) {
           ttsQueue.items.push(...preChunks);
         }
         ttsQueue.streamDone = true;
@@ -1802,7 +1847,6 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
 
   const startCallSession = useCallback(
     (greetingSeed = 0) => {
-      unlockXonaAudioForGesture();
       setVoiceError('');
       setConfirmClearOpen(false);
       callIdleEndingRef.current = false;
@@ -1811,6 +1855,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       clearCallIdleTimer();
       stopListening(true);
       stopSpeaking();
+      // Unlock audio AFTER stopSpeaking() so speechSynthesis.cancel() never swallows the greeting on mobile
+      unlockXonaAudioForGesture();
       // Default voice toggle ON in Call Mode (and persist preference cleanly)
       autoSpeakRef.current = true;
       setAutoSpeak(true);
@@ -1919,6 +1965,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     callTurnBufferRef.current = '';
     callTurnLastResultAtRef.current = 0;
     callTurnHasFinalRef.current = false;
+    callManualFlushRef.current = null;
     callModeRef.current = false;
     stopListening(true);
     stopSpeaking();
@@ -3434,7 +3481,19 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       streamAbortRef.current = controller;
       setIsSending(true);
       setRetryStatus('');
-      if (fromCall) setCallPhase('thinking');
+      if (fromCall) {
+        setCallPhase('thinking');
+        const ackText = isReplyBn ? XONA_CALL_ACK_TEXT_BN : XONA_CALL_ACK_TEXT_EN;
+        setLastCallReply({
+          id: `xona_ack_${Date.now()}`,
+          text: ackText,
+          replyLang,
+          isStreaming: true,
+        });
+        if (autoSpeakRef.current) {
+          playXonaCallAckTone();
+        }
+      }
       let replyText = '';
       let isUnknown = false;
       let outcome: 'success' | 'failed' | 'unknown' = 'failed';
@@ -4540,13 +4599,16 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                           ))}
                         </div>
                       </div>
-                      <p className="text-[11.5px] text-slate-600 dark:text-slate-400 truncate">
+                      <p
+                        data-testid="xona-call-live-transcript"
+                        className="text-[11.5px] text-slate-600 dark:text-slate-400 max-h-[72px] overflow-y-auto whitespace-pre-wrap break-words leading-snug"
+                      >
                         {liveTranscript
                           ? liveTranscript
-                          : lastCallReply?.text && !lastCallReply.isStreaming
+                          : lastCallReply?.text
                           ? lastCallReply.text.replace(/[#*>`|]/g, '').trim()
                           : isReplySessionBn
-                          ? 'কথা বলুন — নিচে চ্যাটেও দেখতে ও লিখতে পারবেন'
+                          ? 'কথা বলুন — পুরো বাক্য শুনে উত্তর দেবো'
                           : 'Speak naturally — full chat stays live below'}
                       </p>
                     </div>
@@ -4566,15 +4628,29 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                     ) : (
                       <button
                         type="button"
+                        data-testid="xona-call-mic-btn"
                         aria-label={
-                          isListening ? (isReplySessionBn ? 'বিরতি' : 'Pause') : isReplySessionBn ? 'আবার শুনুন' : 'Listen'
+                          isListening
+                            ? liveTranscript
+                              ? isReplySessionBn
+                                ? 'কথা শেষ করে পাঠান'
+                                : 'Finish & send speech'
+                              : isReplySessionBn
+                              ? 'বিরতি'
+                              : 'Pause'
+                            : isReplySessionBn
+                            ? 'আবার শুনুন'
+                            : 'Listen'
                         }
                         onClick={() => {
                           unlockXonaAudioForGesture();
                           if (callModeRef.current) resetCallIdleTimerRef.current();
                           if (isListening) {
-                            stopListening(true);
-                            setCallPhase(pendingProposal ? 'confirming' : 'idle');
+                            const flushed = callManualFlushRef.current?.() ?? false;
+                            if (!flushed) {
+                              stopListening(true);
+                              setCallPhase(pendingProposal ? 'confirming' : 'idle');
+                            }
                           } else if (callPhase === 'speaking' || speakingMsgId) {
                             callSilenceStreakRef.current = 0;
                             stopSpeaking();
@@ -4586,11 +4662,21 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                         }}
                         className={`w-11 h-11 rounded-full flex items-center justify-center cursor-pointer transition-colors ${
                           isListening
-                            ? 'bg-amber-500 text-white'
+                            ? liveTranscript
+                              ? 'bg-[#059669] hover:bg-[#064E3B] text-white'
+                              : 'bg-amber-500 text-white'
                             : 'bg-[#059669] hover:bg-[#064E3B] text-white'
                         }`}
                       >
-                        {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                        {isListening ? (
+                          liveTranscript ? (
+                            <Send className="w-4 h-4" />
+                          ) : (
+                            <MicOff className="w-4 h-4" />
+                          )
+                        ) : (
+                          <Mic className="w-4 h-4" />
+                        )}
                       </button>
                     )}
 

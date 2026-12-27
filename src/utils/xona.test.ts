@@ -58,6 +58,7 @@ import {
   readXonaAdminDeviceVoice,
   readXonaHiddenPreference,
   readXonaQueue,
+  XONA_CALL_ACK_TEXT_BN,
   XONA_CALL_SENTENCE_SILENCE_MS,
   XONA_CLIENT_ANSWER_RETRIES,
   XONA_CLIENT_RETRY_DELAYS_MS,
@@ -4220,8 +4221,8 @@ test('Prompt 101: Call Mode 1.8s full-sentence accumulation (no 2-3 word cutoff)
     unlockXonaAudioForGesture,
   } = await import('./xonaTts');
 
-  // 1. Long Call Mode full sentence: 1.8s silence + continuous + multi-clause merge without 2-3 word cutoff
-  assert.equal(XONA_CALL_SENTENCE_SILENCE_MS, 1800);
+  // 1. Long Call Mode full sentence: 2s silence + continuous + multi-clause merge without 2-3 word cutoff
+  assert.equal(XONA_CALL_SENTENCE_SILENCE_MS, 2000);
   let buffered = '';
   // Simulate Android Chrome sending 2-3 word interim, early restart, then rest of long sentence
   buffered = mergeCallSentenceTranscript(buffered, 'জোনা আমার');
@@ -4440,6 +4441,224 @@ test('Prompt 101: Call Mode 1.8s full-sentence accumulation (no 2-3 word cutoff)
       ),
       'Malformed Worker JSON response must log exact keys in Admin log'
     );
+  } finally {
+    resetXonaAudioPlaybackForTest();
+    if (origWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window: unknown }).window = origWindow;
+    if (origAudio === undefined) delete (globalThis as { Audio?: unknown }).Audio;
+    else (globalThis as { Audio: unknown }).Audio = origAudio;
+    if (origUrl === undefined) delete (globalThis as { URL?: unknown }).URL;
+    else (globalThis as { URL: unknown }).URL = origUrl;
+    if (origUtterance === undefined) delete (globalThis as { SpeechSynthesisUtterance?: unknown }).SpeechSynthesisUtterance;
+    else (globalThis as { SpeechSynthesisUtterance: unknown }).SpeechSynthesisUtterance = origUtterance;
+  }
+});
+
+test('Prompt 102: continuous 2s/manual-stop full long speech, wrapping live transcript, instant audible ack chime, fast device Bangla fallback (even when getVoices omits bn), and silent-end guard', async () => {
+  const {
+    buildXonaAckChimeWav,
+    clearXonaTtsAdminLogs,
+    clearXonaTtsCaches,
+    getXonaTtsAdminLogs,
+    hasRiffWavHeader,
+    playXonaCallAckTone,
+    playXonaSpeechWithFallback,
+    resetXonaAudioPlaybackForTest,
+    unlockXonaAudioForGesture,
+  } = await import('./xonaTts');
+
+  const widgetSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/XonaAssistantWidget.tsx'), 'utf8');
+  const guideSrc = fs.readFileSync(path.join(process.cwd(), 'src/utils/xonaGuide.ts'), 'utf8');
+  const ttsSrc = fs.readFileSync(path.join(process.cwd(), 'src/utils/xonaTts.ts'), 'utf8');
+
+  // 1. Continuous recognition (scan from index 0), 2s silence, manual stop flush, and non-truncated live transcript
+  assert.equal(XONA_CALL_SENTENCE_SILENCE_MS, 2000);
+  assert.ok(widgetSrc.includes('for (let i = 0; i < (event.results?.length || 0); i++)'), 'Continuous mode must rebuild results from index 0');
+  assert.ok(widgetSrc.includes('callManualFlushRef.current'), 'Manual stop must flush accumulated speech instead of discarding it');
+  assert.ok(widgetSrc.includes('data-testid="xona-call-live-transcript"'), 'Call banner must expose full live transcript element');
+  assert.ok(
+    /data-testid="xona-call-live-transcript"[\s\S]{0,160}whitespace-pre-wrap/.test(widgetSrc) &&
+      !/data-testid="xona-call-live-transcript"[\s\S]{0,160}\btruncate\b/.test(widgetSrc),
+    'Live transcript must wrap & scroll instead of truncating long speech'
+  );
+
+  // 2. Organised short reply prompt + startCallSession unlocks audio AFTER stopSpeaking + instant ack text/tone
+  assert.ok(guideSrc.includes('Organise replies cleanly & keep them SHORT and pleasant'));
+  assert.ok(XONA_CALL_ACK_TEXT_BN.includes('শুনছি'));
+  const startCallIdx = widgetSrc.indexOf('const startCallSession =');
+  const callBody = widgetSrc.slice(startCallIdx, startCallIdx + 800);
+  assert.ok(
+    callBody.indexOf('stopSpeaking();') > 0 &&
+      callBody.indexOf('unlockXonaAudioForGesture();') > callBody.indexOf('stopSpeaking();'),
+    'startCallSession must unlock audio AFTER stopSpeaking() so cancel() never swallows mobile greeting'
+  );
+  assert.ok(widgetSrc.includes('playXonaCallAckTone();'), 'Call Mode turn submit must trigger instant ack tone');
+  assert.ok(
+    widgetSrc.includes('splitReadySentences(safeText, 0, true, replyLang)'),
+    'Call Mode must split first sentence for immediate audible TTS playback'
+  );
+  assert.ok(ttsSrc.includes('const SERVER_TTS_TIMEOUT_MS = 5_000;'), 'Server TTS timeout must be short so device fallback runs fast');
+
+  // 3. Ack chime generates valid RIFF/WAV bytes (no AudioContext)
+  const chimeWav = buildXonaAckChimeWav();
+  assert.equal(hasRiffWavHeader(chimeWav), true);
+  assert.ok(chimeWav.byteLength > 2000);
+
+  // 4. Real audible fallback checks: native bn-BD speechSynthesis works even when getVoices() only lists en-US,
+  //    preferFastDeviceFallback jumps straight to device_bn when remote TTS is cooled down,
+  //    and instant silent onend (<40ms, !onstart) MUST NOT claim ok: true
+  resetXonaAudioPlaybackForTest();
+  clearXonaTtsCaches();
+  clearXonaTtsAdminLogs();
+
+  const origWindow = (globalThis as { window?: unknown }).window;
+  const origAudio = (globalThis as { Audio?: unknown }).Audio;
+  const origUrl = (globalThis as { URL?: unknown }).URL;
+  const origUtterance = (globalThis as { SpeechSynthesisUtterance?: unknown }).SpeechSynthesisUtterance;
+
+  try {
+    let ackPlayed = false;
+    let silentEndMode = false;
+    const spokenLangs: string[] = [];
+
+    class FakeAudio {
+      muted = false;
+      volume = 1;
+      preload = '';
+      currentTime = 0;
+      private _src = '';
+      setAttribute() {}
+      pause() {}
+      set src(v: string) {
+        this._src = v;
+      }
+      get src() {
+        return this._src;
+      }
+      play() {
+        if (this._src === 'blob:ack-chime') ackPlayed = true;
+        return Promise.resolve();
+      }
+    }
+    const BaseURL = origUrl as typeof URL;
+    class FakeURL extends BaseURL {
+      static createObjectURL() {
+        return 'blob:ack-chime';
+      }
+      static revokeObjectURL() {}
+    }
+    class FakeUtterance {
+      text: string;
+      voice: unknown = null;
+      lang = '';
+      rate = 1;
+      pitch = 1;
+      volume = 1;
+      onstart: (() => void) | null = null;
+      onend: (() => void) | null = null;
+      onerror: ((e: { error?: string }) => void) | null = null;
+      constructor(t: string) {
+        this.text = t;
+      }
+    }
+    const enOnly = [
+      {
+        name: 'English US',
+        lang: 'en-US',
+        localService: true,
+        default: true,
+        voiceURI: 'en-us',
+      } as SpeechSynthesisVoice,
+    ];
+
+    (globalThis as { Audio: unknown }).Audio = FakeAudio;
+    (globalThis as { URL: unknown }).URL = FakeURL;
+    (globalThis as { SpeechSynthesisUtterance: unknown }).SpeechSynthesisUtterance = FakeUtterance;
+    (globalThis as { window: unknown }).window = {
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+      speechSynthesis: {
+        speaking: false,
+        pending: false,
+        paused: false,
+        resume() {},
+        cancel() {},
+        getVoices: () => enOnly,
+        addEventListener() {},
+        removeEventListener() {},
+        speak(u: FakeUtterance) {
+          if (silentEndMode) {
+            setTimeout(() => u.onend?.(), 5);
+            return;
+          }
+          spokenLangs.push(u.lang);
+          queueMicrotask(() => {
+            u.onstart?.();
+            u.onend?.();
+          });
+        },
+      },
+    };
+
+    unlockXonaAudioForGesture();
+    playXonaCallAckTone();
+    assert.equal(ackPlayed, true, 'Instant ack chime must play directly on <audio> blob URL');
+
+    // Worker 502 + Server 502 cools down both; native bn-BD speaks even though getVoices() only returned en-US
+    let remoteHits = 0;
+    const failFetch = (async () => {
+      remoteHits += 1;
+      return new Response(JSON.stringify({ error: 'tts_down' }), {
+        status: 502,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const firstRes = await playXonaSpeechWithFallback({
+      text: 'হুম, আপনার আজকের ওভারটাইম হিসাব বলছি।',
+      lang: 'bn',
+      voices: enOnly,
+      allowNativeBnWithoutListedVoice: true,
+      preferFastDeviceFallback: true,
+      fetchImpl: failFetch,
+    });
+    assert.equal(firstRes.ok, true);
+    assert.equal(firstRes.used, 'device_bn');
+    assert.equal(spokenLangs[0], 'bn-BD');
+    assert.equal(remoteHits, 2);
+
+    // Next Call Mode chunk skips cooled-down Worker & Server completely (0 remote hits, instant audible device_bn)
+    const secondRes = await playXonaSpeechWithFallback({
+      text: 'দ্বিতীয় বাক্যটি সাথে সাথেই শোনা যাবে।',
+      lang: 'bn',
+      voices: enOnly,
+      allowNativeBnWithoutListedVoice: true,
+      preferFastDeviceFallback: true,
+      fetchImpl: failFetch,
+    });
+    assert.equal(secondRes.ok, true);
+    assert.equal(secondRes.used, 'device_bn');
+    assert.equal(remoteHits, 2, 'Cooled-down Call Mode must jump straight to device Bangla TTS with 0 stalled remote calls');
+    assert.ok(
+      getXonaTtsAdminLogs().some((l) => l.stage === 'playback' && l.status === 'ok' && /device_bn/.test(l.reason)),
+      'Real audible device_bn playback must be logged in Admin log'
+    );
+
+    // Silent instant onend without onstart MUST NOT report ok: true
+    silentEndMode = true;
+    const silentRes = await playXonaSpeechWithFallback({
+      text: 'এটি কখনোই নীরব সাফল্য দেখাবে না।',
+      lang: 'bn',
+      voices: enOnly,
+      allowNativeBnWithoutListedVoice: true,
+      preferFastDeviceFallback: true,
+      fetchImpl: failFetch,
+    });
+    assert.equal(silentRes.ok, false, 'State-only silent onend must NEVER return ok: true');
+    assert.equal(silentRes.used, 'text_only');
+    assert.match(silentRes.exactError || '', /instant_silent_end/);
   } finally {
     resetXonaAudioPlaybackForTest();
     if (origWindow === undefined) delete (globalThis as { window?: unknown }).window;

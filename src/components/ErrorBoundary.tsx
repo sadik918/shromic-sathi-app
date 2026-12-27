@@ -48,8 +48,9 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
     ) {
       try {
         const recoveryKey = 'shromik_sathi_sw_auto_recovered_v3';
-        if (!sessionStorage.getItem(recoveryKey)) {
-          sessionStorage.setItem(recoveryKey, '1');
+        const lastAt = Number(sessionStorage.getItem(recoveryKey) || 0);
+        if (!Number.isFinite(lastAt) || Date.now() - lastAt > 15_000) {
+          sessionStorage.setItem(recoveryKey, String(Date.now()));
           void this.clearStaleCachesAndReload();
         }
       } catch {

@@ -410,6 +410,7 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
         voices: voices.length > 0 ? voices : undefined,
         signal: controller.signal,
         bypassWorkerCooldown: true,
+        allowNativeBnWithoutListedVoice: true,
       });
       if (!res.aborted) {
         const exactDetail = res.exactError || res.reason || 'playback_failed';

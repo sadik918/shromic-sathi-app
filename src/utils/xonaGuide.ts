@@ -3342,8 +3342,8 @@ export function buildXonaWorkerSystemPrompt(params: {
       : 'Reply in warm, concise conversational English (2-4 short sentences max).';
 
   const lengthRule = params.detailed
-    ? 'Give a clear, beautiful step-by-step explanation in easy Bangla with a practical example and a gentle follow-up offer.'
-    : 'Keep simple confirmations SHORT (1-2 sentences). For questions/how-to, explain warmly in 2-4 crisp lines with concrete numbers/examples from live data and end with a short helpful follow-up offer ("চাইলে আরও বলতে পারি?" etc.) without annoying filler. Expand fully if user asks "বিস্তারিত".';
+    ? 'Give a clear, organised, beautiful step-by-step explanation in easy Bangla with a practical example and a gentle follow-up offer.'
+    : 'Organise replies cleanly & keep them SHORT and pleasant (1-3 crisp lines; simple confirmations 1 sentence). Use short numbered/bullet points only when comparing steps/prices. Give long explanations ONLY when the user asks "বিস্তারিত". Never annoy with filler.';
 
   const stepSnippet = (params.lang === 'bn' ? guide.stepsBn : guide.stepsEn)
     .slice(0, params.detailed ? 4 : 2)
@@ -3899,8 +3899,11 @@ export function evaluateCallModeSilenceStep(params: {
   };
 }
 
-/** 1.8s silence after final/interim speech before Call Mode sends a long sentence for reply. */
-export const XONA_CALL_SENTENCE_SILENCE_MS = 1800;
+/** 2s silence after final/interim speech (or manual stop) before Call Mode sends a long sentence for reply. */
+export const XONA_CALL_SENTENCE_SILENCE_MS = 2000;
+
+export const XONA_CALL_ACK_TEXT_BN = 'হুম, শুনছি — উত্তর তৈরি করছি…';
+export const XONA_CALL_ACK_TEXT_EN = 'Got it — preparing your answer…';
 
 /**
  * Merges accumulated Call Mode transcript segments without losing long sentences

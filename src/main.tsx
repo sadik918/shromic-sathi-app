@@ -38,10 +38,13 @@ const isDynamicImportError = (err: unknown): boolean => {
 
 async function loadAppWithRetry(attempt = 0): Promise<typeof import('./App.tsx')> {
   try {
+    if (attempt > 0 && import.meta.env.DEV) {
+      return (await import(/* @vite-ignore */ `/src/App.tsx?retry=${Date.now()}`)) as typeof import('./App.tsx');
+    }
     return await import('./App.tsx');
   } catch (err) {
     if (isDynamicImportError(err) && attempt < 2) {
-      await new Promise((resolve) => setTimeout(resolve, 400 * (attempt + 1)));
+      await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
       return loadAppWithRetry(attempt + 1);
     }
     throw err;
