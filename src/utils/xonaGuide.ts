@@ -4439,6 +4439,143 @@ export function mergeCallSentenceTranscript(accumulated: string, incoming: strin
   return `${prev} ${next}`.trim();
 }
 
+const BANGLA_CALL_DOMAIN_KEYWORD_RE =
+  /(জোনা|ওভারটাইম|ওটি|হাজিরা|বেতন|স্যালারি|ছুটি|সাপ্তাহিক|শুক্রবার|অর্জিত|মাতৃত্বকালীন|মাতৃত্ব|নোটিশ|চূড়ান্ত|চূড়ান্ত|পাওনা|গ্র্যাচুইটি|খরচ|বাজার|আয়|আয়|ধার|লোন|সাবস্ক্রিপশন|বিকাশ|নগদ|শ্রম\s*আইন|হেল্পলাইন|অ্যালার্ম|রিমাইন্ডার|নোট|রিপোর্ট|ড্যাশবোর্ড|মাস|ঘণ্টা|ঘন্টা|টাকা|হিসাব|অ্যাপ|কত|কীভাবে|কিভাবে|কেন|কবে|কোন|হ্যালো|আসসালামু|হ্যাঁ|না|বাতিল|ঠিক|থামো|আবার|overtime|\bot\b|salary|leave|maternity|notice|holiday|subscription|bazar|expense|income|loan|alarm|report)/i;
+
+const BANGLA_CALL_FILLER_ONLY_RE =
+  /^(?:হুম+|হু+|উম+|আ+|এ+|ও+|ইয়ে|ইয়ে|আচ্ছা\s*হুম|um+|uh+|hmm+|hm+|ah+|oh+|er+)[\s.?!।,]*$/i;
+
+/**
+ * Normalizes common Android/Chrome bn-BD speech-to-text misrecognitions for domain terms
+ * without altering the user's intended meaning.
+ */
+export function cleanBanglaCallTranscript(raw: string): string {
+  let text = String(raw || '')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!text) return '';
+
+  // Common bn-BD STT name/term corrections
+  text = text
+    .replace(/^(?:সোনা|যোনা|ঝোনা|জো\s*না|জোনাহ)(?=\s|[,.?!।]|$)/u, 'জোনা')
+    .replace(/(^|\s)(?:সোনা|যোনা|ঝোনা|জো\s*না)(?=\s|[,.?!।]|$)/gu, '$1জোনা')
+    .replace(/ওভার\s*টাইম/gu, 'ওভারটাইম')
+    .replace(/ও\s*টি(?=\s|$|[,.?!।])/gu, 'ওটি')
+    .replace(/হাজেরা/gu, 'হাজিরা')
+    .replace(/মাতৃত্ব\s*কালীন/gu, 'মাতৃত্বকালীন')
+    .replace(/সাপ্তাহিক\s*ছুঁটি/gu, 'সাপ্তাহিক ছুটি')
+    .replace(/সাব\s*স্ক্রিপশন|সাবস্ক্রিপ্টশন/gu, 'সাবস্ক্রিপশন')
+    .replace(/ঘন্টা/gu, 'ঘণ্টা')
+    .replace(/পাসওয়ার্ড/gu, 'পাসওয়ার্ড')
+    .replace(/[,;\-–—]+\s*$/u, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return text;
+}
+
+/**
+ * Selects the most accurate speech recognition alternative among up to 3 candidates,
+ * strongly favoring Bengali script, domain keywords, and higher engine confidence.
+ */
+export function pickBestBanglaSpeechAlternative(
+  alternatives: ArrayLike<{ transcript?: string; confidence?: number }> | undefined,
+  fallbackTranscript = ''
+): { transcript: string; confidence: number } {
+  if (!alternatives || alternatives.length === 0) {
+    return { transcript: cleanBanglaCallTranscript(fallbackTranscript), confidence: 0 };
+  }
+
+  let bestText = '';
+  let bestConfidence = 0;
+  let bestScore = -Infinity;
+
+  for (let i = 0; i < alternatives.length; i += 1) {
+    const item = alternatives[i];
+    const raw = String(item?.transcript || '').trim();
+    if (!raw) continue;
+    const cleaned = cleanBanglaCallTranscript(raw);
+    const conf =
+      typeof item?.confidence === 'number' && Number.isFinite(item.confidence)
+        ? Math.max(0, Math.min(1, item.confidence))
+        : 0;
+    const hasBn = hasBengaliScript(cleaned);
+    const hasKeyword = BANGLA_CALL_DOMAIN_KEYWORD_RE.test(cleaned);
+    // Mild priority for index 0 when engine omits confidence, strong boost for Bengali + domain match
+    const score =
+      (hasBn ? 2.0 : 0) +
+      (hasKeyword ? 1.5 : 0) +
+      (conf > 0 ? conf * 2.0 : 0.4) -
+      i * 0.12;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestText = cleaned;
+      bestConfidence = conf;
+    }
+  }
+
+  if (!bestText) {
+    return { transcript: cleanBanglaCallTranscript(fallbackTranscript), confidence: 0 };
+  }
+  return { transcript: bestText, confidence: bestConfidence };
+}
+
+/**
+ * Evaluates whether a finalized Call Mode transcript is clear enough to answer directly
+ * or needs one polite Bangla confirmation (strictly ask-once; never loops).
+ */
+export function evaluateCallTranscriptClarity(params: {
+  transcript: string;
+  confidence: number;
+  alreadyConfirmedOnce: boolean;
+}): { clear: boolean; cleaned: string; confirmPromptBn?: string } {
+  const cleaned = cleanBanglaCallTranscript(params.transcript);
+  if (!cleaned) {
+    return {
+      clear: false,
+      cleaned: '',
+      confirmPromptBn: 'ভালোভাবে শুনতে পাইনি — আপনি কী জানতে চান আরেকটু স্পষ্ট করে বলবেন?',
+    };
+  }
+  if (params.alreadyConfirmedOnce) {
+    return { clear: true, cleaned };
+  }
+
+  const conf =
+    typeof params.confidence === 'number' && Number.isFinite(params.confidence)
+      ? params.confidence
+      : 0;
+  const hasKeyword = BANGLA_CALL_DOMAIN_KEYWORD_RE.test(cleaned);
+  const words = cleaned.split(/\s+/).filter(Boolean);
+
+  if (BANGLA_CALL_FILLER_ONLY_RE.test(cleaned) || cleaned.length < 2) {
+    return {
+      clear: false,
+      cleaned,
+      confirmPromptBn: 'ভালোভাবে শুনতে পাইনি — আপনি কী জানতে চান আরেকটু স্পষ্ট করে বলবেন?',
+    };
+  }
+
+  if (hasKeyword && (conf === 0 || conf >= 0.32)) {
+    return { clear: true, cleaned };
+  }
+  if (words.length >= 3 && (conf === 0 || conf >= 0.42)) {
+    return { clear: true, cleaned };
+  }
+  if (conf > 0 && conf < 0.45) {
+    const preview = cleaned.length > 70 ? `${cleaned.slice(0, 70)}…` : cleaned;
+    return {
+      clear: false,
+      cleaned,
+      confirmPromptBn: `একটু নিশ্চিত হই — আপনি কি "${preview}" বললেন?`,
+    };
+  }
+
+  return { clear: true, cleaned };
+}
+
 /** 2.5 minutes (within 2-3 min window) before an unanswered voice call auto-ends politely. */
 export const XONA_CALL_IDLE_TIMEOUT_MS = 150_000;
 

@@ -93,8 +93,11 @@ import {
   isXonaGeneralKnowledgeQuestion,
   isXonaGuideQuestion,
   isXonaNavStubReply,
+  cleanBanglaCallTranscript,
+  evaluateCallTranscriptClarity,
   isXonaUnintelligibleInput,
   mergeCallSentenceTranscript,
+  pickBestBanglaSpeechAlternative,
   readXonaAdminDeviceVoice,
   readXonaHiddenPreference,
   readXonaQueue,
@@ -484,6 +487,10 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   const callTurnBufferRef = useRef<string>('');
   const callTurnLastResultAtRef = useRef<number>(0);
   const callTurnHasFinalRef = useRef<boolean>(false);
+  const callTurnConfidenceRef = useRef<number>(0);
+  const callUnclearAskedRef = useRef<boolean>(false);
+  const callSttLangStageRef = useRef<'bn-BD' | 'bn-IN' | 'en-US'>('bn-BD');
+  const lastTtsFinishedAtRef = useRef<number>(0);
   const callManualFlushRef = useRef<(() => boolean) | null>(null);
   const chatProxySpaFallbackRef = useRef<boolean>(false);
   const sessionReplyLangRef = useRef<'bn' | 'en'>(sessionReplyLang);
@@ -1155,6 +1162,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         if (ttsSessionRef.current === sessionToken) {
           setSpeakingMsgId((prev) => (prev === msgId ? null : prev));
         }
+        lastTtsFinishedAtRef.current = Date.now();
         if (!controller.signal.aborted) {
           onFinished?.();
         }
@@ -1207,39 +1215,74 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           callTurnBufferRef.current = '';
           callTurnLastResultAtRef.current = 0;
           callTurnHasFinalRef.current = false;
+          callTurnConfidenceRef.current = 0;
         }
 
         const rec = new SpeechRec();
-        // Auto bn-BD first regardless of app UI language; fall back to en-US only if unsupported.
-        // Continuous mode in Call Mode prevents Android/Chrome from cutting off after 2-3 words.
+        // Auto bn-BD first regardless of app UI language; try bn-IN before en-US if bn-BD is unsupported.
+        // Continuous mode + maxAlternatives=3 in Call Mode keeps full long speech and improves Bangla accuracy.
         voiceLangFallbackRef.current = forceEnFallback;
         voiceRestartingRef.current = false;
-        rec.lang = forceEnFallback ? 'en-US' : 'bn-BD';
+        rec.lang = forceEnFallback ? 'en-US' : callSttLangStageRef.current;
         rec.continuous = forCall;
         rec.interimResults = true;
-        rec.maxAlternatives = 1;
+        rec.maxAlternatives = forCall ? 3 : 2;
         let finalTranscript = '';
-        let latestTranscript = '';
+        let latestInterim = '';
         let silenceFlushRequested = false;
 
         const submitAccumulatedCallSentence = (rawCandidate: string) => {
           clearSentenceSilenceTimer();
           callManualFlushRef.current = null;
-          const finalFull = mergeCallSentenceTranscript(callTurnBufferRef.current, rawCandidate);
+          const mergedRaw = mergeCallSentenceTranscript(callTurnBufferRef.current, rawCandidate);
+          const turnConfidence = callTurnConfidenceRef.current;
           callTurnBufferRef.current = '';
           callTurnLastResultAtRef.current = 0;
           callTurnHasFinalRef.current = false;
-          if (!finalFull) return;
+          callTurnConfidenceRef.current = 0;
+          const cleaned = cleanBanglaCallTranscript(mergedRaw);
+          if (!cleaned) return;
+
+          // Confirm unclear Bangla speech ONCE politely (never loop asking twice).
+          const clarity = evaluateCallTranscriptClarity({
+            transcript: cleaned,
+            confidence: turnConfidence,
+            alreadyConfirmedOnce: callUnclearAskedRef.current,
+          });
+          if (!clarity.clear && clarity.confirmPromptBn) {
+            callUnclearAskedRef.current = true;
+            setLiveTranscript(cleaned);
+            const clarifyId = `xona_clarify_${Date.now()}`;
+            setLastCallReply({
+              id: clarifyId,
+              text: clarity.confirmPromptBn,
+              replyLang: 'bn',
+              isStreaming: false,
+            });
+            setCallPhase('speaking');
+            speakText(clarifyId, clarity.confirmPromptBn, 'bn', () => {
+              if (callModeRef.current && !pendingProposalRef.current && !callIdleEndingRef.current) {
+                restartTimerRef.current = window.setTimeout(() => {
+                  if (callModeRef.current && !pendingProposalRef.current && !callIdleEndingRef.current) {
+                    startRecognition(true, voiceLangFallbackRef.current);
+                  }
+                }, 260);
+              }
+            });
+            return;
+          }
+
+          callUnclearAskedRef.current = false;
           callSilenceStreakRef.current = 0;
-          setLiveTranscript(finalFull);
-          void askXonaRef.current(finalFull, 'voice', { fromCall: true });
+          setLiveTranscript(clarity.cleaned);
+          void askXonaRef.current(clarity.cleaned, 'voice', { fromCall: true });
         };
 
         if (forCall) {
           callManualFlushRef.current = () => {
             const pendingText = mergeCallSentenceTranscript(
               callTurnBufferRef.current,
-              mergeCallSentenceTranscript(finalTranscript, latestTranscript)
+              mergeCallSentenceTranscript(finalTranscript, latestInterim)
             );
             if (!pendingText) {
               callManualFlushRef.current = null;
@@ -1269,7 +1312,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             if (!callModeRef.current || pendingProposalRef.current) return;
             const pendingText = mergeCallSentenceTranscript(
               callTurnBufferRef.current,
-              mergeCallSentenceTranscript(finalTranscript, latestTranscript)
+              mergeCallSentenceTranscript(finalTranscript, latestInterim)
             );
             if (!pendingText) return;
             if (recognitionRef.current === rec) {
@@ -1346,39 +1389,58 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           callSilenceStreakRef.current = 0;
           if (forCall) {
             resetCallIdleTimerRef.current();
-            if (callTurnBufferRef.current || latestTranscript) {
+            if (callTurnBufferRef.current || latestInterim) {
               armSentenceSilenceFlush(XONA_CALL_SENTENCE_SILENCE_MS);
             }
           }
-          stopSpeaking();
+          if (Date.now() - lastTtsFinishedAtRef.current >= 350) {
+            stopSpeaking();
+          }
         };
 
         rec.onresult = (event: any) => {
           if (recognitionRef.current !== rec) return;
-          callSilenceStreakRef.current = 0;
-          if (forCall) resetCallIdleTimerRef.current();
-          stopSpeaking();
           let rebuiltFinal = '';
           let interim = '';
           let sawFinal = false;
+          let confSum = 0;
+          let confCount = 0;
           // Scan from 0 in continuous mode so Android Chrome index revisions never drop or duplicate earlier clauses
           for (let i = 0; i < (event.results?.length || 0); i++) {
             const res = event.results[i];
-            const chunk = String(res?.[0]?.transcript || '').trim();
+            const best = pickBestBanglaSpeechAlternative(res);
+            const chunk = best.transcript;
             if (!chunk) continue;
             if (res.isFinal) {
               sawFinal = true;
+              if (best.confidence > 0) {
+                confSum += best.confidence;
+                confCount += 1;
+              }
               rebuiltFinal = mergeCallSentenceTranscript(rebuiltFinal, chunk);
             } else {
               interim = interim ? `${interim} ${chunk}` : chunk;
             }
           }
+          const runCombined = mergeCallSentenceTranscript(rebuiltFinal, interim);
+          if (!runCombined) return;
+          // Ignore tiny ambient/speakerphone echo fragments right after Xona finishes speaking
+          if (forCall && runCombined.length <= 2 && Date.now() - lastTtsFinishedAtRef.current < 350) {
+            return;
+          }
+          callSilenceStreakRef.current = 0;
+          if (forCall) resetCallIdleTimerRef.current();
+          if (runCombined.length >= 2) stopSpeaking();
           finalTranscript = rebuiltFinal;
-          const runCombined = mergeCallSentenceTranscript(finalTranscript, interim);
-          const fullCombined = forCall
-            ? mergeCallSentenceTranscript(callTurnBufferRef.current, runCombined)
-            : runCombined;
-          latestTranscript = runCombined;
+          latestInterim = interim;
+          if (confCount > 0) {
+            callTurnConfidenceRef.current = confSum / confCount;
+          }
+          const fullCombined = cleanBanglaCallTranscript(
+            forCall
+              ? mergeCallSentenceTranscript(callTurnBufferRef.current, runCombined)
+              : runCombined
+          );
           setLiveTranscript(fullCombined);
           if (!forCall && fullCombined) {
             inputTextRef.current = fullCombined;
@@ -1404,12 +1466,22 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             return;
           }
 
-          if (errCode === 'language-not-supported' && !voiceLangFallbackRef.current) {
+          if (errCode === 'language-not-supported') {
             clearSentenceSilenceTimer();
-            voiceLangFallbackRef.current = true;
-            voiceRestartingRef.current = true;
-            window.setTimeout(() => startRecognition(forCall, true, preserveTurnBuffer), 120);
-            return;
+            if (!forceEnFallback && callSttLangStageRef.current === 'bn-BD') {
+              // Step to bn-IN (still 100% Bangla script) before ever falling back to en-US
+              callSttLangStageRef.current = 'bn-IN';
+              voiceRestartingRef.current = true;
+              window.setTimeout(() => startRecognition(forCall, false, preserveTurnBuffer), 120);
+              return;
+            }
+            if (!voiceLangFallbackRef.current) {
+              callSttLangStageRef.current = 'en-US';
+              voiceLangFallbackRef.current = true;
+              voiceRestartingRef.current = true;
+              window.setTimeout(() => startRecognition(forCall, true, preserveTurnBuffer), 120);
+              return;
+            }
           }
 
           if (errCode === 'not-allowed' || errCode === 'service-not-allowed') {
@@ -1427,7 +1499,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           if (errCode === 'no-speech' && forCall && callModeRef.current && !pendingProposalRef.current) {
             const bufferedNow = mergeCallSentenceTranscript(
               callTurnBufferRef.current,
-              mergeCallSentenceTranscript(finalTranscript, latestTranscript)
+              mergeCallSentenceTranscript(finalTranscript, latestInterim)
             );
             if (bufferedNow) {
               // User already spoke part of a sentence before a short quiet gap -> let 1.8s timer or submit run
@@ -1473,7 +1545,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             voiceRestartingRef.current = false;
             return;
           }
-          const runSpoken = mergeCallSentenceTranscript(finalTranscript, latestTranscript);
+          const runSpoken = mergeCallSentenceTranscript(finalTranscript, latestInterim);
           if (!forCall) {
             clearSentenceSilenceTimer();
             if (runSpoken) {
@@ -1624,6 +1696,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           const finishedFromCall = q.fromCall;
           const finishedMsgId = q.msgId;
           ttsQueueRef.current = null;
+          lastTtsFinishedAtRef.current = Date.now();
           setSpeakingMsgId((prev) => (prev === finishedMsgId ? null : prev));
           if (finishedFromCall) maybeResumeCallListen();
         }
@@ -1886,6 +1959,9 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       setConfirmClearOpen(false);
       callIdleEndingRef.current = false;
       callSilenceStreakRef.current = 0;
+      callUnclearAskedRef.current = false;
+      callTurnConfidenceRef.current = 0;
+      callSttLangStageRef.current = 'bn-BD';
       voiceLangFallbackRef.current = false;
       clearRestartTimer();
       clearCallIdleTimer();

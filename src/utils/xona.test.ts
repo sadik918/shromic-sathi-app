@@ -67,7 +67,10 @@ import {
   XONA_CALL_SENTENCE_SILENCE_MS,
   XONA_CLIENT_ANSWER_RETRIES,
   XONA_CLIENT_RETRY_DELAYS_MS,
+  cleanBanglaCallTranscript,
+  evaluateCallTranscriptClarity,
   mergeCallSentenceTranscript,
+  pickBestBanglaSpeechAlternative,
   readXonaVoicePrefs,
   removeXonaQueuedMessage,
   resolveActiveXonaGuide,
@@ -5188,3 +5191,73 @@ test('Prompt 108: Default language & greeting stay full Bangla (UI stays Bangla)
   assert.ok(authViewSrc.includes('data-testid="google-signin-btn"'), 'Google circular login button must remain active');
 });
 
+test('Prompt 109: Bangla Call Mode bn-BD recognition picks best domain alternative, cleans common STT mistakes, avoids double-merge, confirms unclear speech ONCE, and tries bn-IN before en-US', async () => {
+  const fs = await import('node:fs');
+  const widgetSrc = fs.readFileSync(new URL('../components/XonaAssistantWidget.tsx', import.meta.url), 'utf8');
+
+  // 1) Common Android bn-BD STT mistakes cleaned accurately without mangling unrelated words
+  assert.equal(
+    cleanBanglaCallTranscript('সোনা আমার ওভার টাইম আর হাজেরা কত?'),
+    'জোনা আমার ওভারটাইম আর হাজিরা কত?'
+  );
+  assert.equal(
+    cleanBanglaCallTranscript('হ্যালো যোনা, মাতৃত্ব কালীন ছুটি ও সাবস্ক্রিপ্টশন ফি কত?'),
+    'হ্যালো জোনা, মাতৃত্বকালীন ছুটি ও সাবস্ক্রিপশন ফি কত?'
+  );
+  assert.equal(
+    cleanBanglaCallTranscript('ও টি রেট কত ঘন্টা?'),
+    'ওটি রেট কত ঘণ্টা?'
+  );
+  assert.equal(
+    cleanBanglaCallTranscript('মাসোনা ভালো আছেন'),
+    'মাসোনা ভালো আছেন',
+    'Vocative boundary must NOT mangle unrelated Bengali words containing সোনা'
+  );
+
+  // 2) Best alternative picker favors Bengali + domain keywords over garbled/English alt 0
+  const picked = pickBestBanglaSpeechAlternative([
+    { transcript: 'over time rate koto', confidence: 0.55 },
+    { transcript: 'ওভারটাইম রেট কত', confidence: 0.62 },
+    { transcript: 'ওভার টাইম', confidence: 0.4 },
+  ]);
+  assert.equal(picked.transcript, 'ওভারটাইম রেট কত');
+  assert.equal(picked.confidence, 0.62);
+
+  // 3) Confirm-once clarity check: asks once politely on filler/low-confidence, NEVER loops twice, passes clear questions & omitted confidence=0
+  const fillerCheck = evaluateCallTranscriptClarity({
+    transcript: 'হুম',
+    confidence: 0.8,
+    alreadyConfirmedOnce: false,
+  });
+  assert.equal(fillerCheck.clear, false);
+  assert.ok(fillerCheck.confirmPromptBn?.includes('স্পষ্ট'));
+
+  const lowConfFirst = evaluateCallTranscriptClarity({
+    transcript: 'খাবা গাবা',
+    confidence: 0.28,
+    alreadyConfirmedOnce: false,
+  });
+  assert.equal(lowConfFirst.clear, false);
+  assert.ok(lowConfFirst.confirmPromptBn?.includes('নিশ্চিত হই'));
+
+  const lowConfSecond = evaluateCallTranscriptClarity({
+    transcript: 'খাবা গাবা',
+    confidence: 0.28,
+    alreadyConfirmedOnce: true,
+  });
+  assert.equal(lowConfSecond.clear, true, 'Must NEVER ask confirmation twice in a row');
+
+  const clearZeroConf = evaluateCallTranscriptClarity({
+    transcript: 'আমার ওভারটাইম রেট কত টাকা?',
+    confidence: 0,
+    alreadyConfirmedOnce: false,
+  });
+  assert.equal(clearZeroConf.clear, true, 'Engine-omitted confidence=0 must pass clear Bangla questions directly');
+
+  // 4) Widget wiring checks: maxAlternatives=3, bn-BD -> bn-IN -> en-US, clean interim merge, echo guard, clarity check
+  assert.ok(widgetSrc.includes('rec.maxAlternatives = forCall ? 3 : 2;'), 'Call Mode must request 3 STT alternatives');
+  assert.ok(widgetSrc.includes("callSttLangStageRef.current = 'bn-IN';"), 'Unsupported bn-BD must fall back to bn-IN before en-US');
+  assert.ok(widgetSrc.includes('latestInterim = interim;'), 'Must store raw interim separately to avoid duplicating finalTranscript');
+  assert.ok(widgetSrc.includes('evaluateCallTranscriptClarity({'), 'Call Mode must run confirm-once clarity check before askXona');
+  assert.ok(widgetSrc.includes('lastTtsFinishedAtRef.current'), 'Call Mode must guard against speakerphone echo right after TTS ends');
+});
