@@ -41,6 +41,7 @@ import {
   XONA_ASSISTANT_NAME_BN,
   XONA_CALL_ACK_TEXT_BN,
   XONA_CALL_ACK_TEXT_EN,
+  XONA_CALL_FINAL_REPLY_SILENCE_MS,
   XONA_CALL_SENTENCE_SILENCE_MS,
   XONA_CLIENT_ANSWER_RETRIES,
   XONA_CLIENT_RETRY_DELAYS_MS,
@@ -1370,7 +1371,11 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           if (forCall && fullCombined) {
             callTurnLastResultAtRef.current = Date.now();
             if (sawFinal) callTurnHasFinalRef.current = true;
-            armSentenceSilenceFlush(XONA_CALL_SENTENCE_SILENCE_MS);
+            armSentenceSilenceFlush(
+              callTurnHasFinalRef.current
+                ? XONA_CALL_FINAL_REPLY_SILENCE_MS
+                : XONA_CALL_SENTENCE_SILENCE_MS
+            );
           }
         };
 
@@ -1478,14 +1483,14 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             return;
           }
 
+          const requiredSilenceMs = callTurnHasFinalRef.current
+            ? XONA_CALL_FINAL_REPLY_SILENCE_MS
+            : XONA_CALL_SENTENCE_SILENCE_MS;
           const elapsedSinceSpeech = callTurnLastResultAtRef.current
             ? Date.now() - callTurnLastResultAtRef.current
-            : XONA_CALL_SENTENCE_SILENCE_MS;
+            : requiredSilenceMs;
 
-          if (
-            silenceFlushRequested ||
-            elapsedSinceSpeech >= XONA_CALL_SENTENCE_SILENCE_MS
-          ) {
+          if (silenceFlushRequested || elapsedSinceSpeech >= requiredSilenceMs) {
             submitAccumulatedCallSentence(merged);
             return;
           }

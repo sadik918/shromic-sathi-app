@@ -75,6 +75,8 @@ const MAX_SESSION_CACHE_ITEMS = 12;
 const MAX_SESSION_CACHE_BYTES = 64 * 1024;
 const WORKER_TTS_TIMEOUT_MS = 2_200;
 const SERVER_TTS_TIMEOUT_MS = 5_000;
+/** Fast Call Mode budget before falling back immediately to audible device Bangla TTS (~1s total start). */
+const CALL_REMOTE_TTS_BUDGET_MS = 800;
 const XONA_TTS_ADMIN_LOGS_KEY = 'shromik_xona_tts_admin_logs_v1';
 const MAX_ADMIN_TTS_LOGS = 15;
 // Valid 44-byte silent 16-bit mono WAV used strictly to unlock HTMLAudioElement inside user gesture
@@ -1753,6 +1755,7 @@ export async function playXonaSpeechWithFallback(params: {
   isOnline?: boolean;
   bypassWorkerCooldown?: boolean;
   preferFastDeviceFallback?: boolean;
+  callRemoteBudgetMs?: number;
   allowNativeBnWithoutListedVoice?: boolean;
   playAudioBytesImpl?: (opts: PlayAudioBytesOptions) => Promise<boolean>;
   speakSynthesisImpl?: (opts: SpeakSynthesisOptions) => Promise<boolean>;
@@ -1908,6 +1911,94 @@ export async function playXonaSpeechWithFallback(params: {
     Date.now() < directWorkerTtsCooldownUntil &&
     (serverTtsSpaFallback || Date.now() < serverTtsCooldownUntil);
 
+  const runBoundedCallFetch = async (): Promise<
+    | ({ ok: true } & XonaTtsAudioPayload)
+    | {
+        ok: false;
+        aborted?: boolean;
+        reason: 'empty' | 'aborted' | 'offline' | 'unavailable';
+        detailReason?: string;
+        spokenText: string;
+      }
+  > => {
+    const budgetMs =
+      typeof params.callRemoteBudgetMs === 'number' && params.callRemoteBudgetMs > 0
+        ? params.callRemoteBudgetMs
+        : CALL_REMOTE_TTS_BUDGET_MS;
+    const shouldCapForCall =
+      Boolean(params.preferFastDeviceFallback) &&
+      !params.bypassWorkerCooldown &&
+      (!params.fetchImpl || typeof params.callRemoteBudgetMs === 'number');
+
+    if (!shouldCapForCall) {
+      return await fetchXonaTtsAudio({
+        text: spokenText,
+        lang: 'bn',
+        workerUrl: params.workerUrl,
+        signal: params.signal,
+        fetchImpl: params.fetchImpl,
+        isOnline: params.isOnline,
+        bypassWorkerCooldown: params.bypassWorkerCooldown,
+      });
+    }
+
+    const budgetController = new AbortController();
+    let budgetExpired = false;
+    const onOuterAbort = () => budgetController.abort();
+    if (params.signal) {
+      if (params.signal.aborted) budgetController.abort();
+      else params.signal.addEventListener('abort', onOuterAbort, { once: true });
+    }
+    let budgetTimer: ReturnType<typeof setTimeout> | null = null;
+    const budgetPromise = new Promise<{
+      ok: false;
+      reason: 'unavailable';
+      detailReason: string;
+      spokenText: string;
+    }>((resolve) => {
+      budgetTimer = setTimeout(() => {
+        budgetExpired = true;
+        budgetController.abort();
+        directWorkerTtsCooldownUntil = Date.now() + 60_000;
+        serverTtsCooldownUntil = Date.now() + 60_000;
+        recordXonaTtsAdminStatus('worker', 'budget', `call_fast_budget_${budgetMs}ms`);
+        resolve({
+          ok: false,
+          reason: 'unavailable',
+          detailReason: 'call_remote_budget_exceeded',
+          spokenText,
+        });
+      }, budgetMs);
+    });
+
+    try {
+      const fastPromise = fetchXonaTtsAudio({
+        text: spokenText,
+        lang: 'bn',
+        workerUrl: params.workerUrl,
+        signal: budgetController.signal,
+        fetchImpl: params.fetchImpl,
+        isOnline: params.isOnline,
+        bypassWorkerCooldown: params.bypassWorkerCooldown,
+      });
+      const res = await Promise.race([fastPromise, budgetPromise]);
+      if (budgetExpired && !params.signal?.aborted) {
+        return {
+          ok: false,
+          reason: 'unavailable',
+          detailReason: 'call_remote_budget_exceeded',
+          spokenText,
+        };
+      }
+      return res;
+    } finally {
+      if (budgetTimer !== null) clearTimeout(budgetTimer);
+      if (params.signal) {
+        params.signal.removeEventListener('abort', onOuterAbort);
+      }
+    }
+  };
+
   let fetchedBn:
     | ({ ok: true } & XonaTtsAudioPayload)
     | {
@@ -1923,18 +2014,11 @@ export async function playXonaSpeechWithFallback(params: {
         detailReason: 'remote_cooldown_fast_device_bn',
         spokenText,
       }
-    : await fetchXonaTtsAudio({
-        text: spokenText,
-        lang: 'bn',
-        workerUrl: params.workerUrl,
-        signal: params.signal,
-        fetchImpl: params.fetchImpl,
-        isOnline: params.isOnline,
-        bypassWorkerCooldown: params.bypassWorkerCooldown,
-      });
+    : await runBoundedCallFetch();
 
-  // Retry once on brief network glitch (skip slow retry on timeout/502/SPA fallback so Call Mode speaks fast)
+  // Retry once on brief network glitch ONLY outside Call Mode (Call Mode must stay instant ~1s!)
   if (
+    !params.preferFastDeviceFallback &&
     !fetchedBn.ok &&
     !fetchedBn.aborted &&
     fetchedBn.reason === 'unavailable' &&

@@ -1051,8 +1051,8 @@ export function answerXonaFromInAppGuide(params: {
         const cleanPoint = summarizeSinglePointForMultiPart(
           single.isUnknown
             ? lang === 'bn'
-              ? `"${partQ.slice(0, 48)}" সম্পর্কে নিশ্চিত তথ্য অ্যাপে নেই — চাইলে আলাদাভাবে জিজ্ঞেস করুন।`
-              : `No verified entry in the app for "${partQ.slice(0, 48)}" — please ask separately.`
+              ? `"${partQ.slice(0, 48)}" বিষয়ে এই মুহূর্তে যাচাইকৃত তথ্য পাওয়া যায়নি।`
+              : `No verified information is currently available for "${partQ.slice(0, 48)}".`
             : single.reply,
           lang
         );
@@ -2191,7 +2191,7 @@ export function isXonaGeneralKnowledgeQuestion(question: string): boolean {
   // Direct OT legal rate / multiplier ("ওভারটাইমের হার কত গুণ?", "ওটি হার কত?", etc.)
   if (isOvertimeDoubleRateLawQuestion(q)) return true;
   const asksLawOrRuleExplicit =
-    /(আইন|নিয়ম|নিয়ম|বিধি|ধারা|গেজেট|সূত্র|ফর্মুলা|ন্যূনতম\s*মজুরি|সর্বনিম্ন\s*মজুরি|ন্যূনতম\s*বেতন|সর্বনিম্ন\s*বেতন|মাতৃত্বকালীন|গ্র্যাচুইটি|গ্রাচুইটি|অর্জিত\s*ছুটি|নৈমিত্তিক\s*ছুটি|অসুস্থ\s*ছুটি|উৎসব\s*ছুটি|উৎসব\s*বোনাস|ঈদ\s*বোনাস|সাপ্তাহিক\s*ছুটি|ওভারটাইম(?:ের)?\s*(?:রেট|হার)|ওটি(?:র)?\s*(?:রেট|হার)|ওভারটাইম(?:ের)?\s*কত\s*গুণ|ওভারটাইম\s*কত\s*টাকা|ওভারটাইমের\s*আইন|ওটি\s*আইন|দ্বিগুণ|অনুপস্থিতি\s*কর্তন|হেল্পলাইন|অ্যাডমিন\s*নোট|জোনা\s*ব্যাজ|জোনা\s*দিয়ে\s*যোগ|এখন\s*কি\s*অ্যাপ\s*ফ্রি|ফ্রি\s*নাকি\s*পেইড|trxid|firestore\s*rules?|security\s*rules?|অ্যাডমিন\s*(?:সিক্রেট|পাসওয়ার্ড|কী)|admin\s*(?:secret|password|key|token)|minimum\s*wage|labour\s*law|labor\s*law|festival\s*bonus|eid\s*bonus|weekly\s*holiday|earned\s*leave|casual\s*leave|sick\s*leave|maternity|gratuity|formula|ot\s*rate|ot\s*law|overtime\s*rate|overtime\s*law|double\s*rate|xona\s*badge|added\s*via\s*xona|free\s*right\s*now|is\s*the\s*app\s*free|rule\s*\d+|sec\s*\d+)/.test(
+    /(আইন|নিয়ম|নিয়ম|বিধি|ধারা|গেজেট|সূত্র|ফর্মুলা|ন্যূনতম\s*মজুরি|সর্বনিম্ন\s*মজুরি|ন্যূনতম\s*বেতন|সর্বনিম্ন\s*বেতন|কাজের\s*সময়|কাজের\s*সময়|কর্মঘণ্টা|কত\s*ঘণ্টা\s*কাজ|দৈনিক\s*কত\s*ঘণ্টা|সপ্তাহে\s*কত\s*ঘণ্টা|মাতৃত্বকালীন|মাতৃত্ব\s*ছুটি|গ্র্যাচুইটি|গ্রাচুইটি|অর্জিত\s*ছুটি|বার্ষিক\s*ছুটি|নৈমিত্তিক\s*ছুটি|অসুস্থ\s*ছুটি|উৎসব\s*ছুটি|উৎসব\s*বোনাস|ঈদ\s*বোনাস|সাপ্তাহিক\s*ছুটি|নোটিশ|নোটিশ\s*পিরিয়ড|চূড়ান্ত\s*পাওনা|ফাইনাল\s*সেটেলমেন্ট|ফাইনাল\s*ডিউজ|বকেয়া\s*পাওনা|চাকরি\s*ছাড়|ওভারটাইম(?:ের)?\s*(?:রেট|হার)|ওটি(?:র)?\s*(?:রেট|হার)|ওভারটাইম(?:ের)?\s*কত\s*গুণ|ওভারটাইম\s*কত\s*টাকা|ওভারটাইমের\s*আইন|ওটি\s*আইন|দ্বিগুণ|অনুপস্থিতি\s*কর্তন|হেল্পলাইন|অ্যাডমিন\s*নোট|জোনা\s*ব্যাজ|জোনা\s*দিয়ে\s*যোগ|এখন\s*কি\s*অ্যাপ\s*ফ্রি|ফ্রি\s*নাকি\s*পেইড|trxid|firestore\s*rules?|security\s*rules?|অ্যাডমিন\s*(?:সিক্রেট|পাসওয়ার্ড|কী)|admin\s*(?:secret|password|key|token)|minimum\s*wage|labour\s*law|labor\s*law|working\s*hours?|work\s*hours?|duty\s*hours?|festival\s*bonus|eid\s*bonus|weekly\s*holiday|weekly\s*off|paid\s*holiday|earned\s*leave|annual\s*leave|casual\s*leave|sick\s*leave|maternity|gratuity|notice\s*period|notice\s*pay|final\s*dues?|final\s*settlement|resign(?:ation)?|termination|formula|ot\s*rate|ot\s*law|overtime\s*rate|overtime\s*law|double\s*rate|xona\s*badge|added\s*via\s*xona|free\s*right\s*now|is\s*the\s*app\s*free|rule\s*\d+|sec\s*\d+)/.test(
       q
     );
   if (asksLawOrRuleExplicit) {
@@ -3619,7 +3619,23 @@ export function splitMultiPartXonaQuestion(rawQuestion: string): string[] {
   if (!clean) return [];
 
   const topicOrCueRe =
-    /(কত|কী|কি|কীভাবে|কিভাবে|কেন|কোথায়|কোথায়|কখন|কয়দিন|কয়দিন|কয়টি|কয়টি|নিয়ম|নিয়ম|আইন|রেট|হার|বোনাস|ছুটি|মাতৃত্ব|গ্র্যাচুইটি|সাবস্ক্রিপশন|প্ল্যান|ফি|দাম|মূল্য|হেল্পলাইন|নম্বর|নাম্বার|রসিদ|অফলাইন|নিরাপদ|ব্যাজ|ফ্রি|ওভারটাইম|ওটি|হাজিরা|বেতন|খরচ|ধার|trxid|what|how|why|when|where|fee|price|rate|bonus|leave|helpline|number|free|receipt|offline)/i;
+    /(কত|কী|কি|কীভাবে|কিভাবে|কেন|কোথায়|কোথায়|কখন|কয়দিন|কয়দিন|কয়টি|কয়টি|নিয়ম|নিয়ম|আইন|রেট|হার|বোনাস|ছুটি|মাতৃত্ব|গ্র্যাচুইটি|সাবস্ক্রিপশন|প্ল্যান|ফি|দাম|মূল্য|হেল্পলাইন|নম্বর|নাম্বার|রসিদ|অফলাইন|নিরাপদ|ব্যাজ|ফ্রি|ওভারটাইম|ওটি|হাজিরা|বেতন|খরচ|ধার|কর্মঘণ্টা|কাজের\s*সময়|কাজের\s*সময়|নোটিশ|পাওনা|সেটেলমেন্ট|রিজাইন|বকেয়া|বকেয়া|trxid|what|how|why|when|where|fee|price|rate|bonus|leave|earned|annual|maternity|notice|dues?|settlement|resign|termination|hours?|holiday|overtime|\bot\b|helpline|number|free|receipt|offline)/i;
+
+  const isPureIntroOrClosing = (part: string): boolean => {
+    const p = part.trim();
+    if (!p) return true;
+    // Header / intro lines ending with ":" (e.g., "আমার ৫টি প্রশ্ন:", "Answer these 5 questions:")
+    if (/:\s*$/.test(p) && !/[?？]/.test(p)) return true;
+    // Pure polite closings / length instructions (e.g., "ধন্যবাদ", "সংক্ষেপে বলো", "Please answer briefly")
+    if (
+      /^(?:ধন্যবাদ|অনেক\s*ধন্যবাদ|থ্যাংকস|সংক্ষেপে\s*(?:বলো|বলুন|উত্তর\s*দিন)?|ছোট\s*করে\s*(?:বলো|বলুন)?|উত্তর\s*দিন|বলে\s*দাও|thanks?|thank\s*you|please\s*(?:answer|reply)(?:\s+briefly|\s+in\s+short)?|in\s+short|briefly|short\s*answers?)[।.!\s]*$/i.test(
+        p
+      )
+    ) {
+      return true;
+    }
+    return false;
+  };
 
   const normalizePart = (s: string) =>
     s
@@ -3629,11 +3645,16 @@ export function splitMultiPartXonaQuestion(rawQuestion: string): string[] {
       .trim();
 
   // 1) Explicit numbered parts: "১) ... ২) ..." or "1. ... 2. ..."
-  if (/(?:^|\s)[০-৯\d]+[).:\-]\s+/.test(clean)) {
-    const numbered = clean
+  // Slice starting AT the first numbered marker so intro headers like "আমার ৫টি প্রশ্ন:" NEVER become an extra part!
+  const firstMarkerMatch = /(?:^|\s)([০-৯\d]+[).:\-]\s+)/.exec(clean);
+  if (firstMarkerMatch) {
+    const markerOffset =
+      firstMarkerMatch.index + firstMarkerMatch[0].indexOf(firstMarkerMatch[1]);
+    const fromFirstMarker = clean.slice(markerOffset).trim();
+    const numbered = fromFirstMarker
       .split(/(?:^|\s)(?=[০-৯\d]+[).:\-]\s+)/)
       .map(normalizePart)
-      .filter((p) => p.length >= 4);
+      .filter((p) => p.length >= 4 && !isPureIntroOrClosing(p));
     if (numbered.length >= 2) return numbered.slice(0, 6);
   }
 
@@ -3642,8 +3663,23 @@ export function splitMultiPartXonaQuestion(rawQuestion: string): string[] {
     const byPunct = clean
       .split(/(?<=[?？])\s+|[\n;]+/)
       .map(normalizePart)
-      .filter((p) => p.length >= 5);
-    if (byPunct.length >= 2) return byPunct.slice(0, 6);
+      .filter((p) => p.length >= 5 && !isPureIntroOrClosing(p));
+    // Drop leading non-question intro line when remaining items are genuine questions
+    const trimmedIntro =
+      byPunct.length >= 3 &&
+      !/[?？]/.test(byPunct[0]) &&
+      !topicOrCueRe.test(byPunct[0]) &&
+      byPunct.slice(1).every((p) => /[?？]/.test(p) || topicOrCueRe.test(p))
+        ? byPunct.slice(1)
+        : byPunct;
+    // Drop trailing non-question filler line when preceding items are genuine questions
+    const finalPunct =
+      trimmedIntro.length >= 3 &&
+      !/[?？]/.test(trimmedIntro[trimmedIntro.length - 1]) &&
+      !topicOrCueRe.test(trimmedIntro[trimmedIntro.length - 1])
+        ? trimmedIntro.slice(0, -1)
+        : trimmedIntro;
+    if (finalPunct.length >= 2) return finalPunct.slice(0, 6);
   }
 
   // 3) Multiple Bangla sentence clauses ending in "।"
@@ -3651,7 +3687,7 @@ export function splitMultiPartXonaQuestion(rawQuestion: string): string[] {
     const byDari = clean
       .split(/।\s+/)
       .map(normalizePart)
-      .filter((p) => p.length >= 6 && topicOrCueRe.test(p));
+      .filter((p) => p.length >= 6 && !isPureIntroOrClosing(p) && topicOrCueRe.test(p));
     if (byDari.length >= 2) return byDari.slice(0, 6);
   }
 
@@ -3659,7 +3695,7 @@ export function splitMultiPartXonaQuestion(rawQuestion: string): string[] {
   const byConj = clean
     .split(/\s*[,،]\s*|\s+(?:এবং|আরও|আরো|এছাড়া|এছাড়া|তাছাড়া|তাছাড়া|পাশাপাশি|আর|and\s+also|also|and)\s+/i)
     .map(normalizePart)
-    .filter((p) => p.length >= 6 && topicOrCueRe.test(p));
+    .filter((p) => p.length >= 6 && !isPureIntroOrClosing(p) && topicOrCueRe.test(p));
   if (byConj.length >= 2) {
     return byConj.slice(0, 6);
   }
@@ -3677,8 +3713,8 @@ function summarizeSinglePointForMultiPart(rawReply: string, lang: 'bn' | 'en'): 
   if (!flat) return lang === 'bn' ? 'তথ্যটি এই মুহূর্তে পাওয়া যায়নি।' : 'Information unavailable right now.';
   const sentences = flat.split(/(?<=[।!?])\s+/).filter(Boolean);
   const picked = sentences.slice(0, 2).join(' ').trim();
-  if (picked.length <= 210) return picked;
-  return `${picked.slice(0, 200).trim()}…`;
+  if (picked.length <= 265) return picked;
+  return `${picked.slice(0, 255).trim()}…`;
 }
 
 /**
@@ -4368,6 +4404,8 @@ export function evaluateCallModeSilenceStep(params: {
 
 /** 2s silence after final/interim speech (or manual stop) before Call Mode sends a long sentence for reply. */
 export const XONA_CALL_SENTENCE_SILENCE_MS = 2000;
+/** Fast reply silence threshold once a final sentence transcript has arrived in Call Mode (~1s start). */
+export const XONA_CALL_FINAL_REPLY_SILENCE_MS = 950;
 
 export const XONA_CALL_ACK_TEXT_BN = 'হুম, শুনছি — উত্তর তৈরি করছি…';
 export const XONA_CALL_ACK_TEXT_EN = 'Got it — preparing your answer…';

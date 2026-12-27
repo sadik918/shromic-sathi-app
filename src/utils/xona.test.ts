@@ -63,6 +63,7 @@ import {
   readXonaQueue,
   readXonaUserStyle,
   XONA_CALL_ACK_TEXT_BN,
+  XONA_CALL_FINAL_REPLY_SILENCE_MS,
   XONA_CALL_SENTENCE_SILENCE_MS,
   XONA_CLIENT_ANSWER_RETRIES,
   XONA_CLIENT_RETRY_DELAYS_MS,
@@ -4897,5 +4898,167 @@ test('Prompt 104: multi-part hard route bypasses OT/smalltalk/cache shortcuts on
   assert.ok(joinedChunks.includes('চৌষট্টি টাকা বিয়াল্লিশ পয়সা'));
   assert.ok(!/[A-Za-z0-9০-৯৳%×÷=+/*#\-→]/.test(joinedChunks), `Bangla TTS chunks must be pure Bangla words: ${joinedChunks}`);
 });
+
+test('Prompt 105: complete verified BD labour law answers (hours/holiday, OT, earned leave, maternity, notice/final dues) in Bangla + English, exact 5-part count with zero extra parts, and fast ~1s Call Mode audible fallback', async () => {
+  // 1. Exact 5-part BANGLA question WITH intro header & polite closing -> EXACTLY 5 parts, NO extra 6th part, NO "আলাদাভাবে"
+  const bnFiveQ =
+    'আমার ৫টি প্রশ্ন: ১) কাজের সময় ও সাপ্তাহিক ছুটি কত? ২) ওভারটাইম রেট কত? ৩) অর্জিত ছুটি কীভাবে হিসাব হয়? ৪) মাতৃত্বকালীন ছুটি কত দিন? ৫) চাকরি ছাড়ার নোটিশ ও চূড়ান্ত পাওনা কত দিনে? ধন্যবাদ!';
+  const bnParts = splitMultiPartXonaQuestion(bnFiveQ);
+  assert.equal(bnParts.length, 5, `Expected exactly 5 Bangla parts, got ${bnParts.length}: ${JSON.stringify(bnParts)}`);
+
+  const bnAns = answerXonaFromInAppGuide({
+    question: bnFiveQ,
+    activeTab: 'dashboard',
+    lang: 'bn',
+  });
+  assert.equal(bnAns.answeredPartsCount, 5);
+  for (const m of ['১.', '২.', '৩.', '৪.', '৫.']) {
+    assert.ok(bnAns.reply.includes(m), `Missing ${m} in Bangla reply:\n${bnAns.reply}`);
+  }
+  assert.ok(!bnAns.reply.includes('৬.'), `Must NOT emit extra 6th part:\n${bnAns.reply}`);
+  assert.ok(!/আলাদাভাবে|পাওয়া যায়নি/.test(bnAns.reply), `Must NOT ask separately or miss any BD labour law topic:\n${bnAns.reply}`);
+  assert.match(bnAns.reply, /৮ ঘণ্টা|৪৮ ঘণ্টা/);
+  assert.match(bnAns.reply, /শুক্রবার|সাপ্তাহিক ছুটি/);
+  assert.match(bnAns.reply, /দ্বিগুণ|২০৮/);
+  assert.match(bnAns.reply, /১৮|অর্জিত ছুটি/);
+  assert.match(bnAns.reply, /১৬ সপ্তাহ|১১২ দিন/);
+  assert.match(bnAns.reply, /৩০–৬০|৩০ কর্মদিবস|নোটিশ/);
+
+  // 2. Exact 5-part ENGLISH question WITH intro header & polite closing -> EXACTLY 5 parts, pure English mirror, NO extra part
+  const enFiveQ =
+    'Please answer these 5 questions:\n1) What are working hours and weekly holiday?\n2) What is the overtime rate?\n3) How is earned leave calculated?\n4) How long is maternity leave?\n5) What is the notice period and final dues timeline?\nThanks!';
+  const enParts = splitMultiPartXonaQuestion(enFiveQ);
+  assert.equal(enParts.length, 5, `Expected exactly 5 English parts, got ${enParts.length}: ${JSON.stringify(enParts)}`);
+
+  const enAns = answerXonaFromInAppGuide({
+    question: enFiveQ,
+    activeTab: 'dashboard',
+    lang: 'en',
+  });
+  assert.equal(enAns.answeredPartsCount, 5);
+  for (const m of ['1.', '2.', '3.', '4.', '5.']) {
+    assert.ok(enAns.reply.includes(m), `Missing ${m} in English reply:\n${enAns.reply}`);
+  }
+  assert.ok(!enAns.reply.includes('6.'), `Must NOT emit extra 6th part:\n${enAns.reply}`);
+  assert.ok(!/ask separately|No verified information/i.test(enAns.reply), `Must NOT miss any English BD labour law topic:\n${enAns.reply}`);
+  assert.ok(!hasBengaliScript(enAns.reply), `English reply must mirror English cleanly without Bangla script:\n${enAns.reply}`);
+  assert.match(enAns.reply, /8 hrs|48 hrs/i);
+  assert.match(enAns.reply, /DOUBLE|208/i);
+  assert.match(enAns.reply, /18 working days|Earned Leave/i);
+  assert.match(enAns.reply, /16 weeks|112 days/i);
+  assert.match(enAns.reply, /30–60 days|30 working days|final dues/i);
+
+  // 3. Server generateXonaReply handles BOTH Bangla & English 5-part questions with exact 5 parts
+  const state = createXonaRuntimeState();
+  const serverBn = await generateXonaReply(state, {
+    userId: 'u_law_bn_105',
+    question: bnFiveQ,
+    activeTab: 'dashboard',
+    lang: 'bn',
+  });
+  const serverEn = await generateXonaReply(state, {
+    userId: 'u_law_en_105',
+    question: enFiveQ,
+    activeTab: 'dashboard',
+    lang: 'en',
+  });
+  assert.equal(serverBn.reply.split('\n').filter(Boolean).length, 5);
+  assert.equal(serverEn.reply.split('\n').filter(Boolean).length, 5);
+  assert.ok(!/পাওয়া যায়নি|আলাদাভাবে/.test(serverBn.reply));
+  assert.ok(!/ask separately|No verified information/i.test(serverEn.reply));
+
+  // 4. End-to-end Call Mode fast-start: ~1s final silence threshold + hung remote TTS aborted inside budget -> immediate audible device_bn
+  assert.equal(XONA_CALL_FINAL_REPLY_SILENCE_MS, 950);
+  const widgetSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/XonaAssistantWidget.tsx'), 'utf8');
+  assert.ok(widgetSrc.includes('XONA_CALL_FINAL_REPLY_SILENCE_MS'), 'Call Mode must use 950ms silence flush after final transcript');
+
+  const {
+    clearXonaTtsAdminLogs,
+    clearXonaTtsCaches,
+    playXonaSpeechWithFallback,
+    resetXonaAudioPlaybackForTest,
+  } = await import('./xonaTts');
+
+  resetXonaAudioPlaybackForTest();
+  clearXonaTtsCaches();
+  clearXonaTtsAdminLogs();
+
+  const origWindow = (globalThis as { window?: unknown }).window;
+  const origUtterance = (globalThis as { SpeechSynthesisUtterance?: unknown }).SpeechSynthesisUtterance;
+  try {
+    let spokenTextCaptured = '';
+    class FakeUtterance {
+      text: string;
+      voice: unknown = null;
+      lang = '';
+      rate = 1;
+      pitch = 1;
+      volume = 1;
+      onstart: (() => void) | null = null;
+      onend: (() => void) | null = null;
+      onerror: ((e: { error?: string }) => void) | null = null;
+      constructor(t: string) {
+        this.text = t;
+      }
+    }
+    const bnFemaleVoice = {
+      name: 'Bangla Female BD',
+      lang: 'bn-BD',
+      localService: true,
+      default: true,
+      voiceURI: 'bn-bd-female',
+    } as SpeechSynthesisVoice;
+
+    (globalThis as { SpeechSynthesisUtterance: unknown }).SpeechSynthesisUtterance = FakeUtterance;
+    (globalThis as { window: unknown }).window = {
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+      speechSynthesis: {
+        speaking: false,
+        pending: false,
+        paused: false,
+        resume() {},
+        cancel() {},
+        getVoices: () => [bnFemaleVoice],
+        addEventListener() {},
+        removeEventListener() {},
+        speak(u: FakeUtterance) {
+          spokenTextCaptured = u.text;
+          queueMicrotask(() => {
+            u.onstart?.();
+            u.onend?.();
+          });
+        },
+      },
+    };
+
+    // Simulate a HUNG remote Worker TTS that never resolves (ignores abort signal)
+    const hungFetch = (() => new Promise<Response>(() => {})) as typeof fetch;
+    const t0 = Date.now();
+    const res = await playXonaSpeechWithFallback({
+      text: 'স্বাভাবিক কাজের সময় দৈনিক আট ঘণ্টা।',
+      lang: 'bn',
+      voices: [bnFemaleVoice],
+      preferFastDeviceFallback: true,
+      callRemoteBudgetMs: 80,
+      fetchImpl: hungFetch,
+    });
+    const elapsedMs = Date.now() - t0;
+
+    assert.equal(res.ok, true, 'Call Mode must fall back immediately and speak audibly via device_bn');
+    assert.equal(res.used, 'device_bn');
+    assert.ok(spokenTextCaptured.includes('আট ঘণ্টা'), `Spoken Bangla text must reach SpeechSynthesis: ${spokenTextCaptured}`);
+    assert.ok(elapsedMs < 350, `Hung remote TTS must be cut away inside Call Mode budget, took ${elapsedMs}ms`);
+  } finally {
+    resetXonaAudioPlaybackForTest();
+    if (origWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window: unknown }).window = origWindow;
+    if (origUtterance === undefined) delete (globalThis as { SpeechSynthesisUtterance?: unknown }).SpeechSynthesisUtterance;
+    else (globalThis as { SpeechSynthesisUtterance: unknown }).SpeechSynthesisUtterance = origUtterance;
+  }
+});
+
 
 
