@@ -39,8 +39,10 @@ import {
   evaluateCallModeSilenceStep,
   fetchWithXonaRetry,
   formatXonaGuideReply,
+  formatXonaVoiceSpeechBn,
   getXonaHiddenStorageKey,
   hasBengaliScript,
+  inferUserStyleFromHistory,
   isBanglaVoiceAvailable,
   isEnglishReplyToBanglaInput,
   isFullEnglishSentence,
@@ -54,10 +56,12 @@ import {
   listAvailableXonaVoices,
   normalizeBanglishForIntent,
   normalizeTextForXonaTts,
+  numberToBanglaWords,
   pickXonaFemaleVoice,
   readXonaAdminDeviceVoice,
   readXonaHiddenPreference,
   readXonaQueue,
+  readXonaUserStyle,
   XONA_CALL_ACK_TEXT_BN,
   XONA_CALL_SENTENCE_SILENCE_MS,
   XONA_CLIENT_ANSWER_RETRIES,
@@ -68,11 +72,13 @@ import {
   resolveActiveXonaGuide,
   resolveGuideNavTarget,
   sanitizeXonaErrorForUser,
+  splitMultiPartXonaQuestion,
   XONA_TTS_SINGLE_CALL_MAX_CHARS,
   buildXonaTtsChunks,
   splitReadySentences,
   writeXonaAdminDeviceVoice,
   writeXonaHiddenPreference,
+  writeXonaUserStyle,
   writeXonaVoicePrefs,
   type XonaConversationTurn,
   type XonaPanelContext,
@@ -107,6 +113,7 @@ import {
   normalizePlayableAudioPayload,
   parseMimeSampleRate,
   playXonaSpeechWithFallback,
+  prepareSpokenTextForTts,
 } from './xonaTts.ts';
 import {
   buildDuplicateOtReminderText,
@@ -1354,9 +1361,10 @@ test('Prompt 72: Bangla Worker/Gemini TTS works without device Bangla voice, cac
   assert.equal(missingNoteCount, 0);
   assert.ok(workerPayloads[0].url.endsWith('/xona/tts'));
   assert.equal(workerPayloads[0].body.lang, 'bn');
-  assert.ok(String(workerPayloads[0].body.text).includes('২৫ ডিসেম্বর'));
-  assert.ok(String(workerPayloads[0].body.text).includes('১২৮ টাকা'));
+  assert.ok(String(workerPayloads[0].body.text).includes('পঁচিশ ডিসেম্বর'));
+  assert.ok(String(workerPayloads[0].body.text).includes('এক শত আটাশ টাকা'));
   assert.ok(!String(workerPayloads[0].body.text).includes('৳'));
+  assert.ok(!/[0-9০-৯]/.test(String(workerPayloads[0].body.text)));
 
   // 2. Repeated phrase hits client cache with ZERO extra fetch calls
   const resCached = await playXonaSpeechWithFallback({
@@ -4671,3 +4679,126 @@ test('Prompt 102: continuous 2s/manual-stop full long speech, wrapping live tran
     else (globalThis as { SpeechSynthesisUtterance: unknown }).SpeechSynthesisUtterance = origUtterance;
   }
 });
+
+test('Prompt 103: 5-part question answers EVERY part numbered, user style learning adapts tone/length, and Bangla voice speech removes TrxID/English codes/symbols and spells amounts & dates in words', () => {
+  // 1. 5-part explicit numbered question answers ALL 5 parts organised (১. through ৫.)
+  const subPanelContext: XonaPanelContext = {
+    activeTab: 'more',
+    moreSubView: 'subscriptions',
+    isSubscriptionSystemEnabled: true,
+    isSubscriptionFormVisible: true,
+    subscriptionPlans: [
+      { id: 'monthly', nameBn: 'মাসিক প্রো', nameEn: 'Monthly Pro', priceBDT: 100, billingDuration: '৩০ দিন', durationDays: 30 },
+      { id: 'yearly', nameBn: 'বার্ষিক প্রো', nameEn: 'Yearly Pro', priceBDT: 900, billingDuration: '৩৬৫ দিন', durationDays: 365 },
+    ],
+  };
+
+  const fivePartQ =
+    '১) ওভারটাইম রেট কত? ২) ঈদ বোনাস কীভাবে পাই? ৩) বছরে কত ছুটি থাকে? ৪) সাবস্ক্রিপশন ফি কত? ৫) হেল্পলাইন নম্বর কী?';
+  const parts = splitMultiPartXonaQuestion(fivePartQ);
+  assert.equal(parts.length, 5, 'Must detect all 5 numbered sub-questions');
+
+  const fivePartAns = answerXonaFromInAppGuide({
+    question: fivePartQ,
+    activeTab: 'more',
+    moreSubView: 'subscriptions',
+    panelContext: subPanelContext,
+    lang: 'bn',
+  });
+  assert.equal(fivePartAns.answeredPartsCount, 5, 'Every single one of the 5 parts must be answered');
+  for (const marker of ['১.', '২.', '৩.', '৪.', '৫.']) {
+    assert.ok(fivePartAns.reply.includes(marker), `Reply must include numbered point ${marker}`);
+  }
+  assert.match(fivePartAns.reply, /দ্বিগুণ|২০৮/);
+  assert.match(fivePartAns.reply, /বোনাস/);
+  assert.match(fivePartAns.reply, /ছুটি|১৮|১১|১০/);
+  assert.match(fivePartAns.reply, /১০০|৯০০|টাকা|সাবস্ক্রিপশন/);
+  assert.match(fivePartAns.reply, /১৬৩৫৭/);
+
+  // coerceShortXonaReply MUST preserve all 5 numbered parts (never slice at 4 lines)
+  const coercedFive = coerceShortXonaReply(fivePartAns.reply, false);
+  for (const marker of ['১.', '২.', '৩.', '৪.', '৫.']) {
+    assert.ok(coercedFive.includes(marker), `coerceShortXonaReply must NOT drop part ${marker}`);
+  }
+
+  // 2. Natural question-mark-separated 5-part question also splits into 5 parts
+  const naturalFive =
+    'ওভারটাইম রেট কত? ঈদ বোনাস কীভাবে পাই? বছরে কত ছুটি থাকে? সাবস্ক্রিপশন ফি কত? হেল্পলাইন নম্বর কী?';
+  assert.equal(splitMultiPartXonaQuestion(naturalFive).length, 5);
+
+  // 3. Learned user style adapts length, tone, and format & flows into worker system prompt
+  const detailedStyle = inferUserStyleFromHistory([
+    { role: 'user', text: 'ভাইয়া একটু বিস্তারিত বুঝিয়ে বলুন, ধাপে ধাপে লিস্ট করে দিন।' },
+    { role: 'user', text: 'পয়েন্ট করে উদাহরণসহ বলুন, ভালো লাগবে।' },
+  ]);
+  assert.equal(detailedStyle.lengthPref, 'detailed');
+  assert.equal(detailedStyle.formatPref, 'numbered');
+
+  const shortStyle = inferUserStyleFromHistory([
+    { role: 'user', text: 'ছোট করে এক লাইনে বলো তো' },
+    { role: 'user', text: 'সংক্ষেপে বলো প্লিজ' },
+  ]);
+  assert.equal(shortStyle.lengthPref, 'short');
+  assert.equal(shortStyle.tonePref, 'concise');
+
+  const warmStyle = inferUserStyleFromHistory([
+    { role: 'user', text: 'হাই আপু, কেমন আছো?' },
+    { role: 'user', text: 'জোনা শোনো আজ খুব ক্লান্ত' },
+  ]);
+  assert.equal(warmStyle.tonePref, 'warm_casual');
+
+  writeXonaUserStyle('test_u103', detailedStyle);
+  const loadedStyle = readXonaUserStyle('test_u103');
+  assert.equal(loadedStyle.signalsCount >= 0, true);
+
+  const multiPartPrompt = buildXonaWorkerSystemPrompt({
+    lang: 'bn',
+    activeTab: 'more',
+    moreSubView: 'subscriptions',
+    panelContext: subPanelContext,
+    userStyle: detailedStyle,
+    questionPartsCount: 5,
+  });
+  assert.ok(multiPartPrompt.includes('MULTI-PART QUESTION (5 parts)'));
+  assert.ok(multiPartPrompt.includes('length=detailed'));
+  assert.ok(multiPartPrompt.includes('format=numbered'));
+  assert.ok(multiPartPrompt.includes('লেনদেন নম্বর'));
+
+  // Default single question prompt keeps concise SHORT instruction
+  const defaultPrompt = buildXonaWorkerSystemPrompt({
+    lang: 'bn',
+    activeTab: 'dashboard',
+    userStyle: shortStyle,
+    questionPartsCount: 1,
+  });
+  assert.ok(defaultPrompt.includes('SHORT'));
+  assert.ok(defaultPrompt.includes('length=short'));
+
+  // 4. Voice TTS cleaner: clear pure Bangla words only (no TrxID, English codes, digits, or symbols; amounts & dates spelled in words)
+  assert.equal(numberToBanglaWords(0), 'শূন্য');
+  assert.equal(numberToBanglaWords(27), 'সাতাশ');
+  assert.equal(numberToBanglaWords(1500), 'এক হাজার পাঁচ শত');
+  assert.equal(numberToBanglaWords(2026), 'দুই হাজার ছাব্বিশ');
+
+  const rawSpeech =
+    'TrxID AB123 যাচাই হয়েছে! আজ 2026-12-27 (25/12/2026 ছিল ছুটির দিন), আপনার OT আয় ৳64.42 এবং মোট 1,500 টাকা (75% উপস্থিতি)। API=200 http://example.com';
+  const spokenBn = formatXonaVoiceSpeechBn(rawSpeech);
+  assert.ok(spokenBn.includes('লেনদেন নম্বর'), `Expected লেনদেন নম্বর in: ${spokenBn}`);
+  assert.ok(spokenBn.includes('ওভারটাইম'), `Expected ওভারটাইম in: ${spokenBn}`);
+  assert.ok(spokenBn.includes('সাতাশ ডিসেম্বর দুই হাজার ছাব্বিশ'), `Expected ISO date in words in: ${spokenBn}`);
+  assert.ok(spokenBn.includes('পঁচিশ ডিসেম্বর দুই হাজার ছাব্বিশ'), `Expected slash date in words in: ${spokenBn}`);
+  assert.ok(spokenBn.includes('চৌষট্টি টাকা বিয়াল্লিশ পয়সা'), `Expected decimal currency in words in: ${spokenBn}`);
+  assert.ok(spokenBn.includes('এক হাজার পাঁচ শত টাকা'), `Expected formatted currency in words in: ${spokenBn}`);
+  assert.ok(spokenBn.includes('পঁচাত্তর শতাংশ'), `Expected percent in words in: ${spokenBn}`);
+  assert.ok(!/[A-Za-z]/.test(spokenBn), `No Latin letters allowed in Bangla voice output: ${spokenBn}`);
+  assert.ok(!/[0-9০-৯]/.test(spokenBn), `No raw digits allowed in Bangla voice output: ${spokenBn}`);
+  assert.ok(!/[৳%×÷=+/*#\-→]/.test(spokenBn), `No raw symbols allowed in Bangla voice output: ${spokenBn}`);
+  assert.ok(!/trx|ab123|api|http|example/i.test(spokenBn), `No TrxID/code/URL allowed in Bangla voice output: ${spokenBn}`);
+
+  // 5. xonaTts prepareSpokenTextForTts routes Bangla through formatXonaVoiceSpeechBn
+  assert.equal(prepareSpokenTextForTts(rawSpeech, 'bn'), spokenBn);
+  const ttsSrc = fs.readFileSync(path.join(process.cwd(), 'src/utils/xonaTts.ts'), 'utf8');
+  assert.ok(ttsSrc.includes('prepareSpokenTextForTts(params.text, params.lang)'));
+  assert.ok(ttsSrc.includes('formatXonaVoiceSpeechBn(text)'));
+});
+

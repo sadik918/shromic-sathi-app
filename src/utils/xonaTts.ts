@@ -17,11 +17,21 @@ import {
   XONA_DEFAULT_WORKER_URL,
   XONA_VOICE_OPTIONS,
   clampXonaVoiceRate,
+  formatXonaVoiceSpeechBn,
   isBanglaVoiceAvailable,
   normalizeTextForXonaTts,
   pickXonaFemaleVoice,
   type XonaVoiceProfileId,
 } from './xonaGuide.ts';
+
+/** Prepares pure spoken text: Bangla converts TrxID/English codes/symbols and spells amounts & dates in Bangla words. */
+export function prepareSpokenTextForTts(text: string, lang: 'bn' | 'en'): string {
+  const cleaned =
+    lang === 'bn'
+      ? formatXonaVoiceSpeechBn(text)
+      : normalizeTextForXonaTts(text, 'en');
+  return cleaned.slice(0, 750);
+}
 
 export interface XonaTtsAudioPayload {
   bytes: Uint8Array;
@@ -555,7 +565,7 @@ function getCachedAudio(cacheKey: string): { bytes: Uint8Array; mimeType: string
 
 /** Removes a single phrase from memory + session caches (used on Retry). */
 export function evictXonaTtsCacheEntry(text: string, lang: 'bn' | 'en'): void {
-  const spokenText = normalizeTextForXonaTts(text, lang).slice(0, 750);
+  const spokenText = prepareSpokenTextForTts(text, lang);
   if (!spokenText) return;
   const cacheKey = makeCacheKey(spokenText, lang);
   memoryTtsCache.delete(cacheKey);
@@ -976,7 +986,7 @@ export async function fetchXonaTtsAudio(params: {
       spokenText: string;
     }
 > {
-  const spokenText = normalizeTextForXonaTts(params.text, params.lang).slice(0, 750);
+  const spokenText = prepareSpokenTextForTts(params.text, params.lang);
   if (!spokenText) {
     return { ok: false, reason: 'empty', detailReason: 'empty', spokenText: '' };
   }
@@ -1747,7 +1757,7 @@ export async function playXonaSpeechWithFallback(params: {
   playAudioBytesImpl?: (opts: PlayAudioBytesOptions) => Promise<boolean>;
   speakSynthesisImpl?: (opts: SpeakSynthesisOptions) => Promise<boolean>;
 }): Promise<XonaTtsPlaybackResult> {
-  const spokenText = normalizeTextForXonaTts(params.text, params.lang).slice(0, 750);
+  const spokenText = prepareSpokenTextForTts(params.text, params.lang);
   if (!spokenText) {
     return { ok: false, used: 'text_only', spokenText: '', reason: 'empty' };
   }

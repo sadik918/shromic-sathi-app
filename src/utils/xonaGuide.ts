@@ -996,7 +996,9 @@ export function answerXonaFromInAppGuide(params: {
   panelContext?: XonaPanelContext;
   lang: 'bn' | 'en';
   adminNote?: string;
-}): { reply: string; matchedTabId: string | null; isUnknown: boolean } {
+  allowMultiPart?: boolean;
+  userStyle?: XonaUserStyleProfile;
+}): { reply: string; matchedTabId: string | null; isUnknown: boolean; answeredPartsCount?: number } {
   const {
     question,
     activeTab,
@@ -1006,6 +1008,8 @@ export function answerXonaFromInAppGuide(params: {
     panelContext,
     lang,
     adminNote,
+    allowMultiPart = true,
+    userStyle,
   } = params;
   const effectiveSubTabs = subTabs || panelContext?.subTabs;
   const effectiveFormVisible =
@@ -1013,8 +1017,62 @@ export function answerXonaFromInAppGuide(params: {
       ? panelContext.isSubscriptionFormVisible
       : isSubscriptionFormVisible;
   const q = normalizeBanglishForIntent(String(question || '').trim()).toLowerCase();
-  const detailed = isXonaDetailedRequest(question);
+  const detailed =
+    isXonaDetailedRequest(question) || userStyle?.lengthPref === 'detailed';
   const activeGuide = resolveActiveXonaGuide(activeTab, moreSubView, effectiveSubTabs);
+
+  // Multi-part organised responder: answers EVERY part cleanly numbered (১., ২., ৩....)
+  if (allowMultiPart && question.trim().length >= 16) {
+    const parts = splitMultiPartXonaQuestion(question);
+    if (parts.length >= 2) {
+      const partLines: string[] = [];
+      let matchedAnyTab: string | null = null;
+      let resolvedCount = 0;
+      const bnDigits = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
+      const toNumLabel = (idx: number) =>
+        lang === 'bn'
+          ? String(idx + 1).replace(/\d/g, (d) => bnDigits[Number(d)] ?? d)
+          : String(idx + 1);
+
+      for (let i = 0; i < parts.length; i += 1) {
+        const partQ = parts[i];
+        const single = answerXonaFromInAppGuide({
+          question: partQ,
+          activeTab,
+          moreSubView,
+          subTabs: effectiveSubTabs,
+          isSubscriptionFormVisible: effectiveFormVisible,
+          panelContext,
+          lang,
+          adminNote,
+          allowMultiPart: false,
+          userStyle: { ...(userStyle || DEFAULT_XONA_USER_STYLE), lengthPref: 'short' },
+        });
+        const cleanPoint = summarizeSinglePointForMultiPart(
+          single.isUnknown
+            ? lang === 'bn'
+              ? `"${partQ.slice(0, 48)}" সম্পর্কে নিশ্চিত তথ্য অ্যাপে নেই — চাইলে আলাদাভাবে জিজ্ঞেস করুন।`
+              : `No verified entry in the app for "${partQ.slice(0, 48)}" — please ask separately.`
+            : single.reply,
+          lang
+        );
+        if (!single.isUnknown) {
+          resolvedCount += 1;
+          if (!matchedAnyTab && single.matchedTabId) matchedAnyTab = single.matchedTabId;
+        }
+        partLines.push(`${toNumLabel(i)}. ${cleanPoint}`);
+      }
+
+      if (resolvedCount > 0) {
+        return {
+          reply: partLines.join('\n'),
+          matchedTabId: matchedAnyTab || activeGuide.id,
+          isUnknown: false,
+          answeredPartsCount: parts.length,
+        };
+      }
+    }
+  }
 
   if (!q) {
     return {
@@ -2319,6 +2377,199 @@ export function normalizeTextForXonaTts(text: string, spokenLang: 'bn' | 'en' = 
     .trim();
 }
 
+const BN_UNDER_100 = [
+  'শূন্য', 'এক', 'দুই', 'তিন', 'চার', 'পাঁচ', 'ছয়', 'সাত', 'আট', 'নয়',
+  'দশ', 'এগারো', 'বারো', 'তেরো', 'চৌদ্দ', 'পনেরো', 'ষোলো', 'সতেরো', 'আঠারো', 'উনিশ',
+  'বিশ', 'একুশ', 'বাইশ', 'তেইশ', 'চব্বিশ', 'পঁচিশ', 'ছাব্বিশ', 'সাতাশ', 'আটাশ', 'ঊনত্রিশ',
+  'ত্রিশ', 'একত্রিশ', 'বত্রিশ', 'তেত্রিশ', 'চৌত্রিশ', 'পঁয়ত্রিশ', 'ছত্রিশ', 'সাঁইত্রিশ', 'আটত্রিশ', 'ঊনচল্লিশ',
+  'চল্লিশ', 'একচল্লিশ', 'বিয়াল্লিশ', 'তেতাল্লিশ', 'চুয়াল্লিশ', 'পঁয়তাল্লিশ', 'ছেচল্লিশ', 'সাতচল্লিশ', 'আটচল্লিশ', 'ঊনপঞ্চাশ',
+  'পঞ্চাশ', 'একান্ন', 'বায়ান্ন', 'তিপ্পান্ন', 'চুয়ান্ন', 'পঞ্চান্ন', 'ছাপ্পান্ন', 'সাতান্ন', 'আটান্ন', 'ঊনষাট',
+  'ষাট', 'একষট্টি', 'বাষট্টি', 'তেষট্টি', 'চৌষট্টি', 'পঁয়ষট্টি', 'ছেষট্টি', 'সাতষট্টি', 'আটষট্টি', 'ঊনসত্তর',
+  'সত্তর', 'একাত্তর', 'বাহাত্তর', 'তিয়াত্তর', 'চুয়াত্তর', 'পঁচাত্তর', 'ছিয়াত্তর', 'সাতাত্তর', 'আটাত্তর', 'ঊনআশি',
+  'আশি', 'একাশি', 'বিরাশি', 'তিরাশি', 'চুরাশি', 'পঁচাশি', 'ছিয়াশি', 'সাতাশি', 'আটাশি', 'ঊননব্বই',
+  'নব্বই', 'একানব্বই', 'বিরানব্বই', 'তিরানব্বই', 'চুরানব্বই', 'পঁচানব্বই', 'ছিয়ানব্বই', 'সাতানব্বই', 'আটানব্বই', 'নিরানব্বই',
+];
+
+const BN_MONTH_NAMES_BY_NUM = [
+  '',
+  'জানুয়ারি',
+  'ফেব্রুয়ারি',
+  'মার্চ',
+  'এপ্রিল',
+  'মে',
+  'জুন',
+  'জুলাই',
+  'আগস্ট',
+  'সেপ্টেম্বর',
+  'অক্টোবর',
+  'নভেম্বর',
+  'ডিসেম্বর',
+];
+
+/** Converts a non-negative integer into natural Bangladeshi Bangla words (supports up to crores). */
+export function numberToBanglaWords(rawInput: number | string): string {
+  const digits = BN_TO_EN_DIGITS(String(rawInput ?? '')).replace(/[^0-9]/g, '');
+  if (!digits) return '';
+  let n = Number(digits);
+  if (!Number.isFinite(n) || n < 0) return '';
+  if (n < 100) return BN_UNDER_100[n];
+  if (n > 999_999_999) {
+    return digits.split('').map((d) => BN_UNDER_100[Number(d)]).join(' ');
+  }
+
+  const parts: string[] = [];
+  if (n >= 10_000_000) {
+    const crore = Math.floor(n / 10_000_000);
+    parts.push(`${numberToBanglaWords(crore)} কোটি`);
+    n %= 10_000_000;
+  }
+  if (n >= 100_000) {
+    const lakh = Math.floor(n / 100_000);
+    parts.push(`${numberToBanglaWords(lakh)} লাখ`);
+    n %= 100_000;
+  }
+  if (n >= 1_000) {
+    const thousand = Math.floor(n / 1_000);
+    parts.push(`${numberToBanglaWords(thousand)} হাজার`);
+    n %= 1_000;
+  }
+  if (n >= 100) {
+    const hundred = Math.floor(n / 100);
+    parts.push(`${BN_UNDER_100[hundred]} শত`);
+    n %= 100;
+  }
+  if (n > 0) {
+    parts.push(BN_UNDER_100[n]);
+  }
+  return parts.join(' ').trim();
+}
+
+const BN_MONTH_WORD_RE =
+  '(?:জানুয়ারি|জানুয়ারি|ফেব্রুয়ারি|ফেব্রুয়ারি|মার্চ|এপ্রিল|মে|জুন|জুলাই|আগস্ট|সেপ্টেম্বর|অক্টোবর|নভেম্বর|ডিসেম্বর)';
+
+/**
+ * Produces pure, clear, natural Bangla voice text for TTS playback:
+ * - Never speaks TrxID, English codes, acronyms, or raw symbols.
+ * - Spells currency amounts, decimals, dates, and numbers in natural Bangla words.
+ */
+export function formatXonaVoiceSpeechBn(text: string): string {
+  // Pre-clean dates (before normalizeTextForXonaTts turns "/" into "বা") and TrxID alphanumeric codes
+  let pre = String(text || '');
+  if (!pre.trim()) return '';
+
+  // Strip TrxID + attached code token so neither "TrxID" nor random code letters/digits are spoken
+  pre = pre
+    .replace(/\btrx[\s_-]*id\b\s*[:#\-]?\s*[A-Za-z0-9_-]{3,}/gi, 'লেনদেন নম্বর')
+    .replace(/\btrx[\s_-]*id\b/gi, 'লেনদেন নম্বর')
+    .replace(/\btransaction\s*id\b\s*[:#\-]?\s*[A-Za-z0-9_-]{3,}/gi, 'লেনদেন নম্বর')
+    .replace(/\btransaction\s*id\b/gi, 'লেনদেন নম্বর');
+
+  // Spell ISO numeric dates (2026-12-27 or ২০২৬/১২/২৭) -> "সাতাশ ডিসেম্বর দুই হাজার ছাব্বিশ"
+  pre = pre.replace(
+    /([0-9০-৯]{4})\s*[-\/]\s*([0-9০-৯]{1,2})\s*[-\/]\s*([0-9০-৯]{1,2})/g,
+    (m, yRaw: string, moRaw: string, dRaw: string) => {
+      const y = Number(BN_TO_EN_DIGITS(yRaw));
+      const mo = Number(BN_TO_EN_DIGITS(moRaw));
+      const d = Number(BN_TO_EN_DIGITS(dRaw));
+      if (y < 1900 || y > 2100 || mo < 1 || mo > 12 || d < 1 || d > 31) return m;
+      return `${numberToBanglaWords(d)} ${BN_MONTH_NAMES_BY_NUM[mo]} ${numberToBanglaWords(y)}`;
+    }
+  );
+
+  // Spell numeric DD/MM/YYYY or DD-MM-YYYY dates ("25/12/2026" or "২৫-১২-২০২৬")
+  pre = pre.replace(
+    /([0-9০-৯]{1,2})\s*[-\/]\s*([0-9০-৯]{1,2})\s*[-\/]\s*([0-9০-৯]{4})/g,
+    (m, dRaw: string, moRaw: string, yRaw: string) => {
+      const d = Number(BN_TO_EN_DIGITS(dRaw));
+      const mo = Number(BN_TO_EN_DIGITS(moRaw));
+      const y = Number(BN_TO_EN_DIGITS(yRaw));
+      if (y < 1900 || y > 2100 || mo < 1 || mo > 12 || d < 1 || d > 31) return m;
+      return `${numberToBanglaWords(d)} ${BN_MONTH_NAMES_BY_NUM[mo]} ${numberToBanglaWords(y)}`;
+    }
+  );
+
+  // Strip URLs before replacing stray ASCII codes
+  pre = pre.replace(/https?:\/\/\S+/gi, ' ').replace(/\bwww\.\S+/gi, ' ');
+
+  // Normalize markdown/symbols/emojis and expand basic Bangla currency/percent via existing cleaner
+  let out = normalizeTextForXonaTts(pre, 'bn');
+  if (!out) return '';
+
+  // 1) Replace technical/English codes with clear Bangla equivalents BEFORE stripping stray ASCII
+  out = out
+    .replace(/\bpayverify\b/gi, 'পেমেন্ট যাচাই ব্যবস্থা')
+    .replace(/\bbkash\b/gi, 'বিকাশ')
+    .replace(/\bnagad\b/gi, 'নগদ')
+    .replace(/\brocket\b/gi, 'রকেট')
+    .replace(/\bwhatsapp\b/gi, 'হোয়াটসঅ্যাপ')
+    .replace(/\bsms\b/gi, 'বার্তা')
+    .replace(/\bpdf\b/gi, 'পিডিএফ')
+    .replace(/\bnid\b/gi, 'জাতীয় পরিচয়পত্র')
+    .replace(/\botp\b/gi, 'গোপন কোড')
+    .replace(/\bpin\b/gi, 'পিন')
+    .replace(/\bot\b/gi, 'ওভারটাইম')
+    .replace(/\bhr\b/gi, 'এইচআর')
+    .replace(/\brmg\b/gi, 'পোশাক শিল্প')
+    .replace(/\bgps\b/gi, 'অবস্থান')
+    .replace(/\bfaq\b/gi, 'প্রশ্নোত্তর')
+    .replace(/\b(?:api|json|url|http|https|html|css|js|ts|ui|ux|ai|sql|db|sdk|uuid|id|ok|error|pro|vip|app|tab|sim|qr|webhook|server|worker|tts|stt)\b/gi, ' ');
+
+  // 4) Spell Bangla date + optional year ("২৫ ডিসেম্বর ২০২৬" or "২৫ ডিসেম্বর")
+  out = out.replace(
+    new RegExp(`([0-9০-৯]{1,2})\\s*(${BN_MONTH_WORD_RE})(?:\\s*[,।]?\\s*([0-9০-৯]{4}))?`, 'g'),
+    (_m, dRaw: string, monthWord: string, yRaw?: string) => {
+      const d = Number(BN_TO_EN_DIGITS(dRaw));
+      const base = `${numberToBanglaWords(d)} ${monthWord}`;
+      if (yRaw) {
+        const y = Number(BN_TO_EN_DIGITS(yRaw));
+        if (y >= 1900 && y <= 2100) return `${base} ${numberToBanglaWords(y)}`;
+      }
+      return base;
+    }
+  );
+
+  // 5) Spell currency amounts with optional decimal/paisa ("৬৪ দশমিক ৪২ টাকা" / "১২৮ টাকা" / "64.42 টাকা")
+  out = out.replace(
+    /([0-9০-৯]+)\s*(?:দশমিক|\.)\s*([0-9০-৯]+)\s*টাকা/g,
+    (_m, wRaw: string, fRaw: string) => {
+      const wWords = numberToBanglaWords(wRaw);
+      const fracStr = BN_TO_EN_DIGITS(fRaw).slice(0, 2);
+      const paisaNum = fracStr.length === 1 ? Number(fracStr) * 10 : Number(fracStr);
+      if (paisaNum > 0) {
+        return `${wWords} টাকা ${numberToBanglaWords(paisaNum)} পয়সা`;
+      }
+      return `${wWords} টাকা`;
+    }
+  );
+  out = out.replace(/([0-9০-৯]+)\s*টাকা/g, (_m, wRaw: string) => `${numberToBanglaWords(wRaw)} টাকা`);
+
+  // 6) Spell remaining decimals & numbers into natural Bangla words
+  out = out.replace(/([0-9০-৯]+)\s*\.\s*([0-9০-৯]+)/g, (_m, wRaw: string, fRaw: string) => {
+    const fDigits = BN_TO_EN_DIGITS(fRaw);
+    if (Number(fDigits) === 0) return numberToBanglaWords(wRaw);
+    const fSpoken = fDigits.length <= 2 ? numberToBanglaWords(fDigits) : fDigits.split('').map((d) => BN_UNDER_100[Number(d)]).join(' ');
+    return `${numberToBanglaWords(wRaw)} দশমিক ${fSpoken}`;
+  });
+  // Numbered list markers ("১." / "২.") read softly as natural pause words ("এক," / "দুই,")
+  out = out.replace(/(^|[\n।!?]\s*)([0-9০-৯]+)\s*[.)]\s+/g, (_m, pre: string, nRaw: string) => `${pre}${numberToBanglaWords(nRaw)}, `);
+  out = out.replace(/[0-9০-৯]+/g, (nRaw) => numberToBanglaWords(nRaw));
+
+  // 7) Expand remaining math/punctuation symbols & strip ALL stray ASCII codes/letters
+  out = out
+    .replace(/\s*=\s*/g, ' সমান ')
+    .replace(/\s*\+\s*/g, ' যোগ ')
+    .replace(/\s*[±×÷@$%৳_~^*#/\\|<>[\]{}()]+/g, ' ')
+    .replace(/[A-Za-z]+/g, ' ')
+    .replace(/\s*,\s*,+/g, ', ')
+    .replace(/\s*,\s*([।!?])/g, '$1')
+    .replace(/^[,\s]+/, '')
+    .replace(/[,\s]+$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return out;
+}
+
 /**
  * Splits a growing streamed reply into short, natural completed sentences ready to speak aloud
  * immediately while keeping the unfinished trailing fragment buffered.
@@ -3231,9 +3482,202 @@ export function isEnglishReplyToBanglaInput(reply: string, expectedLang: 'bn' | 
   return latinWords.length >= 2;
 }
 
+export type XonaStyleLengthPref = 'short' | 'balanced' | 'detailed';
+export type XonaStyleTonePref = 'warm_casual' | 'respectful' | 'concise';
+export type XonaStyleFormatPref = 'prose' | 'numbered' | 'bullets';
+
+export interface XonaUserStyleProfile {
+  lengthPref: XonaStyleLengthPref;
+  tonePref: XonaStyleTonePref;
+  formatPref: XonaStyleFormatPref;
+  signalsCount: number;
+}
+
+export const DEFAULT_XONA_USER_STYLE: XonaUserStyleProfile = {
+  lengthPref: 'short',
+  tonePref: 'respectful',
+  formatPref: 'prose',
+  signalsCount: 0,
+};
+
+const XONA_STYLE_STORAGE_PREFIX = 'shromik_xona_style_v1_';
+
+export function readXonaUserStyle(userId?: string): XonaUserStyleProfile {
+  if (typeof localStorage === 'undefined') return { ...DEFAULT_XONA_USER_STYLE };
+  try {
+    const raw = localStorage.getItem(`${XONA_STYLE_STORAGE_PREFIX}${userId || 'guest'}`);
+    if (!raw) return { ...DEFAULT_XONA_USER_STYLE };
+    const parsed = JSON.parse(raw) as Partial<XonaUserStyleProfile>;
+    return {
+      lengthPref:
+        parsed.lengthPref === 'detailed' || parsed.lengthPref === 'balanced'
+          ? parsed.lengthPref
+          : 'short',
+      tonePref:
+        parsed.tonePref === 'warm_casual' || parsed.tonePref === 'concise'
+          ? parsed.tonePref
+          : 'respectful',
+      formatPref:
+        parsed.formatPref === 'numbered' || parsed.formatPref === 'bullets'
+          ? parsed.formatPref
+          : 'prose',
+      signalsCount: Number.isFinite(parsed.signalsCount) ? Math.max(0, Number(parsed.signalsCount)) : 0,
+    };
+  } catch {
+    return { ...DEFAULT_XONA_USER_STYLE };
+  }
+}
+
+export function writeXonaUserStyle(userId: string | undefined, profile: XonaUserStyleProfile): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(`${XONA_STYLE_STORAGE_PREFIX}${userId || 'guest'}`, JSON.stringify(profile));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 /**
- * Keeps normal chat replies short (2-4 lines) unless the user asked "বিস্তারিত"
- * or the reply intentionally carries structured data rows.
+ * Learns each user's preferred length, tone, and formatting style seamlessly
+ * from conversation history + the current turn so replies stay happy & tailored.
+ */
+export function inferUserStyleFromHistory(
+  history: XonaConversationTurn[],
+  currentMessage = '',
+  previous?: XonaUserStyleProfile
+): XonaUserStyleProfile {
+  const base: XonaUserStyleProfile = previous ? { ...previous } : { ...DEFAULT_XONA_USER_STYLE };
+  const userTexts = [
+    ...history.filter((t) => t.role === 'user').map((t) => String(t.text || '').trim()),
+    String(currentMessage || '').trim(),
+  ].filter(Boolean);
+
+  if (userTexts.length === 0) return base;
+
+  let detailedHits = 0;
+  let shortHits = 0;
+  let warmHits = 0;
+  let formalHits = 0;
+  let listHits = 0;
+
+  for (const t of userTexts) {
+    if (/(বিস্তারিত|ধাপে\s*ধাপে|ভালো\s*করে\s*বুঝাও|বড়\s*করে\s*বলো|ব্যাখ্যা\s*করো|step\s*by\s*step|detail|detailed)/i.test(t)) {
+      detailedHits += 1;
+    }
+    if (/(ছোট\s*করে|সংক্ষেপে|এক\s*লাইনে|তাড়াতাড়ি\s*বলো|short|brief|quick|summary\s*only)/i.test(t)) {
+      shortHits += 1;
+    }
+    if (/(পয়েন্ট\s*করে|নাম্বার\s*দিয়ে|তালিকা|সিরিয়াল|list|bullet|number)/i.test(t)) {
+      listHits += 1;
+    }
+    if (/(আপু|বন্ধু|দোস্ত|তুমি|হাই|হ্যালো|কেমন\s*আছো|আরে|ভাই|জোনা\s*শোনো)/i.test(t)) {
+      warmHits += 1;
+    }
+    if (/(আপনি|দয়া\s*করে|অনুগ্রহ|স্যার|অফিশিয়াল|নিয়ম\s*কী|আইন)/i.test(t)) {
+      formalHits += 1;
+    }
+  }
+
+  const avgLen = userTexts.reduce((s, t) => s + t.length, 0) / userTexts.length;
+
+  let lengthPref: XonaStyleLengthPref = base.lengthPref;
+  if (detailedHits > shortHits) lengthPref = 'detailed';
+  else if (shortHits > detailedHits) lengthPref = 'short';
+  else if (avgLen >= 75) lengthPref = 'balanced';
+
+  let tonePref: XonaStyleTonePref = base.tonePref;
+  if (shortHits >= 1 && detailedHits === 0) tonePref = 'concise';
+  else if (warmHits > formalHits) tonePref = 'warm_casual';
+  else if (formalHits > 0) tonePref = 'respectful';
+
+  let formatPref: XonaStyleFormatPref = base.formatPref;
+  if (listHits > 0 || userTexts.some((t) => splitMultiPartXonaQuestion(t).length >= 2)) {
+    formatPref = 'numbered';
+  }
+
+  return {
+    lengthPref,
+    tonePref,
+    formatPref,
+    signalsCount: Math.min(999, Math.max(base.signalsCount, userTexts.length)),
+  };
+}
+
+/**
+ * Splits a multi-part question into distinct sub-questions so Xona answers
+ * EVERY part numbered & organised instead of dropping parts 2–5.
+ */
+export function splitMultiPartXonaQuestion(rawQuestion: string): string[] {
+  const clean = String(rawQuestion || '').replace(/\r/g, '').trim();
+  if (!clean) return [];
+
+  const topicOrCueRe =
+    /(কত|কী|কি|কীভাবে|কিভাবে|কেন|কোথায়|কোথায়|কখন|কয়দিন|কয়দিন|কয়টি|কয়টি|নিয়ম|নিয়ম|আইন|রেট|হার|বোনাস|ছুটি|মাতৃত্ব|গ্র্যাচুইটি|সাবস্ক্রিপশন|প্ল্যান|ফি|দাম|মূল্য|হেল্পলাইন|নম্বর|নাম্বার|রসিদ|অফলাইন|নিরাপদ|ব্যাজ|ফ্রি|ওভারটাইম|ওটি|হাজিরা|বেতন|খরচ|ধার|trxid|what|how|why|when|where|fee|price|rate|bonus|leave|helpline|number|free|receipt|offline)/i;
+
+  const normalizePart = (s: string) =>
+    s
+      .replace(/^\s*(?:[০-৯\d]+[).:\-]\s*)/, '')
+      .replace(/^\s*(?:এবং|আরও|আরো|আর|এছাড়া|এছাড়া|তাছাড়া|তাছাড়া|পাশাপাশি|also|and)\s+/i, '')
+      .replace(/[;,]+$/, '')
+      .trim();
+
+  // 1) Explicit numbered parts: "১) ... ২) ..." or "1. ... 2. ..."
+  if (/(?:^|\s)[০-৯\d]+[).:\-]\s+/.test(clean)) {
+    const numbered = clean
+      .split(/(?:^|\s)(?=[০-৯\d]+[).:\-]\s+)/)
+      .map(normalizePart)
+      .filter((p) => p.length >= 4);
+    if (numbered.length >= 2) return numbered.slice(0, 6);
+  }
+
+  // 2) Multiple questions separated by ?, ？, ;, or newlines
+  if (/[?？;\n]/.test(clean)) {
+    const byPunct = clean
+      .split(/(?<=[?？])\s+|[\n;]+/)
+      .map(normalizePart)
+      .filter((p) => p.length >= 5);
+    if (byPunct.length >= 2) return byPunct.slice(0, 6);
+  }
+
+  // 3) Multiple Bangla sentence clauses ending in "।"
+  if (clean.includes('।')) {
+    const byDari = clean
+      .split(/।\s+/)
+      .map(normalizePart)
+      .filter((p) => p.length >= 6 && topicOrCueRe.test(p));
+    if (byDari.length >= 2) return byDari.slice(0, 6);
+  }
+
+  // 4) Comma / conjunction multi-part list ONLY when each clause carries a clear question/topic cue
+  const byConj = clean
+    .split(/\s*[,،]\s*|\s+(?:এবং|আরও|আরো|এছাড়া|এছাড়া|তাছাড়া|তাছাড়া|পাশাপাশি|আর|and\s+also|also)\s+/i)
+    .map(normalizePart)
+    .filter((p) => p.length >= 6 && topicOrCueRe.test(p));
+  if (byConj.length >= 2) {
+    return byConj.slice(0, 6);
+  }
+
+  return [clean];
+}
+
+function summarizeSinglePointForMultiPart(rawReply: string, lang: 'bn' | 'en'): string {
+  const flat = String(rawReply || '')
+    .replace(/#{1,6}\s*/g, '')
+    .replace(/\*\*/g, '')
+    .replace(/\n+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!flat) return lang === 'bn' ? 'তথ্যটি এই মুহূর্তে পাওয়া যায়নি।' : 'Information unavailable right now.';
+  const sentences = flat.split(/(?<=[।!?])\s+/).filter(Boolean);
+  const picked = sentences.slice(0, 2).join(' ').trim();
+  if (picked.length <= 210) return picked;
+  return `${picked.slice(0, 200).trim()}…`;
+}
+
+/**
+ * Keeps normal chat replies short (2-4 lines) unless the user asked "বিস্তারিত",
+ * the reply carries structured tables, OR it is a multi-part numbered answer
+ * (so part 5 of a 5-part question is NEVER chopped off!).
  */
 export function coerceShortXonaReply(reply: string, detailed = false): string {
   const clean = String(reply || '').trim();
@@ -3243,6 +3687,8 @@ export function coerceShortXonaReply(reply: string, detailed = false): string {
     .split(/\n+/)
     .map((l) => l.trim())
     .filter(Boolean);
+  const numberedLinesCount = lines.filter((l) => /^[০-৯\d]+[.)]\s+/.test(l)).length;
+  if (numberedLinesCount >= 2) return lines.slice(0, 8).join('\n');
   if (lines.length <= 4 && clean.length <= 360) return clean;
   const sliced = lines.slice(0, 4).join('\n');
   if (sliced.length <= 380) return sliced;
@@ -3324,6 +3770,8 @@ export function buildXonaWorkerSystemPrompt(params: {
   userSummary?: string;
   detailed?: boolean;
   adminNote?: string;
+  userStyle?: XonaUserStyleProfile;
+  questionPartsCount?: number;
 }): string {
   const effectiveSubTabs = params.subTabs || params.panelContext?.subTabs;
   const guide = resolveActiveXonaGuide(params.activeTab, params.moreSubView, effectiveSubTabs);
@@ -3341,22 +3789,34 @@ export function buildXonaWorkerSystemPrompt(params: {
       ? 'STRICT BANGLA-FIRST RULE: Always reply in warm, natural everyday Bangladeshi Bangla ("আপনি", caring female tone like Muse). NEVER reply in English for Bangla, Banglish, mixed text, abbreviations, or short queries.'
       : 'Reply in warm, concise conversational English (2-4 short sentences max).';
 
-  const lengthRule = params.detailed
-    ? 'Give a clear, organised, beautiful step-by-step explanation in easy Bangla with a practical example and a gentle follow-up offer.'
-    : 'Organise replies cleanly & keep them SHORT and pleasant (1-3 crisp lines; simple confirmations 1 sentence). Use short numbered/bullet points only when comparing steps/prices. Give long explanations ONLY when the user asks "বিস্তারিত". Never annoy with filler.';
+  const partsCount = Math.max(1, Math.floor(params.questionPartsCount || 1));
+  const stylePref = params.userStyle;
+  const wantsDetailed = Boolean(params.detailed || stylePref?.lengthPref === 'detailed');
+
+  const lengthRule =
+    partsCount >= 2
+      ? `MULTI-PART QUESTION (${partsCount} parts): Answer EVERY single part cleanly numbered (১., ২., ৩....), 1-2 short clear sentences per point. NEVER skip any part or merge parts into one vague paragraph.`
+      : wantsDetailed
+      ? 'Give a clear, organised, beautiful step-by-step explanation in easy Bangla with a practical example and a gentle follow-up offer.'
+      : 'Organise replies cleanly & keep them SHORT and pleasant (1-3 crisp lines; simple confirmations 1 sentence). Use short numbered/bullet points only when comparing steps/prices. Give long explanations ONLY when the user asks "বিস্তারিত". Never annoy with filler.';
+
+  const userStyleLine = stylePref
+    ? `Learned user style: length=${stylePref.lengthPref}, tone=${stylePref.tonePref}, format=${stylePref.formatPref} — gently match this user's rhythm so they feel comfortable and heard.`
+    : '';
 
   const stepSnippet = (params.lang === 'bn' ? guide.stepsBn : guide.stepsEn)
-    .slice(0, params.detailed ? 4 : 2)
+    .slice(0, wantsDetailed || partsCount >= 2 ? 4 : 2)
     .join(' ; ');
 
   return [
     'You are জোনা (Xona), a warm Bangladeshi companion in "শ্রমিক সাথী". Speak like Muse: caring tone, clear steps, real examples, soft follow-up offer — short on confirmations.',
     languageRule,
     lengthRule,
+    userStyleLine,
     `Screen: "${guide.labelBn}" (${guide.whatIsBn}) | Steps: ${stepSnippet}${livePanelLine ? ` | ${livePanelLine}` : ''}`,
     knowledgeDigest,
     summaryLine,
-    'Rules: 1) Resolve short queries/abbreviations ("কত টাকা", "দাম কত", "মেয়াদ", OT/sub/att/exp) from Screen+History first; NEVER ask "কোন টাকা?" when obvious. 2) On Subscription, quote exact LivePlans prices/durations. 3) Remember turns; NEVER lecture or NEVER repeat yourself. 4) Obey "বাংলায় বলো"/"থামো"/"আবার বলো". 5) Clean spoken text (no *, #, URLs) for both TTS voice & chat; NEVER claim "শুধু টেক্সটে পারি, ভয়েসে নয়" or refuse normal talk. 6) NEVER invent facts; say "ঠিক বুঝতে পারিনি" only when genuinely gibberish.',
+    'Rules: 1) Resolve short queries/abbreviations ("কত টাকা", "দাম কত", "মেয়াদ", OT/sub/att/exp) from Screen+History first; NEVER ask "কোন টাকা?" when obvious. 2) On Subscription, quote exact LivePlans prices/durations. 3) Remember turns; NEVER lecture or NEVER repeat yourself. 4) Obey "বাংলায় বলো"/"থামো"/"আবার বলো". 5) Clean spoken Bangla only for voice/TTS: NEVER write TrxID, English codes, *, #, or URLs (write "লেনদেন নম্বর" instead of TrxID; spell amounts/dates naturally when speaking) and NEVER claim "শুধু টেক্সটে পারি, ভয়েসে নয়". 6) NEVER invent facts; say "ঠিক বুঝতে পারিনি" only when genuinely gibberish.',
   ]
     .filter(Boolean)
     .join('\n');

@@ -104,8 +104,12 @@ import {
   sanitizeXonaErrorForUser,
   sanitizeXonaWorkerReply,
   buildXonaTtsChunks,
+  inferUserStyleFromHistory,
+  readXonaUserStyle,
+  splitMultiPartXonaQuestion,
   splitReadySentences,
   writeXonaHiddenPreference,
+  writeXonaUserStyle,
   writeXonaVoicePrefs,
   type XonaActiveSubTabs,
   type XonaConversationTurn,
@@ -2740,6 +2744,13 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           text: m.text.trim().slice(0, 500),
         }));
 
+      const learnedUserStyle = inferUserStyleFromHistory(
+        sessionHistory,
+        question,
+        readXonaUserStyle(userId)
+      );
+      writeXonaUserStyle(userId, learnedUserStyle);
+
       if (!opts?.skipUserEcho) {
         const userMsg: XonaChatMessage = {
           id: `usr_${Date.now()}`,
@@ -2922,6 +2933,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           panelContext,
           lang: replyLang,
           adminNote: effectiveAdminNote,
+          userStyle: learnedUserStyle,
         });
         const isDirectLawQuestion = isXonaGeneralKnowledgeQuestion(question);
         const isOtLawDoubleRate = isOvertimeDoubleRateLawQuestion(question);
@@ -3506,7 +3518,11 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           : XONA_DEFAULT_WORKER_URL;
 
       const detailed = isXonaDetailedRequest(questionForWorker);
-      const maxTokens = detailed ? XONA_WORKER_DETAILED_MAX_TOKENS : XONA_WORKER_MAX_TOKENS;
+      const questionPartsCount = splitMultiPartXonaQuestion(questionForWorker).length;
+      const maxTokens =
+        detailed || questionPartsCount >= 2 || learnedUserStyle.lengthPref === 'detailed'
+          ? XONA_WORKER_DETAILED_MAX_TOKENS
+          : XONA_WORKER_MAX_TOKENS;
       const userSummary = buildXonaUserDataSummary(snapshot, panelContext);
       const tabContext = buildXonaTabContext(activeTab, moreSubView, activeSubTabs, panelContext);
       const systemPrompt = buildXonaWorkerSystemPrompt({
@@ -3518,6 +3534,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         userSummary,
         detailed,
         adminNote: publicConfig.knowledgeNote || readCachedXonaKnowledgeNote(),
+        userStyle: learnedUserStyle,
+        questionPartsCount,
       });
 
       const ensureBanglaReply = async (rawCandidate: string): Promise<string> => {
