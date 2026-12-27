@@ -1,5 +1,5 @@
 import { initializeApp, type FirebaseApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, type Auth } from 'firebase/auth';
+import { FacebookAuthProvider, getAuth, GoogleAuthProvider, type Auth } from 'firebase/auth';
 import {
   disableNetwork,
   doc,
@@ -169,6 +169,8 @@ export const db: Firestore = initPersistentFirestore(appInstance);
 export const auth: Auth = initAuthSafe(appInstance);
 export const storage: FirebaseStorage = initStorageSafe(appInstance);
 export const googleProvider = new GoogleAuthProvider();
+export const facebookProvider = new FacebookAuthProvider();
+facebookProvider.addScope('email');
 
 let analyticsPromise: Promise<Analytics | null> | null = null;
 export function initFirebaseAnalytics(): Promise<Analytics | null> {

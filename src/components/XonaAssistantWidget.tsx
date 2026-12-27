@@ -1091,7 +1091,11 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           }
           try {
             const effectiveProfileId =
-              targetLang === 'en' ? 'warm_female_en' : publicConfig.voiceProfile;
+              targetLang === 'en'
+                ? 'warm_female_en'
+                : publicConfig.voiceProfile === 'warm_female_en'
+                ? 'soft_female_bn'
+                : publicConfig.voiceProfile;
             const playRes = await playXonaSpeechWithFallback({
               text: chunks[idx],
               lang: targetLang,
@@ -1563,7 +1567,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
 
   const speakAndMaybeResume = useCallback(
     (msgId: string, text: string, spokenLang: 'bn' | 'en', fromCall: boolean) => {
-      const shouldSpeak = autoSpeakRef.current;
+      // Prompt 107: Chatbox is strictly text-only (never auto-speak). Only Call Mode speaks automatically.
+      const shouldSpeak = fromCall && autoSpeakRef.current;
       if (fromCall && callModeRef.current) {
         setLastCallReply({ id: msgId, text, replyLang: spokenLang, isStreaming: false });
       }
@@ -1645,7 +1650,11 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         .then(() => {
           if (q.cancelled || q.controller.signal.aborted || ttsQueueRef.current !== q) return null;
           const effectiveProfileId =
-            q.lang === 'en' ? 'warm_female_en' : publicConfig.voiceProfile;
+            q.lang === 'en'
+              ? 'warm_female_en'
+              : publicConfig.voiceProfile === 'warm_female_en'
+              ? 'soft_female_bn'
+              : publicConfig.voiceProfile;
           return playXonaSpeechWithFallback({
             text: nextSentence,
             lang: q.lang,
@@ -1691,7 +1700,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   const initStreamingTts = useCallback(
     (msgId: string, spokenLang: 'bn' | 'en', fromCall: boolean) => {
       stopSpeaking();
-      if (!autoSpeakRef.current) return null;
+      // Prompt 107: Chatbox NEVER auto-speaks; streaming TTS runs strictly in Call Mode.
+      if (!fromCall || !autoSpeakRef.current) return null;
       stopListening(true);
       const queue = {
         msgId,
@@ -1756,7 +1766,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       const safeText = String(fullText || '');
       // Preserve whitespace & line breaks cleanly while revealing word-by-word
       const tokens = safeText.match(/\S+\s*|\n+/g) || [safeText];
-      const ttsQueue = autoSpeakRef.current ? initStreamingTts(id, replyLang, fromCall) : null;
+      const ttsQueue = fromCall && autoSpeakRef.current ? initStreamingTts(id, replyLang, fromCall) : null;
       // Start TTS immediately at t=0 (short reply = 1 call, long reply = chunk 1 plays while chunk 2+ prefetch)
       if (ttsQueue && !ttsQueue.cancelled) {
         const preChunks = buildXonaTtsChunks(safeText, replyLang);
@@ -1864,33 +1874,40 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       setConfirmClearOpen(false);
       callIdleEndingRef.current = false;
       callSilenceStreakRef.current = 0;
+      voiceLangFallbackRef.current = false;
       clearRestartTimer();
       clearCallIdleTimer();
       stopListening(true);
       stopSpeaking();
       // Unlock audio AFTER stopSpeaking() so speechSynthesis.cancel() never swallows the greeting on mobile
       unlockXonaAudioForGesture();
-      // Default voice toggle ON in Call Mode (and persist preference cleanly)
+      // Prompt 107: Keep voice ON during Call Mode ONLY without enabling auto-speak for Chatbox
       autoSpeakRef.current = true;
       setAutoSpeak(true);
-      writeXonaVoicePrefs(userId, { enabled: true, rate: userVoiceRate });
       setViewMode('call');
       callModeRef.current = true;
       resetCallIdleTimerRef.current();
 
+      const lastUserMsg = [...messagesRef.current].reverse().find((m) => m.role === 'user');
+      const callGreetLang: 'bn' | 'en' = lastUserMsg
+        ? detectXonaReplyLanguage(lastUserMsg.text, 'bn')
+        : 'bn';
+      setSessionReplyLang(callGreetLang);
+      sessionReplyLangRef.current = callGreetLang;
+
       if (pendingProposalRef.current) {
         setCallPhase('confirming');
         const promptText =
-          sessionReplyLang === 'bn'
+          callGreetLang === 'bn'
             ? 'কার্ডটি নিচে দেখিয়েছি — ঠিক থাকলে হ্যাঁ বলুন বা চাপুন, না হলে না বলুন।'
             : 'I prepared a confirmation card below — say or tap Yes to confirm, or No to cancel.';
         setLastCallReply({
           id: pendingProposalRef.current.id,
           text: promptText,
-          replyLang: sessionReplyLang,
+          replyLang: callGreetLang,
           isStreaming: false,
         });
-        speakText(pendingProposalRef.current.id, promptText, sessionReplyLang);
+        speakText(pendingProposalRef.current.id, promptText, callGreetLang);
         return;
       }
 
@@ -1898,7 +1915,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       const greetText = buildXonaGreeting({
         guideLabelBn: currentGuide.labelBn,
         guideLabelEn: currentGuide.labelEn,
-        lang: sessionReplyLang,
+        lang: callGreetLang,
         userName: data.profile.fullName,
         seed: greetingSeed,
         mentionTab: false,
@@ -1907,11 +1924,11 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       setLastCallReply({
         id: greetId,
         text: greetText,
-        replyLang: sessionReplyLang,
+        replyLang: callGreetLang,
         isStreaming: false,
       });
       setCallPhase('speaking');
-      speakText(greetId, greetText, sessionReplyLang, () => {
+      speakText(greetId, greetText, callGreetLang, () => {
         if (callModeRef.current && !pendingProposalRef.current) {
           maybeResumeCallListen();
         }
@@ -1924,12 +1941,9 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       currentGuide.labelEn,
       data.profile.fullName,
       maybeResumeCallListen,
-      sessionReplyLang,
       speakText,
       stopListening,
       stopSpeaking,
-      userId,
-      userVoiceRate,
     ]
   );
 
@@ -1980,6 +1994,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     callTurnHasFinalRef.current = false;
     callManualFlushRef.current = null;
     callModeRef.current = false;
+    autoSpeakRef.current = false;
+    setAutoSpeak(false);
     stopListening(true);
     stopSpeaking();
     setLiveTranscript('');
@@ -3327,7 +3343,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           messagesRef.current = [...messagesRef.current, dupMsg];
           setMessages((prev) => [...prev, dupMsg]);
         }
-        if (autoSpeakRef.current) {
+        if (fromCall && autoSpeakRef.current) {
           speakText(parsed.proposal.id, speakPrompt, replyLang);
         }
         return;
@@ -3614,7 +3630,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         let buffer = '';
         let accumulated = '';
         let consumedLen = 0;
-        const ttsQueue = autoSpeakRef.current ? initStreamingTts(assistantMsgId, replyLang, fromCall) : null;
+        const ttsQueue = fromCall && autoSpeakRef.current ? initStreamingTts(assistantMsgId, replyLang, fromCall) : null;
         let createdBubble = false;
         streamMsgIdRef.current = assistantMsgId;
 
@@ -3654,11 +3670,21 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             });
           }
           if (ttsQueue && !ttsQueue.cancelled) {
-            const { ready, nextConsumed } = splitReadySentences(textNow, consumedLen, done, replyLang);
-            consumedLen = nextConsumed;
-            if (ready.length > 0) {
-              ttsQueue.items.push(...ready);
-              pumpTtsQueue();
+            // Prompt 107 root fix: NEVER stream unverified English-only chunks to a Bangla Call user.
+            const blockEnglishForBn =
+              replyLang === 'bn' &&
+              (!hasBengaliScript(textNow) || isEnglishReplyToBanglaInput(textNow, 'bn'));
+            if (!blockEnglishForBn) {
+              const { ready, nextConsumed } = splitReadySentences(textNow, consumedLen, done, replyLang);
+              consumedLen = nextConsumed;
+              const safeReady =
+                replyLang === 'bn'
+                  ? ready.filter((chunk) => hasBengaliScript(chunk) && !isEnglishReplyToBanglaInput(chunk, 'bn'))
+                  : ready;
+              if (safeReady.length > 0) {
+                ttsQueue.items.push(...safeReady);
+                pumpTtsQueue();
+              }
             }
             if (done) {
               ttsQueue.streamDone = true;
@@ -3777,7 +3803,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                         isStreaming: false,
                       });
                     }
-                    if (autoSpeakRef.current) {
+                    if (fromCall && autoSpeakRef.current) {
                       speakText(assistantMsgId, checkedLive, replyLang, () => {
                         if (fromCall) maybeResumeCallListen();
                       });
@@ -3884,7 +3910,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                       isStreaming: false,
                     });
                   }
-                  if (autoSpeakRef.current) {
+                  if (fromCall && autoSpeakRef.current) {
                     speakText(assistantMsgId, checkedLive, replyLang, () => {
                       if (fromCall) maybeResumeCallListen();
                     });
@@ -4203,7 +4229,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           onNavigate(tour.tab, tour.sub);
         }
       }
-      if (autoSpeakRef.current) {
+      if (callModeRef.current && autoSpeakRef.current) {
         window.setTimeout(() => speakTourStep(tour, 0), 260);
       }
     },
@@ -4215,7 +4241,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       setActiveTour((prev) => {
         if (!prev) return null;
         const clamped = Math.max(0, Math.min(prev.tour.steps.length - 1, nextIndex));
-        if (autoSpeakRef.current) {
+        if (callModeRef.current && autoSpeakRef.current) {
           speakTourStep(prev.tour, clamped);
         }
         return { ...prev, stepIndex: clamped };

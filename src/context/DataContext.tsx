@@ -12,6 +12,7 @@ import {
   updateProfile as updateFirebaseAuthProfile,
   updatePassword,
   EmailAuthProvider,
+  FacebookAuthProvider,
   GoogleAuthProvider,
   linkWithCredential,
   linkWithPopup,
@@ -47,6 +48,7 @@ import {
 import {
   auth,
   db,
+  facebookProvider,
   getFirebaseSetupError,
   googleProvider,
   isProductionEnvironment,
@@ -218,6 +220,7 @@ import {
 export interface PendingGoogleLinkChallenge {
   email: string;
   credential: AuthCredential | null;
+  provider?: 'google' | 'facebook';
 }
 
 export interface PendingMfaSignInChallenge {
@@ -313,6 +316,7 @@ interface DataContextValue {
   completeMfaSignIn: (code: string) => Promise<void>;
   cancelMfaSignIn: () => void;
   loginWithGoogle: (mode?: 'signin' | 'signup') => Promise<void>;
+  loginWithFacebook: (mode?: 'signin' | 'signup') => Promise<void>;
   loginWithCredentials: (identifier: string, password: string) => Promise<void>;
   adminLoginWithGoogle: () => Promise<{ isAdmin: boolean; cancelled?: boolean }>;
   adminLoginWithCredentials: (identifier: string, password: string) => Promise<{ isAdmin: boolean }>;
@@ -4307,9 +4311,66 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setPendingGoogleLink({
             email: existingEmail,
             credential: pendingCred || null,
+            provider: 'google',
           });
           return;
         }
+      }
+
+      if (openMfaChallengeFromError(fbErr)) {
+        return;
+      }
+
+      reportFirebaseSetupError(fbErr);
+      throw new Error(mapFirebaseAuthError(fbErr, lang));
+    }
+    if (!cred.user) return;
+
+    await hydrateAuthenticatedSession(cred.user, { clearOnboarding: true });
+  };
+
+  const loginWithFacebook = async (_mode: 'signin' | 'signup' = 'signin') => {
+    setIsReadOnlyDemo(false);
+    localStorage.removeItem('shromik_sathi_readonly_demo');
+    setPendingGoogleLink(null);
+    setPendingMfaChallenge(null);
+
+    let cred;
+    try {
+      cred = await signInWithPopup(auth, facebookProvider);
+    } catch (fbErr: any) {
+      const code = fbErr?.code || '';
+      if (
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/cancelled-popup-request'
+      ) {
+        throw new Error(
+          lang === 'bn'
+            ? 'লগইন বাতিল হয়েছে, আবার চেষ্টা করুন।'
+            : 'Sign-in was cancelled. Please try again.'
+        );
+      }
+
+      if (code === 'auth/account-exists-with-different-credential') {
+        const pendingCred = FacebookAuthProvider.credentialFromError(fbErr);
+        const existingEmail =
+          typeof fbErr?.customData?.email === 'string' ? fbErr.customData.email.trim() : '';
+        if (existingEmail) {
+          setPendingGoogleLink({
+            email: existingEmail,
+            credential: pendingCred || null,
+            provider: 'facebook',
+          });
+          return;
+        }
+      }
+
+      if (code === 'auth/operation-not-allowed') {
+        throw new Error(
+          lang === 'bn'
+            ? 'Facebook লগইন এখনো Firebase Console-এ চালু করা হয়নি। Google বা ইমেইল দিয়ে লগইন করুন।'
+            : 'Facebook sign-in is not enabled in Firebase Console yet. Please sign in with Google or email.'
+        );
       }
 
       if (openMfaChallengeFromError(fbErr)) {
@@ -4329,11 +4390,12 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const completePendingGoogleLinkWithPassword = async (password: string) => {
+    const providerLabel = pendingGoogleLink?.provider === 'facebook' ? 'Facebook' : 'Google';
     if (!pendingGoogleLink?.email) {
       throw new Error(
         lang === 'bn'
-          ? 'Google লিংকিং সেশন পাওয়া যায়নি। আবার চেষ্টা করুন।'
-          : 'No pending Google link request found. Please try again.'
+          ? `${providerLabel} লিংকিং সেশন পাওয়া যায়নি। আবার চেষ্টা করুন।`
+          : `No pending ${providerLabel} link request found. Please try again.`
       );
     }
     if (!password) {
@@ -4349,7 +4411,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (pendingGoogleLink.credential) {
         await linkWithCredential(userCred.user, pendingGoogleLink.credential);
       } else {
-        await linkWithPopup(userCred.user, googleProvider);
+        await linkWithPopup(
+          userCred.user,
+          pendingGoogleLink.provider === 'facebook' ? facebookProvider : googleProvider
+        );
       }
       const linkedUser = await refreshLiveUserSnapshot(userCred.user);
       setPendingGoogleLink(null);
@@ -8438,6 +8503,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     completeMfaSignIn,
     cancelMfaSignIn,
     loginWithGoogle,
+    loginWithFacebook,
     loginWithCredentials,
     adminLoginWithGoogle,
     adminLoginWithCredentials,

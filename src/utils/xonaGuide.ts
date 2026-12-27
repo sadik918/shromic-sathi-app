@@ -3484,9 +3484,13 @@ export function isEnglishReplyToBanglaInput(reply: string, expectedLang: 'bn' | 
   if (expectedLang !== 'bn') return false;
   const clean = String(reply || '').trim();
   if (!clean) return false;
-  if (hasBengaliScript(clean)) return false;
   const latinWords = clean.match(/[A-Za-z]{2,}/g) || [];
-  return latinWords.length >= 2;
+  if (!hasBengaliScript(clean)) {
+    return latinWords.length >= 2;
+  }
+  const bnWords = clean.match(/[\u0980-\u09FF]+/g) || [];
+  // Catch English-dominant LLM/Worker replies that contain only a stray Bengali token (e.g. name/currency)
+  return latinWords.length >= 4 && latinWords.length >= Math.max(4, bnWords.length * 1.5);
 }
 
 export type XonaStyleLengthPref = 'short' | 'balanced' | 'detailed';

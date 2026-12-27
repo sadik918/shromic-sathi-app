@@ -3332,8 +3332,8 @@ test('Prompt 96: Call Mode speaks greeting FIRST before mic listens, Chat & Call
   assert.ok(
     widgetSrc.includes('startCallSession') &&
       widgetSrc.includes('autoSpeakRef.current = true;') &&
-      widgetSrc.includes('writeXonaVoicePrefs(userId, { enabled: true, rate: userVoiceRate });'),
-    'Entering Call Mode must default voice ON synchronously and persist preference'
+      !widgetSrc.includes('writeXonaVoicePrefs(userId, { enabled: true, rate: userVoiceRate });'),
+    'Entering Call Mode must default voice ON synchronously without forcing Chatbox auto-speak prefs ON'
   );
 
   // Call greeting MUST speak FIRST, and maybeResumeCallListen MUST run inside speakText onFinished callback (never before greeting finishes)
@@ -3345,7 +3345,7 @@ test('Prompt 96: Call Mode speaks greeting FIRST before mic listens, Chat & Call
   assert.ok(callSessionBody.includes('stopListening(true)'));
   assert.ok(callSessionBody.includes("setCallPhase('speaking')"));
   assert.ok(
-    callSessionBody.includes('speakText(greetId, greetText, sessionReplyLang, () => {') &&
+    callSessionBody.includes('speakText(greetId, greetText, callGreetLang, () => {') &&
       callSessionBody.includes('maybeResumeCallListen();'),
     'startCallSession must speak greeting first and start mic ONLY inside onFinished callback'
   );
@@ -3357,8 +3357,8 @@ test('Prompt 96: Call Mode speaks greeting FIRST before mic listens, Chat & Call
   // Prevent mic/TTS overlap across askXona, speakText, initStreamingTts, and stale rec callbacks
   assert.ok(widgetSrc.includes('if (recognitionRef.current !== rec) return;'));
   assert.ok(widgetSrc.includes('voices: availableVoices.length > 0 ? availableVoices : undefined'));
-  assert.ok(widgetSrc.includes('if (autoSpeakRef.current) {\n          speakText(parsed.proposal.id, speakPrompt, replyLang);'));
-  assert.ok(widgetSrc.includes('const shouldSpeak = autoSpeakRef.current;'));
+  assert.ok(widgetSrc.includes('if (fromCall && autoSpeakRef.current) {\n          speakText(parsed.proposal.id, speakPrompt, replyLang);'));
+  assert.ok(widgetSrc.includes('const shouldSpeak = fromCall && autoSpeakRef.current;'));
   assert.ok(!widgetSrc.includes('bypassWorkerCooldown: true'), 'Widget must keep worker cooldown guard intact');
 });
 
@@ -4868,7 +4868,7 @@ test('Prompt 104: multi-part hard route bypasses OT/smalltalk/cache shortcuts on
   assert.ok(widgetSrc.includes("getHardcodedOvertimeRateAnswer(\n        isMultiPartQuestion ? '' : question,"), 'OT shortcut must be bypassed when isMultiPartQuestion is true');
   assert.ok(widgetSrc.includes('isMultiPartQuestion ||\n        isXonaGuideQuestion(question)'), 'Multi-part questions must hard-route into guide responder');
   assert.ok(widgetSrc.includes('isMultiPartQuestion ? null : readXonaGuideCache(guideCacheKey)'), 'Multi-part questions must bypass stale single-topic guide cache');
-  assert.ok(widgetSrc.includes("targetLang === 'en' ? 'warm_female_en' : publicConfig.voiceProfile"), 'TTS must mirror user language with soft female profile');
+  assert.ok(widgetSrc.includes("targetLang === 'en'\n                ? 'warm_female_en'\n                : publicConfig.voiceProfile === 'warm_female_en'\n                ? 'soft_female_bn'\n                : publicConfig.voiceProfile"), 'TTS must mirror user language with soft female profile');
 
   // 5. Strict female voice language mirroring (even when admin preferred voice is opposite language)
   const mixedVoices = [
@@ -5060,5 +5060,100 @@ test('Prompt 105: complete verified BD labour law answers (hours/holiday, OT, ea
   }
 });
 
+test('Prompt 106: Login social buttons are two circular icon-only buttons (Facebook + Google) in one row with no text, preserving Firebase account linking', async () => {
+  const fs = await import('node:fs');
+  const authViewSrc = fs.readFileSync(new URL('../components/AuthWelcomeView.tsx', import.meta.url), 'utf8');
+  const firebaseSrc = fs.readFileSync(new URL('../firebase.ts', import.meta.url), 'utf8');
+  const dataCtxSrc = fs.readFileSync(new URL('../context/DataContext.tsx', import.meta.url), 'utf8');
 
+  assert.ok(firebaseSrc.includes('FacebookAuthProvider'), 'firebase.ts must import FacebookAuthProvider');
+  assert.ok(firebaseSrc.includes('export const facebookProvider = new FacebookAuthProvider();'));
+  assert.ok(dataCtxSrc.includes('const loginWithFacebook = async'), 'DataContext must provide real Firebase loginWithFacebook');
+  assert.ok(dataCtxSrc.includes('FacebookAuthProvider.credentialFromError(fbErr)'), 'Facebook login must preserve account-linking credentials');
+  assert.ok(dataCtxSrc.includes("provider?: 'google' | 'facebook';"), 'Pending link challenge must track provider cleanly');
 
+  const socialBlockStart = authViewSrc.indexOf('data-testid="facebook-signin-btn"');
+  const googleBlockStart = authViewSrc.indexOf('data-testid="google-signin-btn"');
+  assert.ok(socialBlockStart > 0 && googleBlockStart > socialBlockStart, 'Facebook and Google buttons must sit side by side in one row');
+
+  const fbBtnSlice = authViewSrc.slice(socialBlockStart - 80, googleBlockStart);
+  const googleBtnEnd = authViewSrc.indexOf('</button>', googleBlockStart);
+  const googleBtnSlice = authViewSrc.slice(googleBlockStart - 80, googleBtnEnd + 9);
+
+  assert.ok(fbBtnSlice.includes('rounded-full') && fbBtnSlice.includes('w-12 h-12'), 'Facebook button must be circular icon-only');
+  assert.ok(googleBtnSlice.includes('rounded-full') && googleBtnSlice.includes('w-12 h-12'), 'Google button must be circular icon-only');
+  assert.ok(!fbBtnSlice.includes('<span>') && !googleBtnSlice.includes('<span>'), 'Neither circular social button may contain visible text spans');
+  assert.ok(!authViewSrc.includes('গুগল দিয়ে লগইন করুন') && !googleBtnSlice.includes('>Continue with Google<'), 'Old full-width Google button visible label text must be removed');
+  assert.ok(authViewSrc.includes('flex items-center justify-center gap-4'), 'Social icon circles must render in one centered horizontal row');
+});
+
+test('Prompt 107: Chatbox is strictly silent text-only, Call Mode speaks in user language, and English-dominant replies to Bangla input are blocked from live Bangla TTS', async () => {
+  const fs = await import('node:fs');
+  const widgetSrc = fs.readFileSync(new URL('../components/XonaAssistantWidget.tsx', import.meta.url), 'utf8');
+
+  // 1) English-dominant replies with 1 stray Bengali word are caught as English
+  assert.equal(
+    isEnglishReplyToBanglaInput('Sure, I can help জোনা with your overtime and salary today.', 'bn'),
+    true,
+    'Mostly-English reply containing one Bengali name must be flagged as English'
+  );
+  assert.equal(
+    isEnglishReplyToBanglaInput('Please check your salary sheet in the App ট্যাবে।', 'bn'),
+    true,
+    'Mostly-English reply containing one Bengali noun must be flagged as English'
+  );
+  assert.equal(
+    isEnglishReplyToBanglaInput('আপনার Overtime (OT) রেট সাধারণ ঘণ্টার দ্বিগুণ হবে।', 'bn'),
+    false,
+    'Natural Bangla reply mentioning an English term like Overtime (OT) must remain valid Bangla'
+  );
+  assert.equal(
+    isEnglishReplyToBanglaInput('Sure, I can help you with your overtime today.', 'en'),
+    false,
+    'English reply to English user must stay allowed'
+  );
+
+  // 2) Chatbox NEVER auto-speaks (all auto-TTS strictly gated on fromCall / callModeRef)
+  assert.ok(
+    widgetSrc.includes('if (!fromCall || !autoSpeakRef.current) return null;'),
+    'initStreamingTts must return null when !fromCall'
+  );
+  assert.ok(
+    widgetSrc.includes('const shouldSpeak = fromCall && autoSpeakRef.current;'),
+    'speakAndMaybeResume must never auto-speak when !fromCall'
+  );
+  assert.ok(
+    widgetSrc.includes('const ttsQueue = fromCall && autoSpeakRef.current ? initStreamingTts(id, replyLang, fromCall) : null;'),
+    'streamAssistantReply must only open streaming TTS in Call Mode'
+  );
+  assert.ok(
+    widgetSrc.includes('const ttsQueue = fromCall && autoSpeakRef.current ? initStreamingTts(assistantMsgId, replyLang, fromCall) : null;'),
+    'tryConsumeLiveStream must only open streaming TTS in Call Mode'
+  );
+  assert.ok(
+    widgetSrc.includes('if (fromCall && autoSpeakRef.current) {\n                      speakText(assistantMsgId, checkedLive, replyLang'),
+    'Proxy live rewrite must only speak in Call Mode'
+  );
+  assert.ok(
+    widgetSrc.includes('if (fromCall && autoSpeakRef.current) {\n                    speakText(assistantMsgId, checkedLive, replyLang'),
+    'Direct worker live rewrite must only speak in Call Mode'
+  );
+
+  // 3) Call Mode resets stale en-US fallback, uses Bangla-first greeting, avoids warm_female_en for Bangla, and blocks English live chunks
+  const callSessionStart = widgetSrc.indexOf('const startCallSession = useCallback(');
+  const callSessionEnd = widgetSrc.indexOf('const handleOpenSheet =', callSessionStart);
+  const callSessionBody = widgetSrc.slice(callSessionStart, callSessionEnd);
+  assert.ok(callSessionBody.includes('voiceLangFallbackRef.current = false;'), 'New call must reset any stale en-US recognition fallback');
+  assert.ok(callSessionBody.includes("detectXonaReplyLanguage(lastUserMsg.text, 'bn')"), 'Call greeting must mirror user language with Bangla default');
+
+  const exitCallStart = widgetSrc.indexOf('const handleExitCallMode = useCallback(');
+  const exitCallEnd = widgetSrc.indexOf('const resetCallIdleTimer = useCallback(', exitCallStart);
+  const exitCallBody = widgetSrc.slice(exitCallStart, exitCallEnd);
+  assert.ok(exitCallBody.includes('autoSpeakRef.current = false;'), 'Exiting Call Mode must leave Chatbox silent');
+
+  assert.ok(widgetSrc.includes('const blockEnglishForBn ='), 'tryConsumeLiveStream must block English-only/dominant chunks before queuing Bangla Call TTS');
+  assert.ok(
+    widgetSrc.includes("publicConfig.voiceProfile === 'warm_female_en'\n                ? 'soft_female_bn'"),
+    'Bangla speech must never select the English voice profile'
+  );
+});

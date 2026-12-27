@@ -42,6 +42,7 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
 }) => {
   const {
     loginWithGoogle,
+    loginWithFacebook,
     loginWithCredentials,
     signUpWithCredentials,
     sendPasswordReset,
@@ -73,6 +74,7 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
   }>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isGoogleSubmitting, setIsGoogleSubmitting] = useState(false);
+  const [isFacebookSubmitting, setIsFacebookSubmitting] = useState(false);
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [showTermsModal, setShowTermsModal] = useState(false);
 
@@ -125,9 +127,10 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
     }
   }, [openForgotPasswordOnMount, onForgotPasswordOpened]);
 
-  // Recover automatically if Google popup is closed or blocked without rejecting promptly
+  // Recover automatically if social login popup is closed or blocked without rejecting promptly
   useEffect(() => {
-    if (!isGoogleSubmitting || typeof window === 'undefined') return;
+    if ((!isGoogleSubmitting && !isFacebookSubmitting) || typeof window === 'undefined') return;
+    const isFb = isFacebookSubmitting;
     const attemptId = googleAttemptIdRef.current;
     let focusTimer: number | null = null;
 
@@ -136,6 +139,7 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
       focusTimer = window.setTimeout(() => {
         if (googleAttemptIdRef.current === attemptId) {
           setIsGoogleSubmitting(false);
+          setIsFacebookSubmitting(false);
           setIsSubmitting(false);
           setAuthError(
             lang === 'bn'
@@ -149,9 +153,14 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
     const hardTimeout = window.setTimeout(() => {
       if (googleAttemptIdRef.current === attemptId) {
         setIsGoogleSubmitting(false);
+        setIsFacebookSubmitting(false);
         setIsSubmitting(false);
         setAuthError(
-          lang === 'bn'
+          isFb
+            ? lang === 'bn'
+              ? 'ফেসবুক লগইন সম্পন্ন হয়নি। অনুগ্রহ করে আবার চেষ্টা করুন।'
+              : 'Facebook sign-in did not complete. Please try again.'
+            : lang === 'bn'
             ? 'গুগল লগইন সম্পন্ন হয়নি। অনুগ্রহ করে আবার চেষ্টা করুন।'
             : 'Google sign-in did not complete. Please try again.'
         );
@@ -164,11 +173,12 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
       if (focusTimer) window.clearTimeout(focusTimer);
       window.clearTimeout(hardTimeout);
     };
-  }, [isGoogleSubmitting, lang]);
+  }, [isGoogleSubmitting, isFacebookSubmitting, lang]);
 
   const handleCancelGoogleSignIn = () => {
     googleAttemptIdRef.current += 1;
     setIsGoogleSubmitting(false);
+    setIsFacebookSubmitting(false);
     setIsSubmitting(false);
     setAuthError(
       lang === 'bn'
@@ -184,6 +194,7 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
     googleAttemptIdRef.current = currentAttempt;
     setIsSubmitting(true);
     setIsGoogleSubmitting(true);
+    setIsFacebookSubmitting(false);
     try {
       await loginWithGoogle(authMode);
     } catch (err) {
@@ -194,6 +205,29 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
     } finally {
       if (googleAttemptIdRef.current === currentAttempt) {
         setIsGoogleSubmitting(false);
+        setIsSubmitting(false);
+      }
+    }
+  };
+
+  const handleFacebookSignIn = async () => {
+    setAuthError('');
+    setFieldErrors({});
+    const currentAttempt = googleAttemptIdRef.current + 1;
+    googleAttemptIdRef.current = currentAttempt;
+    setIsSubmitting(true);
+    setIsFacebookSubmitting(true);
+    setIsGoogleSubmitting(false);
+    try {
+      await loginWithFacebook(authMode);
+    } catch (err) {
+      if (googleAttemptIdRef.current === currentAttempt) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setAuthError(msg);
+      }
+    } finally {
+      if (googleAttemptIdRef.current === currentAttempt) {
+        setIsFacebookSubmitting(false);
         setIsSubmitting(false);
       }
     }
@@ -651,56 +685,65 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
                 </div>
               )}
 
-              {/* 1. Google Button */}
+              {/* 1. Social Icon Buttons (Facebook + Google — circular icons only, no text) */}
               <div className="space-y-2">
-                <button
-                  type="button"
-                  data-testid="google-signin-btn"
-                  onClick={handleGoogleSignIn}
-                  disabled={isSubmitting}
-                  className="w-full min-h-[52px] px-4 py-2.5 rounded-2xl bg-white hover:bg-emerald-50/50 dark:bg-slate-800/90 dark:hover:bg-slate-800 border border-[#D1FAE5] dark:border-slate-700 hover:border-[#059669]/50 dark:hover:border-slate-600 text-slate-800 dark:text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2.5 shadow-[0_2px_10px_-3px_rgba(6,78,59,0.08)] active:scale-[0.98] transition-all cursor-pointer disabled:opacity-60"
-                >
-                  <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                    <path
-                      fill="#4285F4"
-                      d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82Z"
-                    />
-                    <path
-                      fill="#34A853"
-                      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24Z"
-                    />
-                    <path
-                      fill="#FBBC05"
-                      d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.13-1.57.38-2.29V6.62H1.29a11.99 11.99 0 0 0 0 10.76l3.98-3.09Z"
-                    />
-                    <path
-                      fill="#EA4335"
-                      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96Z"
-                    />
-                  </svg>
-                  <span>
-                    {isGoogleSubmitting
-                      ? lang === 'bn'
-                        ? 'গুগল পপআপ অপেক্ষা করছে...'
-                        : 'Waiting for Google...'
-                      : authMode === 'signup'
-                      ? lang === 'bn'
-                        ? 'গুগল দিয়ে সাইন আপ করুন'
-                        : 'Sign up with Google'
-                      : lang === 'bn'
-                      ? 'গুগল দিয়ে লগইন করুন'
-                      : 'Continue with Google'}
-                  </span>
-                </button>
+                <div className="flex items-center justify-center gap-4">
+                  <button
+                    type="button"
+                    data-testid="facebook-signin-btn"
+                    onClick={handleFacebookSignIn}
+                    disabled={isSubmitting}
+                    aria-label={lang === 'bn' ? 'ফেসবুক দিয়ে লগইন' : 'Continue with Facebook'}
+                    title={lang === 'bn' ? 'ফেসবুক' : 'Facebook'}
+                    className={`w-12 h-12 rounded-full bg-[#1877F2] hover:bg-[#166FE5] text-white flex items-center justify-center shadow-[0_6px_16px_-6px_rgba(24,119,242,0.55)] active:scale-95 transition-all cursor-pointer disabled:opacity-60 ${
+                      isFacebookSubmitting ? 'ring-2 ring-[#1877F2]/40 ring-offset-2 dark:ring-offset-slate-900' : ''
+                    }`}
+                  >
+                    <svg className="w-5 h-5" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
+                      <path d="M13.5 22v-8.2h2.75l.41-3.2H13.5V8.56c0-.93.26-1.56 1.59-1.56h1.7V4.14A22.7 22.7 0 0 0 14.31 4c-2.46 0-4.14 1.5-4.14 4.25v2.35H7.4v3.2h2.77V22h3.33Z" />
+                    </svg>
+                  </button>
 
-                {isGoogleSubmitting && (
+                  <button
+                    type="button"
+                    data-testid="google-signin-btn"
+                    onClick={handleGoogleSignIn}
+                    disabled={isSubmitting}
+                    aria-label={lang === 'bn' ? 'গুগল দিয়ে লগইন' : 'Continue with Google'}
+                    title={lang === 'bn' ? 'গুগল' : 'Google'}
+                    className={`w-12 h-12 rounded-full bg-white hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 flex items-center justify-center shadow-[0_4px_14px_-6px_rgba(15,23,42,0.18)] active:scale-95 transition-all cursor-pointer disabled:opacity-60 ${
+                      isGoogleSubmitting ? 'ring-2 ring-emerald-500/40 ring-offset-2 dark:ring-offset-slate-900' : ''
+                    }`}
+                  >
+                    <svg className="w-5 h-5" viewBox="0 0 24 24" aria-hidden="true">
+                      <path
+                        fill="#4285F4"
+                        d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82Z"
+                      />
+                      <path
+                        fill="#34A853"
+                        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24Z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.13-1.57.38-2.29V6.62H1.29a11.99 11.99 0 0 0 0 10.76l3.98-3.09Z"
+                      />
+                      <path
+                        fill="#EA4335"
+                        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96Z"
+                      />
+                    </svg>
+                  </button>
+                </div>
+
+                {(isGoogleSubmitting || isFacebookSubmitting) && (
                   <button
                     type="button"
                     data-testid="cancel-google-signin-btn"
                     onClick={handleCancelGoogleSignIn}
                     className="w-full py-1.5 text-xs font-bold text-slate-600 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer"
                   >
-                    {lang === 'bn' ? 'বাতিল করুন' : 'Cancel Google sign-in'}
+                    {lang === 'bn' ? 'বাতিল করুন' : 'Cancel sign-in'}
                   </button>
                 )}
               </div>
@@ -711,10 +754,10 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
                 <span className="bg-white dark:bg-slate-900 px-3 text-[11px] font-medium text-slate-400 dark:text-slate-500 whitespace-nowrap">
                   {authMode === 'signup'
                     ? lang === 'bn'
-                      ? 'অথবা গুগল ছাড়া সাইন আপ'
+                      ? 'অথবা ইমেইল দিয়ে সাইন আপ'
                       : 'or sign up with email'
                     : lang === 'bn'
-                    ? 'অথবা গুগল ছাড়া লগইন'
+                    ? 'অথবা ইমেইল দিয়ে লগইন'
                     : 'or sign in with email'}
                 </span>
                 <div className="border-t border-slate-200/85 dark:border-slate-800 w-full" />
@@ -961,7 +1004,7 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
                     <>
                       <LogIn className="w-4 h-4" />
                       <span>
-                        {isSubmitting && !isGoogleSubmitting
+                        {isSubmitting && !isGoogleSubmitting && !isFacebookSubmitting
                           ? lang === 'bn'
                             ? 'প্রবেশ করা হচ্ছে...'
                             : 'Logging in...'
@@ -974,7 +1017,7 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
                     <>
                       <UserPlus className="w-4 h-4" />
                       <span>
-                        {isSubmitting && !isGoogleSubmitting
+                        {isSubmitting && !isGoogleSubmitting && !isFacebookSubmitting
                           ? lang === 'bn'
                             ? 'অ্যাকাউন্ট তৈরি হচ্ছে...'
                             : 'Creating account...'
@@ -1161,7 +1204,9 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
                   <Lock className="w-4 h-4 text-[#059669] dark:text-emerald-400" />
                 </div>
                 <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                  {lang === 'bn' ? 'একই অ্যাকাউন্টে Google যুক্ত করুন' : 'Connect Google to Your Account'}
+                  {lang === 'bn'
+                    ? `একই অ্যাকাউন্টে ${pendingGoogleLink.provider === 'facebook' ? 'Facebook' : 'Google'} যুক্ত করুন`
+                    : `Connect ${pendingGoogleLink.provider === 'facebook' ? 'Facebook' : 'Google'} to Your Account`}
                 </h2>
               </div>
               <button
@@ -1180,8 +1225,8 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
 
             <p className="text-xs font-medium text-slate-600 dark:text-slate-300 leading-relaxed">
               {lang === 'bn'
-                ? `${pendingGoogleLink.email} ইমেইলে আগে থেকে পাসওয়ার্ড অ্যাকাউন্ট আছে। একই অ্যাকাউন্ট খুলতে ও Google যুক্ত করতে একবার আপনার অ্যাকাউন্টের পাসওয়ার্ড দিন।`
-                : `An account with ${pendingGoogleLink.email} already exists. Enter your account password once to sign in and connect Google to the same account.`}
+                ? `${pendingGoogleLink.email} ইমেইলে আগে থেকে পাসওয়ার্ড অ্যাকাউন্ট আছে। একই অ্যাকাউন্ট খুলতে ও ${pendingGoogleLink.provider === 'facebook' ? 'Facebook' : 'Google'} যুক্ত করতে একবার আপনার অ্যাকাউন্টের পাসওয়ার্ড দিন।`
+                : `An account with ${pendingGoogleLink.email} already exists. Enter your account password once to sign in and connect ${pendingGoogleLink.provider === 'facebook' ? 'Facebook' : 'Google'} to the same account.`}
             </p>
 
             {linkError && (
@@ -1239,8 +1284,8 @@ export const AuthWelcomeView: React.FC<AuthWelcomeViewProps> = ({
                       ? 'যুক্ত হচ্ছে...'
                       : 'Connecting...'
                     : lang === 'bn'
-                    ? 'লগইন ও Google যুক্ত করুন'
-                    : 'Sign in & Connect Google'}
+                    ? `লগইন ও ${pendingGoogleLink.provider === 'facebook' ? 'Facebook' : 'Google'} যুক্ত করুন`
+                    : `Sign in & Connect ${pendingGoogleLink.provider === 'facebook' ? 'Facebook' : 'Google'}`}
                 </button>
               </div>
             </form>
