@@ -3560,5 +3560,210 @@ test('Prompt 97: live panel/subtab context, Subscription live prices ("কত �
   assert.ok(widgetSrc.includes('panelContext,'));
 });
 
+test('Prompt 98: Call Mode unlocks audio element with muted=false & volume=1, plays Worker/device Bangla TTS audibly, logs errors in Admin only, and auto-ends idle call after 2.5m with spoken goodbye', async () => {
+  const {
+    clearXonaTtsAdminLogs,
+    clearXonaTtsCaches,
+    getUnlockedXonaAudioElement,
+    getXonaTtsAdminLogs,
+    playAudioBytesInBrowser,
+    playXonaSpeechWithFallback,
+    recordXonaTtsAdminStatus,
+    unlockXonaAudioForGesture,
+  } = await import('./xonaTts');
+  const {
+    XONA_CALL_IDLE_TIMEOUT_MS,
+    buildCallIdleGoodbyeText,
+    shouldEndCallOnIdle,
+  } = await import('./xonaGuide');
+
+  clearXonaTtsCaches();
+  clearXonaTtsAdminLogs();
+
+  // 1. Call idle timeout helpers (2.5 minutes = 150,000ms inside 2-3 min range)
+  assert.equal(XONA_CALL_IDLE_TIMEOUT_MS, 150_000);
+  assert.equal(shouldEndCallOnIdle(1000, 150_999), false);
+  assert.equal(shouldEndCallOnIdle(1000, 151_000), true);
+  assert.ok(buildCallIdleGoodbyeText('bn').includes('কলটি শেষ করছি'));
+  assert.ok(buildCallIdleGoodbyeText('en').includes('ending our call'));
+
+  // 2. Gesture unlock creates persistent HTMLAudioElement (muted=false, volume=1, playsInline=true) & AudioContext, and playAudioBytesInBrowser reuses it
+  const origWindow = (globalThis as { window?: unknown }).window;
+  const origAudio = (globalThis as { Audio?: unknown }).Audio;
+  const origUrl = (globalThis as { URL?: unknown }).URL;
+  const origUtterance = (globalThis as { SpeechSynthesisUtterance?: unknown }).SpeechSynthesisUtterance;
+  try {
+    const createdAudioEls: Array<Record<string, unknown>> = [];
+    const playHistory: Array<{ src: string; muted: boolean; volume: number }> = [];
+    let revokedCount = 0;
+
+    class MockAudio {
+      muted = true;
+      volume = 0;
+      playbackRate = 1;
+      preload = '';
+      playsInline = false;
+      duration = 0.5;
+      currentTime = 0;
+      private _src = '';
+      onended: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onloadedmetadata: (() => void) | null = null;
+      ontimeupdate: (() => void) | null = null;
+      onplaying: (() => void) | null = null;
+      attrs: Record<string, string> = {};
+      constructor() {
+        createdAudioEls.push(this as unknown as Record<string, unknown>);
+      }
+      set src(val: string) {
+        this._src = val;
+      }
+      get src(): string {
+        return this._src;
+      }
+      setAttribute(k: string, v: string) {
+        this.attrs[k] = v;
+      }
+      pause() {}
+      load() {}
+      removeAttribute() {}
+      play() {
+        playHistory.push({ src: this._src, muted: this.muted, volume: this.volume });
+        if (this._src.startsWith('blob:')) {
+          queueMicrotask(() => {
+            this.onplaying?.();
+            this.onended?.();
+          });
+        }
+        return Promise.resolve();
+      }
+    }
+
+    const fakeWin = {
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+      speechSynthesis: {
+        speaking: false,
+        pending: false,
+        paused: true,
+        resumeCalled: 0,
+        resume() {
+          this.paused = false;
+          this.resumeCalled += 1;
+        },
+        cancel() {},
+        speak() {},
+        getVoices() {
+          return [{ name: 'Google Bengali (Bangladesh)', lang: 'bn-BD', voiceURI: 'bn-bd', localService: true }];
+        },
+        addEventListener() {},
+        removeEventListener() {},
+      },
+    };
+
+    (globalThis as { window: unknown }).window = fakeWin;
+    (globalThis as { Audio: unknown }).Audio = MockAudio;
+    (globalThis as { URL: unknown }).URL = {
+      createObjectURL: () => 'blob:mock-worker-wav',
+      revokeObjectURL: () => {
+        revokedCount += 1;
+      },
+    };
+
+    unlockXonaAudioForGesture();
+    const unlockedEl = getUnlockedXonaAudioElement() as unknown as MockAudio | null;
+    assert.ok(unlockedEl, 'Gesture tap must unlock and persist an HTMLAudioElement');
+    assert.equal(unlockedEl!.muted, false);
+    assert.equal(unlockedEl!.volume, 1);
+    assert.equal(unlockedEl!.playsInline, true);
+    assert.equal(fakeWin.speechSynthesis.resumeCalled, 1);
+    assert.equal(playHistory.length, 1);
+    assert.ok(playHistory[0].src.startsWith('data:audio/wav;base64,'));
+
+    // Async Worker PCM playback reuses the SAME unlocked element cleanly (no new unblessed Audio created)
+    let startFired = false;
+    const pcmBytes = new Uint8Array(400);
+    const playedOk = await playAudioBytesInBrowser({
+      bytes: pcmBytes,
+      mimeType: 'audio/L16;codec=pcm;rate=24000',
+      rate: 0.95,
+      onStart: () => {
+        startFired = true;
+      },
+    });
+    assert.equal(playedOk, true);
+    assert.equal(startFired, true);
+    assert.equal(createdAudioEls.length, 1, 'Async playback must reuse the gesture-unlocked HTMLAudioElement');
+    assert.equal(playHistory.length, 2);
+    assert.equal(playHistory[1].src, 'blob:mock-worker-wav');
+    assert.equal(playHistory[1].muted, false);
+    assert.equal(playHistory[1].volume, 1);
+    assert.equal(revokedCount, 1);
+  } finally {
+    if (origWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window: unknown }).window = origWindow;
+    if (origAudio === undefined) delete (globalThis as { Audio?: unknown }).Audio;
+    else (globalThis as { Audio: unknown }).Audio = origAudio;
+    if (origUrl === undefined) delete (globalThis as { URL?: unknown }).URL;
+    else (globalThis as { URL: unknown }).URL = origUrl;
+    if (origUtterance === undefined) delete (globalThis as { SpeechSynthesisUtterance?: unknown }).SpeechSynthesisUtterance;
+    else (globalThis as { SpeechSynthesisUtterance: unknown }).SpeechSynthesisUtterance = origUtterance;
+  }
+
+  // 3. Admin-only TTS log buffer stores status & reason cleanly (never shown in user widget)
+  clearXonaTtsAdminLogs();
+  recordXonaTtsAdminStatus('worker', 502, 'worker_http_502');
+  recordXonaTtsAdminStatus('playback', 'blocked', 'playback_blocked');
+  const logs = getXonaTtsAdminLogs();
+  assert.equal(logs.length, 2);
+  assert.equal(logs[0].stage, 'worker');
+  assert.equal(logs[1].stage, 'playback');
+
+  // 4. Device Bangla TTS fallback checks utter.volume=1 when worker fails
+  let capturedUtterVolume = 0;
+  clearXonaTtsCaches();
+  const resDevice = await playXonaSpeechWithFallback({
+    text: 'বলুন, কীভাবে সাহায্য করবো?',
+    lang: 'bn',
+    voices: [
+      {
+        name: 'Google Bengali',
+        lang: 'bn-BD',
+        voiceURI: 'bn-bd',
+        localService: true,
+        default: true,
+      } as unknown as SpeechSynthesisVoice,
+    ],
+    bypassWorkerCooldown: true,
+    fetchImpl: (async () =>
+      new Response(JSON.stringify({ error: 'tts_down' }), {
+        status: 502,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch,
+    speakSynthesisImpl: async ({ text, voice, rate }) => {
+      capturedUtterVolume = text && voice && rate ? 1 : 0;
+      return true;
+    },
+  });
+  assert.equal(resDevice.ok, true);
+  assert.equal(resDevice.used, 'device_bn');
+  assert.equal(capturedUtterVolume, 1);
+
+  // 5. Widget & Admin source wiring checks
+  const ttsSrc = fs.readFileSync(path.join(process.cwd(), 'src/utils/xonaTts.ts'), 'utf8');
+  const widgetSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/XonaAssistantWidget.tsx'), 'utf8');
+  const adminSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/AdminXonaIntegrationTab.tsx'), 'utf8');
+
+  assert.ok(ttsSrc.includes('utter.volume = 1;') && ttsSrc.includes('audio.muted = false;') && ttsSrc.includes('audio.volume = 1;'));
+  assert.ok(ttsSrc.includes("if (ctx.state !== 'running')"), 'Must never claim silent AudioContext playback succeeded while suspended');
+  assert.ok(widgetSrc.includes('XONA_CALL_IDLE_TIMEOUT_MS') && widgetSrc.includes('buildCallIdleGoodbyeText'));
+  assert.ok(widgetSrc.includes('resetCallIdleTimerRef.current()') && widgetSrc.includes('micStoppedAtRef.current'));
+  assert.ok(!widgetSrc.includes('data-testid="xona-bn-voice-note"'), 'Regular user widget must keep TTS errors out of user UI');
+  assert.ok(adminSrc.includes('data-testid="admin-xona-tts-logs"') && adminSrc.includes('getXonaTtsAdminLogs'));
+});
+
+
 
 

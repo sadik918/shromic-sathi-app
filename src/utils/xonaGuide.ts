@@ -3804,6 +3804,23 @@ export function evaluateCallModeSilenceStep(params: {
   };
 }
 
+/** 2.5 minutes (within 2-3 min window) before an unanswered voice call auto-ends politely. */
+export const XONA_CALL_IDLE_TIMEOUT_MS = 150_000;
+
+export function buildCallIdleGoodbyeText(lang: 'bn' | 'en'): string {
+  return lang === 'bn'
+    ? 'অনেকক্ষণ কোনো সাড়া না পেয়ে কলটি শেষ করছি। পরে কথা হবে — নিচে চ্যাটে লিখতে পারবেন।'
+    : "I haven't heard from you in a bit, so I'm ending our call now. Feel free to keep chatting below anytime.";
+}
+
+export function shouldEndCallOnIdle(
+  lastActivityAt: number,
+  nowMs: number,
+  timeoutMs = XONA_CALL_IDLE_TIMEOUT_MS
+): boolean {
+  return Number.isFinite(lastActivityAt) && nowMs - lastActivityAt >= timeoutMs;
+}
+
 // =============================================================================
 // Prompt 71: Typo-Tolerant Helpers, Polite Ask-Once Unknown & Quick Chips
 // =============================================================================

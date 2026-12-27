@@ -57,11 +57,13 @@ import {
   XONA_VOICE_OPTIONS,
   XONA_VOICE_PREFS_EVENT,
   XONA_WORKER_DETAILED_MAX_TOKENS,
+  XONA_CALL_IDLE_TIMEOUT_MS,
   XONA_WORKER_DOWN_REPLY_BN,
   XONA_WORKER_DOWN_REPLY_EN,
   XONA_WORKER_FAST_TIMEOUT_MS,
   XONA_WORKER_MAX_TOKENS,
   answerXonaFromInAppGuide,
+  buildCallIdleGoodbyeText,
   buildXonaBanglaFallback,
   buildXonaCancelReply,
   buildXonaGreeting,
@@ -463,6 +465,11 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   const [visualViewportHeight, setVisualViewportHeight] = useState<number | null>(null);
   const ttsAbortRef = useRef<AbortController | null>(null);
   const ttsSessionRef = useRef(0);
+  const micStoppedAtRef = useRef(0);
+  const callIdleTimerRef = useRef<number | null>(null);
+  const callIdleEndingRef = useRef(false);
+  const sessionReplyLangRef = useRef<'bn' | 'en'>(sessionReplyLang);
+  const resetCallIdleTimerRef = useRef<() => void>(() => {});
   const ttsQueueRef = useRef<{
     msgId: string;
     lang: 'bn' | 'en';
@@ -477,6 +484,10 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   useEffect(() => {
     messagesRef.current = messages;
   }, [messages]);
+
+  useEffect(() => {
+    sessionReplyLangRef.current = sessionReplyLang;
+  }, [sessionReplyLang]);
 
   useEffect(() => {
     callModeRef.current = isOpen && viewMode === 'call';
@@ -823,6 +834,13 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     }
   }, []);
 
+  const clearCallIdleTimer = useCallback(() => {
+    if (callIdleTimerRef.current !== null) {
+      window.clearTimeout(callIdleTimerRef.current);
+      callIdleTimerRef.current = null;
+    }
+  }, []);
+
   const stopListening = useCallback(
     (suppressOnEnd = false) => {
       clearRestartTimer();
@@ -831,6 +849,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         if (suppressOnEnd) {
           voiceRestartingRef.current = true;
         }
+        micStoppedAtRef.current = Date.now();
         recognitionRef.current = null;
         try {
           activeRec.stop();
@@ -919,17 +938,20 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   // Clean up mic, streaming & speech when closed or unmounted
   useEffect(() => {
     if (!isOpen) {
+      callIdleEndingRef.current = false;
+      clearCallIdleTimer();
       stopStreaming();
       stopListening();
       setCallPhase('idle');
       setLiveTranscript('');
       setViewMode('chat');
     }
-  }, [isOpen, stopListening, stopStreaming]);
+  }, [clearCallIdleTimer, isOpen, stopListening, stopStreaming]);
 
   useEffect(() => {
     return () => {
       clearRestartTimer();
+      clearCallIdleTimer();
       clearStreamTimer();
       try {
         streamAbortRef.current?.abort();
@@ -961,7 +983,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         // ignore
       }
     };
-  }, [clearRestartTimer, clearStreamTimer]);
+  }, [clearCallIdleTimer, clearRestartTimer, clearStreamTimer]);
 
   const speakText = useCallback(
     (msgId: string, text: string, spokenLang?: 'bn' | 'en', onFinished?: () => void) => {
@@ -969,11 +991,11 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         onFinished?.();
         return;
       }
-      unlockXonaAudioForGesture();
+      stopSpeaking();
       stopListening(true);
+      unlockXonaAudioForGesture();
       const targetLang: 'bn' | 'en' =
         spokenLang || detectXonaReplyLanguage(text, sessionReplyLang);
-      stopSpeaking();
 
       const chunks = buildXonaTtsChunks(text, targetLang);
       if (chunks.length === 0) {
@@ -1017,6 +1039,13 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         let lastFailureReason: string | undefined;
         for (let idx = 0; idx < chunks.length; idx += 1) {
           if (controller.signal.aborted || ttsSessionRef.current !== sessionToken) break;
+          if (idx === 0) {
+            const sinceMicMs = Date.now() - micStoppedAtRef.current;
+            if (sinceMicMs >= 0 && sinceMicMs < 130) {
+              await new Promise((resolve) => setTimeout(resolve, 130 - sinceMicMs));
+              if (controller.signal.aborted || ttsSessionRef.current !== sessionToken) break;
+            }
+          }
           // Keep prefetching 2 chunks ahead while current chunk plays
           if (targetLang === 'bn') {
             for (const ahead of chunks.slice(idx + 1, idx + 3)) {
@@ -1187,12 +1216,14 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           // Barge-in only when this recognition instance is still the active listener
           if (recognitionRef.current !== rec) return;
           callSilenceStreakRef.current = 0;
+          if (forCall) resetCallIdleTimerRef.current();
           stopSpeaking();
         };
 
         rec.onresult = (event: any) => {
           if (recognitionRef.current !== rec) return;
           callSilenceStreakRef.current = 0;
+          if (forCall) resetCallIdleTimerRef.current();
           stopSpeaking();
           let interim = '';
           for (let i = event.resultIndex || 0; i < (event.results?.length || 0); i++) {
@@ -1303,6 +1334,10 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   // Schedule auto-listen again cleanly after জোনা finishes speaking in Call Mode
   const maybeResumeCallListen = useCallback(() => {
     clearRestartTimer();
+    if (callIdleEndingRef.current) return;
+    if (callModeRef.current) {
+      resetCallIdleTimerRef.current();
+    }
     if (!callModeRef.current || pendingProposalRef.current) {
       if (callModeRef.current && pendingProposalRef.current) {
         setCallPhase('confirming');
@@ -1311,7 +1346,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     }
     setCallPhase('idle');
     restartTimerRef.current = window.setTimeout(() => {
-      if (callModeRef.current && !pendingProposalRef.current) {
+      if (callModeRef.current && !pendingProposalRef.current && !callIdleEndingRef.current) {
         startRecognition(true);
       }
     }, 400);
@@ -1390,26 +1425,36 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       // Prefetch upcoming chunks in parallel while current chunk fetches/plays
       prefetchAhead(q);
 
-      void playXonaSpeechWithFallback({
-        text: nextSentence,
-        lang: q.lang,
-        profileId: publicConfig.voiceProfile,
-        rate: userVoiceRate || profile.rate,
-        preferredDeviceVoice: preferredName,
-        workerUrl: publicConfig.workerUrl,
-        voices: availableVoices.length > 0 ? availableVoices : undefined,
-        signal: q.controller.signal,
-        onAudioStart: () => {
-          if (!q.cancelled && !q.controller.signal.aborted && ttsQueueRef.current === q) {
-            setSpeakingMsgId(q.msgId);
-          }
-        },
-        onMissingBnVoiceTextOnly: (reason) => {
-          if (reason && typeof console !== 'undefined') {
-            console.warn('[xona/tts] queue silent text fallback:', reason);
-          }
-        },
-      })
+      const sinceMicMs = Date.now() - micStoppedAtRef.current;
+      const focusDelayMs = sinceMicMs >= 0 && sinceMicMs < 130 ? 130 - sinceMicMs : 0;
+
+      void (focusDelayMs > 0
+        ? new Promise<void>((r) => setTimeout(r, focusDelayMs))
+        : Promise.resolve()
+      )
+        .then(() => {
+          if (q.cancelled || q.controller.signal.aborted || ttsQueueRef.current !== q) return null;
+          return playXonaSpeechWithFallback({
+            text: nextSentence,
+            lang: q.lang,
+            profileId: publicConfig.voiceProfile,
+            rate: userVoiceRate || profile.rate,
+            preferredDeviceVoice: preferredName,
+            workerUrl: publicConfig.workerUrl,
+            voices: availableVoices.length > 0 ? availableVoices : undefined,
+            signal: q.controller.signal,
+            onAudioStart: () => {
+              if (!q.cancelled && !q.controller.signal.aborted && ttsQueueRef.current === q) {
+                setSpeakingMsgId(q.msgId);
+              }
+            },
+            onMissingBnVoiceTextOnly: (reason) => {
+              if (reason && typeof console !== 'undefined') {
+                console.warn('[xona/tts] queue silent text fallback:', reason);
+              }
+            },
+          });
+        })
         .catch(() => {
           // Resume cleanly on next chunk instead of cutting off mid-reply
         })
@@ -1598,8 +1643,10 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       unlockXonaAudioForGesture();
       setVoiceError('');
       setConfirmClearOpen(false);
+      callIdleEndingRef.current = false;
       callSilenceStreakRef.current = 0;
       clearRestartTimer();
+      clearCallIdleTimer();
       stopListening(true);
       stopSpeaking();
       // Default voice toggle ON in Call Mode (and persist preference cleanly)
@@ -1608,6 +1655,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       writeXonaVoicePrefs(userId, { enabled: true, rate: userVoiceRate });
       setViewMode('call');
       callModeRef.current = true;
+      resetCallIdleTimerRef.current();
 
       if (pendingProposalRef.current) {
         setCallPhase('confirming');
@@ -1649,6 +1697,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       });
     },
     [
+      clearCallIdleTimer,
       clearRestartTimer,
       currentGuide.labelBn,
       currentGuide.labelEn,
@@ -1701,14 +1750,81 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     startCallSession(messagesRef.current.length);
   };
 
-  const handleExitCallMode = () => {
+  const handleExitCallMode = useCallback(() => {
+    callIdleEndingRef.current = false;
+    clearCallIdleTimer();
     callModeRef.current = false;
     stopListening(true);
     stopSpeaking();
     setLiveTranscript('');
     setCallPhase('idle');
     setViewMode('chat');
-  };
+  }, [clearCallIdleTimer, stopListening, stopSpeaking]);
+
+  // Arms or resets the 2.5-minute idle timer while Call Mode is active.
+  // If no speech/response arrives within 2.5 minutes, জোনা speaks a polite goodbye and returns to chat.
+  const resetCallIdleTimer = useCallback(() => {
+    clearCallIdleTimer();
+    if (!callModeRef.current || callIdleEndingRef.current) return;
+    callIdleTimerRef.current = window.setTimeout(() => {
+      callIdleTimerRef.current = null;
+      if (!callModeRef.current || callIdleEndingRef.current) return;
+      // Avoid interrupting an active reply or streaming speech
+      if (isBusyRef.current || ttsAbortRef.current || ttsQueueRef.current) {
+        resetCallIdleTimerRef.current();
+        return;
+      }
+      callIdleEndingRef.current = true;
+      stopListening(true);
+      stopSpeaking();
+      const goodbyeLang = sessionReplyLangRef.current;
+      const goodbyeText = buildCallIdleGoodbyeText(goodbyeLang);
+      const goodbyeId = `xona_idle_bye_${Date.now()}`;
+      const goodbyeMsg: XonaChatMessage = {
+        id: goodbyeId,
+        role: 'assistant',
+        text: goodbyeText,
+        timestamp: new Date().toISOString(),
+        tabId: currentGuide.id,
+        replyLang: goodbyeLang,
+      };
+      messagesRef.current = [...messagesRef.current, goodbyeMsg];
+      setMessages((prev) => [...prev, goodbyeMsg]);
+      setLastCallReply({
+        id: goodbyeId,
+        text: goodbyeText,
+        replyLang: goodbyeLang,
+        isStreaming: false,
+      });
+
+      let finished = false;
+      let safetyTimer: number | null = null;
+      const finishToChat = () => {
+        if (finished) return;
+        finished = true;
+        if (safetyTimer !== null) {
+          window.clearTimeout(safetyTimer);
+          safetyTimer = null;
+        }
+        callIdleEndingRef.current = false;
+        if (callModeRef.current) {
+          handleExitCallMode();
+        }
+      };
+
+      safetyTimer = window.setTimeout(finishToChat, 12_000);
+      if (autoSpeakRef.current) {
+        setCallPhase('speaking');
+        speakText(goodbyeId, goodbyeText, goodbyeLang, finishToChat);
+      } else {
+        window.setTimeout(finishToChat, 1200);
+      }
+    }, XONA_CALL_IDLE_TIMEOUT_MS);
+  }, [clearCallIdleTimer, currentGuide.id, handleExitCallMode, speakText, stopListening, stopSpeaking]);
+
+  useEffect(() => {
+    resetCallIdleTimerRef.current = resetCallIdleTimer;
+  }, [resetCallIdleTimer]);
 
   const buildDataSnapshot = useCallback((): XonaDataSnapshot => {
     const localAlarms =
@@ -2389,6 +2505,10 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       setIsSending(false);
       setIsStreaming(false);
 
+      callIdleEndingRef.current = false;
+      if (fromCall || callModeRef.current) {
+        resetCallIdleTimerRef.current();
+      }
       callSilenceStreakRef.current = 0;
       setVoiceError('');
       inputTextRef.current = '';
@@ -4260,6 +4380,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                         }
                         onClick={() => {
                           unlockXonaAudioForGesture();
+                          if (callModeRef.current) resetCallIdleTimerRef.current();
                           if (isListening) {
                             stopListening(true);
                             setCallPhase(pendingProposal ? 'confirming' : 'idle');

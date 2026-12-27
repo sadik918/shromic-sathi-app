@@ -62,8 +62,13 @@ const SESSION_CACHE_PREFIX = 'shromik_xona_tts_v2_';
 const SESSION_CACHE_INDEX_KEY = 'shromik_xona_tts_v2_index';
 const MAX_SESSION_CACHE_ITEMS = 12;
 const MAX_SESSION_CACHE_BYTES = 64 * 1024;
-const WORKER_TTS_TIMEOUT_MS = 3_000;
+const WORKER_TTS_TIMEOUT_MS = 2_500;
 const SERVER_TTS_TIMEOUT_MS = 20_000;
+const XONA_TTS_ADMIN_LOGS_KEY = 'shromik_xona_tts_admin_logs_v1';
+const MAX_ADMIN_TTS_LOGS = 15;
+// Valid 44-byte silent 16-bit mono WAV used strictly to unlock HTMLAudioElement inside user gesture
+const SILENT_WAV_DATA_URI =
+  'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
 
 const memoryTtsCache = new Map<string, { bytes: Uint8Array; mimeType: string }>();
 const inFlightTtsRequests = new Map<
@@ -81,32 +86,92 @@ const inFlightTtsRequests = new Map<
 >();
 let directWorkerTtsCooldownUntil = 0;
 let sharedGestureAudioCtx: AudioContext | null = null;
+let sharedGestureAudioEl: HTMLAudioElement | null = null;
+let sharedPlaybackActive = false;
+
+/** Returns the persistent gesture-unlocked audio element (if created in browser). */
+export function getUnlockedXonaAudioElement(): HTMLAudioElement | null {
+  return sharedGestureAudioEl;
+}
 
 /**
- * Unlocks Web Audio synchronously inside a user tap/click gesture so async TTS
- * fetched 1-4 seconds later still plays reliably on mobile Safari/Chrome.
+ * Unlocks BOTH HTMLAudioElement and Web Audio synchronously inside a user tap/click gesture
+ * so async TTS fetched 1-4 seconds later still plays audibly on mobile Safari/Chrome/WebView.
  */
 export function unlockXonaAudioForGesture(): void {
   if (typeof window === 'undefined') return;
+  try {
+    if (typeof Audio !== 'undefined') {
+      if (!sharedGestureAudioEl) {
+        sharedGestureAudioEl = new Audio();
+      }
+      sharedGestureAudioEl.muted = false;
+      sharedGestureAudioEl.volume = 1;
+      sharedGestureAudioEl.preload = 'auto';
+      (sharedGestureAudioEl as unknown as { playsInline?: boolean }).playsInline = true;
+      sharedGestureAudioEl.setAttribute?.('playsinline', 'true');
+      if (!sharedPlaybackActive) {
+        sharedGestureAudioEl.src = SILENT_WAV_DATA_URI;
+        const p = sharedGestureAudioEl.play?.();
+        if (p && typeof p.then === 'function') {
+          void p
+            .then(() => {
+              if (!sharedPlaybackActive && sharedGestureAudioEl) {
+                try {
+                  sharedGestureAudioEl.pause?.();
+                  if (Number.isFinite(sharedGestureAudioEl.currentTime)) {
+                    sharedGestureAudioEl.currentTime = 0;
+                  }
+                } catch {
+                  // ignore pause reset errors
+                }
+              }
+            })
+            .catch(() => {
+              // ignore gesture prime failure when restricted
+            });
+        }
+      }
+    }
+  } catch {
+    // ignore HTMLAudioElement unlock failures
+  }
+
   try {
     const AudioCtx =
       (window as unknown as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext })
         .AudioContext ||
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    if (!sharedGestureAudioCtx || sharedGestureAudioCtx.state === 'closed') {
-      sharedGestureAudioCtx = new AudioCtx();
+    if (AudioCtx) {
+      if (!sharedGestureAudioCtx || sharedGestureAudioCtx.state === 'closed') {
+        sharedGestureAudioCtx = new AudioCtx();
+      }
+      if (sharedGestureAudioCtx.state === 'suspended') {
+        void sharedGestureAudioCtx.resume().catch(() => {});
+      }
+      const buf = sharedGestureAudioCtx.createBuffer(1, 1, 22_050);
+      const src = sharedGestureAudioCtx.createBufferSource();
+      src.buffer = buf;
+      const gain = sharedGestureAudioCtx.createGain?.();
+      if (gain) {
+        gain.gain.value = 1;
+        src.connect(gain);
+        gain.connect(sharedGestureAudioCtx.destination);
+      } else {
+        src.connect(sharedGestureAudioCtx.destination);
+      }
+      src.start(0);
     }
-    if (sharedGestureAudioCtx.state === 'suspended') {
-      void sharedGestureAudioCtx.resume().catch(() => {});
-    }
-    const buf = sharedGestureAudioCtx.createBuffer(1, 1, 22_050);
-    const src = sharedGestureAudioCtx.createBufferSource();
-    src.buffer = buf;
-    src.connect(sharedGestureAudioCtx.destination);
-    src.start(0);
   } catch {
-    // ignore unlock failures on restricted browsers
+    // ignore Web Audio unlock failures on restricted browsers
+  }
+
+  try {
+    if ('speechSynthesis' in window && window.speechSynthesis?.paused) {
+      window.speechSynthesis.resume?.();
+    }
+  } catch {
+    // ignore speechSynthesis resume failures
   }
 }
 
@@ -481,24 +546,66 @@ function saveCachedAudio(
 }
 
 export interface XonaTtsAdminStatusLog {
-  stage: 'worker' | 'server';
+  stage: 'worker' | 'server' | 'playback';
   status: number | string;
   reason: string;
   at: number;
 }
 
 let lastXonaTtsAdminStatus: XonaTtsAdminStatusLog | null = null;
+let adminTtsLogBuffer: XonaTtsAdminStatusLog[] = [];
 
 export function getLastXonaTtsAdminStatus(): XonaTtsAdminStatusLog | null {
   return lastXonaTtsAdminStatus;
 }
 
-function recordXonaTtsAdminStatus(
-  stage: 'worker' | 'server',
+export function getXonaTtsAdminLogs(): XonaTtsAdminStatusLog[] {
+  if (adminTtsLogBuffer.length > 0) return [...adminTtsLogBuffer];
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(XONA_TTS_ADMIN_LOGS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          adminTtsLogBuffer = parsed
+            .filter((x) => x && typeof x.reason === 'string' && typeof x.at === 'number')
+            .slice(-MAX_ADMIN_TTS_LOGS);
+        }
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return [...adminTtsLogBuffer];
+}
+
+export function clearXonaTtsAdminLogs(): void {
+  lastXonaTtsAdminStatus = null;
+  adminTtsLogBuffer = [];
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(XONA_TTS_ADMIN_LOGS_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function recordXonaTtsAdminStatus(
+  stage: 'worker' | 'server' | 'playback',
   status: number | string,
   reason: string
 ): void {
-  lastXonaTtsAdminStatus = { stage, status, reason, at: Date.now() };
+  const entry: XonaTtsAdminStatusLog = { stage, status, reason, at: Date.now() };
+  lastXonaTtsAdminStatus = entry;
+  adminTtsLogBuffer = [...getXonaTtsAdminLogs(), entry].slice(-MAX_ADMIN_TTS_LOGS);
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(XONA_TTS_ADMIN_LOGS_KEY, JSON.stringify(adminTtsLogBuffer));
+    }
+  } catch {
+    // ignore storage errors
+  }
   if (typeof console !== 'undefined') {
     console.warn(`[xona/tts] ${stage} status:`, status, reason);
   }
@@ -1086,6 +1193,10 @@ async function playAudioViaAudioContext(
     if (ctx.state === 'suspended') {
       await ctx.resume().catch(() => {});
     }
+    if (ctx.state !== 'running') {
+      if (ownsCtx) await ctx.close().catch(() => {});
+      return { ok: false, blocked: true };
+    }
 
     const normalized = normalizePlayableAudioPayload(wavOrPcmBytes, rawMime);
     let audioBuffer: AudioBuffer | null = null;
@@ -1185,7 +1296,14 @@ async function playAudioViaAudioContext(
       source = ctx!.createBufferSource();
       source.buffer = audioBuffer;
       source.playbackRate.value = safeRate;
-      source.connect(ctx!.destination);
+      const gain = ctx!.createGain?.();
+      if (gain) {
+        gain.gain.value = 1;
+        source.connect(gain);
+        gain.connect(ctx!.destination);
+      } else {
+        source.connect(ctx!.destination);
+      }
       source.onended = () => finish(true);
       try {
         source.start(0);
@@ -1228,9 +1346,19 @@ async function playAudioBytesDetailed(
     (resolve) => {
       let objectUrl = '';
       let audio: HTMLAudioElement | null = null;
+      let usingSharedEl = false;
       let settled = false;
       let watchdogTimer: number | null = null;
       let started = false;
+      let startNotified = false;
+
+      const notifyStarted = () => {
+        started = true;
+        if (!startNotified && !settled && !opts.signal?.aborted) {
+          startNotified = true;
+          opts.onStart?.();
+        }
+      };
 
       const cleanup = () => {
         if (watchdogTimer !== null) {
@@ -1240,15 +1368,24 @@ async function playAudioBytesDetailed(
         if (opts.signal) {
           opts.signal.removeEventListener('abort', onAbort);
         }
+        if (usingSharedEl) {
+          sharedPlaybackActive = false;
+        }
         if (audio) {
           try {
             audio.onended = null;
             audio.onerror = null;
             audio.onloadedmetadata = null;
             audio.ontimeupdate = null;
-            audio.pause();
-            audio.removeAttribute('src');
-            audio.load?.();
+            audio.onplaying = null;
+            audio.pause?.();
+            if (usingSharedEl) {
+              // Preserve gesture-unlocked state on shared element while releasing blob URL
+              audio.src = SILENT_WAV_DATA_URI;
+            } else {
+              audio.removeAttribute?.('src');
+              audio.load?.();
+            }
           } catch {
             // ignore
           }
@@ -1273,9 +1410,13 @@ async function playAudioBytesDetailed(
 
       const onAbort = () => finish({ ok: false });
 
-      const scheduleWatchdog = (ms: number, resolveOkOnTimeout: boolean) => {
+      const scheduleWatchdog = (ms: number, resolveOkOnTimeout: boolean | (() => boolean)) => {
         if (watchdogTimer !== null) window.clearTimeout(watchdogTimer);
-        watchdogTimer = window.setTimeout(() => finish({ ok: resolveOkOnTimeout }), ms);
+        watchdogTimer = window.setTimeout(() => {
+          const okVal =
+            typeof resolveOkOnTimeout === 'function' ? resolveOkOnTimeout() : resolveOkOnTimeout;
+          finish({ ok: okVal });
+        }, ms);
       };
 
       try {
@@ -1284,8 +1425,25 @@ async function playAudioBytesDetailed(
         safeBytes.set(normalized.bytes);
         const blob = new Blob([safeBytes], { type: normalized.mimeType || 'audio/wav' });
         objectUrl = URL.createObjectURL(blob);
-        audio = new Audio(objectUrl);
+
+        if (sharedGestureAudioEl) {
+          audio = sharedGestureAudioEl;
+          usingSharedEl = true;
+          sharedPlaybackActive = true;
+        } else {
+          audio = new Audio();
+          sharedGestureAudioEl = audio;
+          usingSharedEl = true;
+          sharedPlaybackActive = true;
+        }
+
+        audio.muted = false;
+        audio.volume = 1;
         audio.playbackRate = safeRate;
+        audio.preload = 'auto';
+        (audio as unknown as { playsInline?: boolean }).playsInline = true;
+        audio.setAttribute?.('playsinline', 'true');
+        audio.src = objectUrl;
 
         if (opts.signal) {
           if (opts.signal.aborted) {
@@ -1297,6 +1455,9 @@ async function playAudioBytesDetailed(
 
         audio.onended = () => finish({ ok: true });
         audio.onerror = () => finish({ ok: false, formatFailed: !started });
+        audio.onplaying = () => {
+          if (!settled) notifyStarted();
+        };
         audio.onloadedmetadata = () => {
           if (!audio || settled) return;
           if (Number.isFinite(audio.duration) && audio.duration > 0) {
@@ -1304,11 +1465,14 @@ async function playAudioBytesDetailed(
               90_000,
               Math.max(2000, Math.ceil((audio.duration / safeRate) * 1000) + 2500)
             );
-            scheduleWatchdog(tightMs, started);
+            scheduleWatchdog(tightMs, () => started);
           }
         };
         audio.ontimeupdate = () => {
           if (!audio || settled) return;
+          if (audio.currentTime > 0 && !started) {
+            notifyStarted();
+          }
           if (
             Number.isFinite(audio.duration) &&
             audio.duration > 0.25 &&
@@ -1329,10 +1493,11 @@ async function playAudioBytesDetailed(
         if (playPromise && typeof playPromise.then === 'function') {
           playPromise
             .then(() => {
-              started = true;
-              if (!settled && !opts.signal?.aborted) {
-                opts.onStart?.();
+              if (audio) {
+                audio.muted = false;
+                audio.volume = 1;
               }
+              notifyStarted();
             })
             .catch((err: unknown) => {
               const name = (err as { name?: string })?.name || '';
@@ -1343,8 +1508,7 @@ async function playAudioBytesDetailed(
               }
             });
         } else {
-          started = true;
-          opts.onStart?.();
+          notifyStarted();
         }
       } catch {
         finish({ ok: false, formatFailed: true });
@@ -1366,9 +1530,13 @@ async function playAudioBytesDetailed(
       opts.onStart
     );
     if (ctxRes.ok) return { ok: true };
-    if (ctxRes.blocked || htmlResult.blocked) return { ok: false, reason: 'playback_blocked' };
+    if (ctxRes.blocked || htmlResult.blocked) {
+      recordXonaTtsAdminStatus('playback', 'blocked', 'playback_blocked');
+      return { ok: false, reason: 'playback_blocked' };
+    }
   }
 
+  recordXonaTtsAdminStatus('playback', 'error', 'playback_error');
   return { ok: false, reason: 'playback_error' };
 }
 
@@ -1401,6 +1569,8 @@ export function speakViaDeviceSynthesis(opts: SpeakSynthesisOptions): Promise<bo
     let cancelDelayTimer: number | null = null;
     let resumeKeepAliveTimer: number | null = null;
 
+    let resumeUnstickTimer: number | null = null;
+
     const cleanup = () => {
       if (watchdogTimer !== null) {
         window.clearTimeout(watchdogTimer);
@@ -1417,6 +1587,10 @@ export function speakViaDeviceSynthesis(opts: SpeakSynthesisOptions): Promise<bo
       if (resumeKeepAliveTimer !== null) {
         window.clearInterval(resumeKeepAliveTimer);
         resumeKeepAliveTimer = null;
+      }
+      if (resumeUnstickTimer !== null) {
+        window.clearTimeout(resumeUnstickTimer);
+        resumeUnstickTimer = null;
       }
       if (opts.signal) {
         opts.signal.removeEventListener('abort', onAbort);
@@ -1446,6 +1620,7 @@ export function speakViaDeviceSynthesis(opts: SpeakSynthesisOptions): Promise<bo
       utter.lang = opts.voice.lang || (opts.lang === 'bn' ? 'bn-BD' : 'en-US');
       utter.rate = clampXonaVoiceRate(opts.rate);
       utter.pitch = opts.pitch;
+      utter.volume = 1;
       activeDeviceUtterance = utter;
 
       if (opts.signal) {
@@ -1485,6 +1660,16 @@ export function speakViaDeviceSynthesis(opts: SpeakSynthesisOptions): Promise<bo
             finish(false);
           }
         }, 4500);
+
+        resumeUnstickTimer = window.setTimeout(() => {
+          try {
+            if (!settled && window.speechSynthesis.paused) {
+              window.speechSynthesis.resume();
+            }
+          } catch {
+            // ignore
+          }
+        }, 140);
 
         if (!opts.voice?.localService) {
           resumeKeepAliveTimer = window.setInterval(() => {
@@ -1573,7 +1758,7 @@ export async function playXonaSpeechWithFallback(params: {
         resolve();
       };
       window.speechSynthesis.addEventListener?.('voiceschanged', finishWait, { once: true });
-      setTimeout(finishWait, 180);
+      setTimeout(finishWait, 450);
     });
     availableVoices = window.speechSynthesis.getVoices() || [];
   }
@@ -1671,7 +1856,13 @@ export async function playXonaSpeechWithFallback(params: {
     isOnline: params.isOnline,
     bypassWorkerCooldown: params.bypassWorkerCooldown,
   });
-  if (!fetchedBn.ok && !fetchedBn.aborted && fetchedBn.reason === 'unavailable' && !params.signal?.aborted) {
+  if (
+    !fetchedBn.ok &&
+    !fetchedBn.aborted &&
+    fetchedBn.reason === 'unavailable' &&
+    fetchedBn.detailReason !== 'server_unavailable' &&
+    !params.signal?.aborted
+  ) {
     await new Promise((resolve) => setTimeout(resolve, 250));
     if (!params.signal?.aborted) {
       fetchedBn = await fetchXonaTtsAudio({

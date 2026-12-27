@@ -32,7 +32,12 @@ import {
   XONA_KNOWLEDGE_MAX_NOTE_LENGTH,
   XONA_KNOWLEDGE_UPDATED_DATE,
 } from '../utils/xonaKnowledgePack';
-import { playXonaSpeechWithFallback } from '../utils/xonaTts';
+import {
+  clearXonaTtsAdminLogs,
+  getXonaTtsAdminLogs,
+  playXonaSpeechWithFallback,
+  type XonaTtsAdminStatusLog,
+} from '../utils/xonaTts';
 import { getUnifiedIntegrationStatusMeta } from '../utils/integrationsHub';
 import { isSafeHttpsGatewayUrl } from '../utils/payverify';
 import {
@@ -104,6 +109,7 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
   const [isPreviewingVoice, setIsPreviewingVoice] = useState(false);
   const [draftApiBaseUrl, setDraftApiBaseUrl] = useState(XONA_DEFAULT_WORKER_URL);
   const [draftKnowledgeNote, setDraftKnowledgeNote] = useState('');
+  const [ttsLogs, setTtsLogs] = useState<XonaTtsAdminStatusLog[]>(() => getXonaTtsAdminLogs());
   const previewAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -405,6 +411,7 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
         },
       });
     } finally {
+      setTtsLogs(getXonaTtsAdminLogs());
       if (previewAbortRef.current === controller) {
         previewAbortRef.current = null;
         setIsPreviewingVoice(false);
@@ -598,6 +605,52 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
             <span>{isBn ? 'সংযোগ পরীক্ষা' : 'Test Connection'}</span>
           </button>
         </div>
+
+        {ttsLogs.length > 0 && (
+          <div
+            data-testid="admin-xona-tts-logs"
+            className="rounded-xl bg-amber-50/75 dark:bg-amber-950/25 border border-amber-200/80 dark:border-amber-800/60 p-3 space-y-1.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[12px] font-bold text-amber-900 dark:text-amber-200">
+                {isBn
+                  ? `সর্বশেষ ভয়েস/TTS ডায়াগনস্টিক লগ (শুধু অ্যাডমিন · ${ttsLogs.length}টি)`
+                  : `Recent Voice/TTS Diagnostic Log (Admin Only · ${ttsLogs.length})`}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTtsLogs(getXonaTtsAdminLogs())}
+                  className="text-[11px] font-bold text-amber-800 dark:text-amber-300 underline cursor-pointer"
+                >
+                  {isBn ? 'রিফ্রেশ' : 'Refresh'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearXonaTtsAdminLogs();
+                    setTtsLogs([]);
+                  }}
+                  className="text-[11px] font-bold text-rose-700 dark:text-rose-300 underline cursor-pointer"
+                >
+                  {isBn ? 'মুছুন' : 'Clear'}
+                </button>
+              </div>
+            </div>
+            <div className="space-y-1 max-h-28 overflow-y-auto text-[11.5px] font-mono text-amber-950 dark:text-amber-100">
+              {[...ttsLogs].reverse().slice(0, 5).map((entry, idx) => (
+                <div key={`${entry.at}_${idx}`} className="flex items-center justify-between gap-2">
+                  <span className="truncate">
+                    [{entry.stage}] {String(entry.status)} · {entry.reason}
+                  </span>
+                  <span className="text-[10.5px] opacity-75 shrink-0">
+                    {new Date(entry.at).toLocaleTimeString()}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Worker URL + Voice Profile Form (NO API key field) */}
