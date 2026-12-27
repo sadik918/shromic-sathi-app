@@ -49,6 +49,22 @@ export function isOvertimeDoubleRateLawQuestion(question: string): boolean {
     return false;
   }
 
+  // Multi-part questions must NEVER be hijacked by a single-topic OT shortcut.
+  // Each sub-part is evaluated individually by the multi-part router so part 1 still gets the 2x OT law answer.
+  const numberedMarkers = q.match(/(?:^|\s)[০-৯\d]+[).:\-]\s+/g);
+  if (numberedMarkers && numberedMarkers.length >= 2) return false;
+  const questionMarks = q.match(/[?？]/g);
+  if (questionMarks && questionMarks.length >= 2) {
+    const qParts = q.split(/[?？]+/).map((p) => p.trim()).filter((p) => p.length >= 4);
+    if (qParts.length >= 2) return false;
+  }
+  const hasMultipleClausesWithOtherTopics =
+    /(\n|;|।|,\s*|\s+(?:এবং|আরও|আরো|এছাড়া|এছাড়া|পাশাপাশি|and\s+also)\s+)/i.test(q) &&
+    /(বোনাস|ঈদ|ছুটি|সাবস্ক্রিপশন|প্ল্যান|ফি|দাম|মূল্য|হেল্পলাইন|রসিদ|মাতৃত্ব|গ্র্যাচুইটি|ব্যাজ|অফলাইন|bonus|eid|leave|subscription|fee|price|helpline|receipt|maternity|gratuity|badge|offline)/i.test(
+      q
+    );
+  if (hasMultipleClausesWithOtherTopics) return false;
+
   const mentionsOt = /(ওভারটাইম(?:ের)?|অভারটাইম(?:ের)?|ওটি(?:র)?|overtime|\bot\b)/.test(q);
   if (!mentionsOt) return false;
 

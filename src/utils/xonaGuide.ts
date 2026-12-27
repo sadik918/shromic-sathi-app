@@ -1022,7 +1022,7 @@ export function answerXonaFromInAppGuide(params: {
   const activeGuide = resolveActiveXonaGuide(activeTab, moreSubView, effectiveSubTabs);
 
   // Multi-part organised responder: answers EVERY part cleanly numbered (১., ২., ৩....)
-  if (allowMultiPart && question.trim().length >= 16) {
+  if (allowMultiPart && question.trim().length >= 8) {
     const parts = splitMultiPartXonaQuestion(question);
     if (parts.length >= 2) {
       const partLines: string[] = [];
@@ -2588,7 +2588,10 @@ export function splitReadySentences(
   let cursor = 0;
 
   const pushShortChunks = (rawSlice: string) => {
-    const cleaned = normalizeTextForXonaTts(rawSlice, spokenLang);
+    const cleaned =
+      spokenLang === 'bn'
+        ? formatXonaVoiceSpeechBn(rawSlice)
+        : normalizeTextForXonaTts(rawSlice, spokenLang);
     if (cleaned.length < 2) return;
     // Break overly long sentences at commas/semicolons so TTS breathes naturally
     if (cleaned.length <= 155) {
@@ -2642,7 +2645,10 @@ export function buildXonaTtsChunks(
   spokenLang: 'bn' | 'en' = 'bn',
   singleCallMaxChars = XONA_TTS_SINGLE_CALL_MAX_CHARS
 ): string[] {
-  const normalized = normalizeTextForXonaTts(String(fullText || ''), spokenLang);
+  const normalized =
+    spokenLang === 'bn'
+      ? formatXonaVoiceSpeechBn(String(fullText || ''))
+      : normalizeTextForXonaTts(String(fullText || ''), spokenLang);
   if (normalized.length < 2) return [];
   if (normalized.length <= singleCallMaxChars) return [normalized];
 
@@ -2760,11 +2766,11 @@ export function pickXonaFemaleVoice(
     return nonMale || pool[0] || null;
   };
 
-  // Honor explicit admin/device voice selection if compatible with target language
+  // Honor explicit admin/device voice selection ONLY when it strictly matches the target language
   if (preferredVoiceName) {
     const explicit = voices.find((v) => v.name === preferredVoiceName);
     if (explicit) {
-      if (!isBanglaTarget || isBanglaVoice(explicit)) {
+      if (isBanglaTarget ? isBanglaVoice(explicit) : !isBanglaVoice(explicit)) {
         return explicit;
       }
     }
@@ -2782,15 +2788,16 @@ export function pickXonaFemaleVoice(
 
   const targetPref = spokenLang === 'en' ? 'en-US' : profile.langPref;
   const langPrefix = targetPref.toLowerCase().split('-')[0];
-  const exactLangVoices = voices.filter(
+  const nonBnVoices = voices.filter((v) => !isBanglaVoice(v));
+  const exactLangVoices = nonBnVoices.filter(
     (v) => v.lang.toLowerCase() === targetPref.toLowerCase()
   );
-  const sameLangVoices = voices.filter((v) => v.lang.toLowerCase().startsWith(langPrefix));
+  const sameLangVoices = nonBnVoices.filter((v) => v.lang.toLowerCase().startsWith(langPrefix));
 
   return (
     pickBest(exactLangVoices) ||
     pickBest(sameLangVoices) ||
-    pickBest(voices) ||
+    pickBest(nonBnVoices) ||
     null
   );
 }
@@ -3650,7 +3657,7 @@ export function splitMultiPartXonaQuestion(rawQuestion: string): string[] {
 
   // 4) Comma / conjunction multi-part list ONLY when each clause carries a clear question/topic cue
   const byConj = clean
-    .split(/\s*[,،]\s*|\s+(?:এবং|আরও|আরো|এছাড়া|এছাড়া|তাছাড়া|তাছাড়া|পাশাপাশি|আর|and\s+also|also)\s+/i)
+    .split(/\s*[,،]\s*|\s+(?:এবং|আরও|আরো|এছাড়া|এছাড়া|তাছাড়া|তাছাড়া|পাশাপাশি|আর|and\s+also|also|and)\s+/i)
     .map(normalizePart)
     .filter((p) => p.length >= 6 && topicOrCueRe.test(p));
   if (byConj.length >= 2) {

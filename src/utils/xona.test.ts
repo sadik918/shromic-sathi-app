@@ -4802,3 +4802,100 @@ test('Prompt 103: 5-part question answers EVERY part numbered, user style learni
   assert.ok(ttsSrc.includes('formatXonaVoiceSpeechBn(text)'));
 });
 
+test('Prompt 104: multi-part hard route bypasses OT/smalltalk/cache shortcuts on client and server, answers all 5 parts numbered, mirrors female voice language, and cleans Bangla TTS chunks', async () => {
+  const fivePartNumbered =
+    '১) ওভারটাইম রেট কত? ২) ঈদ বোনাস কীভাবে পাই? ৩) বছরে কত ছুটি থাকে? ৪) সাবস্ক্রিপশন ফি কত? ৫) হেল্পলাইন নম্বর কী?';
+  const fivePartNatural =
+    'ওভারটাইম রেট কত? ঈদ বোনাস কীভাবে পাই? বছরে কত ছুটি থাকে? সাবস্ক্রিপশন ফি কত? হেল্পলাইন নম্বর কী?';
+  const fivePartConj =
+    'ওভারটাইম রেট কত এবং ঈদ বোনাস কীভাবে পাই আর বছরে কত ছুটি থাকে আর সাবস্ক্রিপশন ফি কত আর হেল্পলাইন নম্বর কী';
+
+  // 1. Single-topic OT shortcut MUST return null/false for ALL multi-part shapes, while staying TRUE for single OT query
+  for (const multi of [fivePartNumbered, fivePartNatural, fivePartConj]) {
+    assert.equal(isOvertimeDoubleRateLawQuestion(multi), false, `OT shortcut must NOT hijack multi-part: ${multi}`);
+    assert.equal(getHardcodedOvertimeRateAnswer(multi, 'bn'), null, `getHardcodedOvertimeRateAnswer must NOT hijack multi-part: ${multi}`);
+  }
+  assert.equal(isOvertimeDoubleRateLawQuestion('ওভারটাইম রেট কত?'), true);
+  assert.ok(getHardcodedOvertimeRateAnswer('ওভারটাইম রেট কত?', 'bn')?.includes('দ্বিগুণ'));
+
+  // 2. Server generateXonaReply returns ALL 5 numbered parts (never overtime-only)
+  const state = createXonaRuntimeState();
+  const serverFive = await generateXonaReply(state, {
+    userId: 'u_mp_104',
+    question: fivePartNumbered,
+    activeTab: 'more',
+    moreSubView: 'subscriptions',
+    lang: 'bn',
+    panelContext: {
+      activeTab: 'more',
+      moreSubView: 'subscriptions',
+      isSubscriptionSystemEnabled: true,
+      isSubscriptionFormVisible: true,
+      subscriptionPlans: [
+        { id: 'monthly', nameBn: 'মাসিক প্রো', nameEn: 'Monthly Pro', priceBDT: 100, billingDuration: '৩০ দিন', durationDays: 30 },
+        { id: 'yearly', nameBn: 'বার্ষিক প্রো', nameEn: 'Yearly Pro', priceBDT: 900, billingDuration: '৩৬৫ দিন', durationDays: 365 },
+      ],
+    },
+  });
+  assert.equal(serverFive.ok, true);
+  for (const marker of ['১.', '২.', '৩.', '৪.', '৫.']) {
+    assert.ok(serverFive.reply.includes(marker), `Server reply must include ${marker}: ${serverFive.reply}`);
+  }
+  assert.match(serverFive.reply, /দ্বিগুণ|২০৮/);
+  assert.match(serverFive.reply, /বোনাস/);
+  assert.match(serverFive.reply, /ছুটি|১৮|১১|১০/);
+  assert.match(serverFive.reply, /১০০|৯০০|টাকা|সাবস্ক্রিপশন/);
+  assert.match(serverFive.reply, /১৬৩৫৭/);
+
+  // 3. Natural conjunction-separated 5-part question also resolves all 5 parts
+  assert.equal(splitMultiPartXonaQuestion(fivePartConj).length, 5);
+  const conjAns = answerXonaFromInAppGuide({
+    question: fivePartConj,
+    activeTab: 'dashboard',
+    lang: 'bn',
+  });
+  assert.equal(conjAns.answeredPartsCount, 5);
+  for (const marker of ['১.', '২.', '৩.', '৪.', '৫.']) {
+    assert.ok(conjAns.reply.includes(marker), `Conjunction reply must include ${marker}`);
+  }
+
+  // 4. Widget source hard-routes multi-part BEFORE OT shortcut, follow-up, demo tour, and guide cache
+  const widgetSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/XonaAssistantWidget.tsx'), 'utf8');
+  const mpIdx = widgetSrc.indexOf('const isMultiPartQuestion = questionParts.length >= 2;');
+  const otIdx = widgetSrc.indexOf('const hardcodedOtReply = getHardcodedOvertimeRateAnswer');
+  assert.ok(mpIdx > 0 && otIdx > mpIdx, 'isMultiPartQuestion must be evaluated BEFORE hardcoded OT shortcut');
+  assert.ok(widgetSrc.includes("getHardcodedOvertimeRateAnswer(\n        isMultiPartQuestion ? '' : question,"), 'OT shortcut must be bypassed when isMultiPartQuestion is true');
+  assert.ok(widgetSrc.includes('isMultiPartQuestion ||\n        isXonaGuideQuestion(question)'), 'Multi-part questions must hard-route into guide responder');
+  assert.ok(widgetSrc.includes('isMultiPartQuestion ? null : readXonaGuideCache(guideCacheKey)'), 'Multi-part questions must bypass stale single-topic guide cache');
+  assert.ok(widgetSrc.includes("targetLang === 'en' ? 'warm_female_en' : publicConfig.voiceProfile"), 'TTS must mirror user language with soft female profile');
+
+  // 5. Strict female voice language mirroring (even when admin preferred voice is opposite language)
+  const mixedVoices = [
+    { name: 'Google Bangla Female', lang: 'bn-BD', localService: false, default: false, voiceURI: 'bn-bd-f' },
+    { name: 'Samantha Female', lang: 'en-US', localService: true, default: false, voiceURI: 'en-us-f' },
+    { name: 'David Male', lang: 'en-US', localService: true, default: false, voiceURI: 'en-us-m' },
+  ] as SpeechSynthesisVoice[];
+  assert.equal(
+    pickXonaFemaleVoice(mixedVoices, 'soft_female_bn', 'en', 'Google Bangla Female')?.name,
+    'Samantha Female',
+    'English speech MUST pick soft female English voice even when admin prefers a Bangla voice'
+  );
+  assert.equal(
+    pickXonaFemaleVoice(mixedVoices, 'warm_female_en', 'bn', 'Samantha Female')?.name,
+    'Google Bangla Female',
+    'Bangla speech MUST pick soft female Bangla voice even when admin prefers an English voice'
+  );
+
+  // 6. Chunked Bangla TTS output contains zero TrxID/English codes/raw digits/symbols (including slash dates)
+  const dirtyBn =
+    'TrxID ZX991 যাচাই হয়েছে! আজ 25/12/2026 তারিখে আপনার OT আয় ৳64.42 টাকা। আরও জানতে চাইলে বলুন।';
+  const bnChunks = buildXonaTtsChunks(dirtyBn, 'bn');
+  assert.ok(bnChunks.length >= 1);
+  const joinedChunks = bnChunks.join(' ');
+  assert.ok(joinedChunks.includes('লেনদেন নম্বর'));
+  assert.ok(joinedChunks.includes('পঁচিশ ডিসেম্বর দুই হাজার ছাব্বিশ'), `Slash date must be spelled cleanly: ${joinedChunks}`);
+  assert.ok(joinedChunks.includes('চৌষট্টি টাকা বিয়াল্লিশ পয়সা'));
+  assert.ok(!/[A-Za-z0-9০-৯৳%×÷=+/*#\-→]/.test(joinedChunks), `Bangla TTS chunks must be pure Bangla words: ${joinedChunks}`);
+});
+
+

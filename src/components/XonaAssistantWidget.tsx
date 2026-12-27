@@ -1089,10 +1089,12 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             }
           }
           try {
+            const effectiveProfileId =
+              targetLang === 'en' ? 'warm_female_en' : publicConfig.voiceProfile;
             const playRes = await playXonaSpeechWithFallback({
               text: chunks[idx],
               lang: targetLang,
-              profileId: publicConfig.voiceProfile,
+              profileId: effectiveProfileId,
               rate: userVoiceRate || profile.rate,
               preferredDeviceVoice: preferredName,
               workerUrl: publicConfig.workerUrl,
@@ -1637,10 +1639,12 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       )
         .then(() => {
           if (q.cancelled || q.controller.signal.aborted || ttsQueueRef.current !== q) return null;
+          const effectiveProfileId =
+            q.lang === 'en' ? 'warm_female_en' : publicConfig.voiceProfile;
           return playXonaSpeechWithFallback({
             text: nextSentence,
             lang: q.lang,
-            profileId: publicConfig.voiceProfile,
+            profileId: effectiveProfileId,
             rate: userVoiceRate || profile.rate,
             preferredDeviceVoice: preferredName,
             workerUrl: publicConfig.workerUrl,
@@ -2862,10 +2866,16 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         }
       }
 
-      // RULE 0 (ABSOLUTE HIGHEST PRIORITY — BEFORE follow-up, guide intent, cache, or tab cards):
-      // Any OT law/rate/multiplier question (ওভারটাইম + হার/গুণ/আইন/rate) returns the verified double (2x)
-      // rate Bangla/English answer immediately with NO generic guide card and NO demoTourTabId.
-      const hardcodedOtReply = getHardcodedOvertimeRateAnswer(question, replyLang);
+      // MULTI-PART HARD ROUTE: detect multi-part BEFORE any single-topic shortcut (OT law, follow-up, cache)
+      const questionParts = splitMultiPartXonaQuestion(question);
+      const isMultiPartQuestion = questionParts.length >= 2;
+
+      // RULE 0 (HIGHEST PRIORITY for SINGLE-TOPIC queries only — bypassed when >1 question is asked):
+      // Any single OT law/rate/multiplier question returns the verified double (2x) rate answer immediately.
+      const hardcodedOtReply = getHardcodedOvertimeRateAnswer(
+        isMultiPartQuestion ? '' : question,
+        replyLang
+      );
       if (hardcodedOtReply) {
         setPendingClarification(null);
         setPendingProposal(null);
@@ -2895,6 +2905,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       // Lightweight session follow-up context ("আরও বলো", "উদাহরণ দাও", "তারপর?")
       const isDirectLawOrKnowledge = isXonaGeneralKnowledgeQuestion(question);
       const isFollowUp =
+        !isMultiPartQuestion &&
         !isDirectLawOrKnowledge &&
         /(আরও\s*বল|আরেকটু\s*বল|উদাহরণ\s*দাও|উদাহরণ|তারপর\??|tell\s*me\s*more|example\s*please)/i.test(
           question
@@ -2915,9 +2926,11 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         return;
       }
 
-      // RULE 1 (HIGHEST PRIORITY): GUIDE / HOW-TO / GENERAL LAW-RULE questions ALWAYS return built-in pack answers (never entry card, never personal data deflect).
+      // RULE 1 (HIGHEST PRIORITY): MULTI-PART / GUIDE / HOW-TO / GENERAL LAW-RULE questions ALWAYS return grounded answers (never entry card, never single-topic hijack).
       const isGuideIntent =
-        isXonaGuideQuestion(question) || isXonaGeneralKnowledgeQuestion(question);
+        isMultiPartQuestion ||
+        isXonaGuideQuestion(question) ||
+        isXonaGeneralKnowledgeQuestion(question);
       if (isGuideIntent) {
         setPendingClarification(null);
         setPendingProposal(null);
@@ -2936,27 +2949,30 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           userStyle: learnedUserStyle,
         });
         const isDirectLawQuestion = isXonaGeneralKnowledgeQuestion(question);
-        const isOtLawDoubleRate = isOvertimeDoubleRateLawQuestion(question);
-        const guideNavTarget = !guideAns.isUnknown
-          ? isOtLawDoubleRate
-            ? {
-                tab: 'more' as const,
-                sub: 'calculator' as const,
-                labelBn: 'ক্যালকুলেটর খুলুন',
-                labelEn: 'Open Calculator',
-              }
-            : resolveGuideNavTarget(guideAns.matchedTabId)
-          : undefined;
-        const effectiveDemoTourTabId = isDirectLawQuestion
-          ? undefined
-          : guideAns.matchedTabId || currentGuide.id;
+        const isOtLawDoubleRate =
+          !isMultiPartQuestion && isOvertimeDoubleRateLawQuestion(question);
+        const guideNavTarget =
+          !guideAns.isUnknown && !isMultiPartQuestion
+            ? isOtLawDoubleRate
+              ? {
+                  tab: 'more' as const,
+                  sub: 'calculator' as const,
+                  labelBn: 'ক্যালকুলেটর খুলুন',
+                  labelEn: 'Open Calculator',
+                }
+              : resolveGuideNavTarget(guideAns.matchedTabId)
+            : undefined;
+        const effectiveDemoTourTabId =
+          isDirectLawQuestion || isMultiPartQuestion
+            ? undefined
+            : guideAns.matchedTabId || currentGuide.id;
         const noteSig = effectiveAdminNote ? `n${effectiveAdminNote.length}_${effectiveAdminNote.slice(0, 16)}` : 'n0';
         const subPriceSig =
           currentGuide.id === 'subscriptions' || /(সাবস্ক্রিপশন|প্ল্যান|দাম|কত|price|sub|plan)/i.test(question)
             ? `s${panelContext.isSubscriptionSystemEnabled ? '1' : '0'}_${panelContext.isSubscriptionFormVisible ? '1' : '0'}_${(panelContext.subscriptionPlans || []).map((p) => `${p.id}:${p.monthlyPriceBdt ?? p.priceBDT}:${p.yearlyPriceBdt ?? 0}`).join(',')}`
             : 's0';
         const guideCacheKey = `${replyLang}::${publicConfig.knowledgeVersion || XONA_KNOWLEDGE_VERSION}::${noteSig}::${subPriceSig}::${currentGuide.id}::${normalizeCacheQuestion(question)}`;
-        const cachedGuide = readXonaGuideCache(guideCacheKey);
+        const cachedGuide = isMultiPartQuestion ? null : readXonaGuideCache(guideCacheKey);
 
         if (cachedGuide) {
           if (guideAns.matchedTabId) lastTopicTabRef.current = guideAns.matchedTabId;

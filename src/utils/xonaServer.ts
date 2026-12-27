@@ -42,6 +42,7 @@ import {
   normalizeTextForXonaTts,
   sanitizeXonaErrorForUser,
   sanitizeXonaWorkerReply,
+  splitMultiPartXonaQuestion,
   type XonaActiveSubTabs,
   type XonaAdminStatus,
   type XonaConversationTurn,
@@ -507,10 +508,13 @@ export async function generateXonaReply(
   retryableError?: boolean;
 }> {
   const inputType: XonaInputType = input.inputType === 'voice' ? 'voice' : 'chat';
-  const hardcodedOtReply = getHardcodedOvertimeRateAnswer(
-    input.question,
-    input.lang === 'en' ? 'en' : 'bn'
-  );
+  const isMultiPartQuestion = splitMultiPartXonaQuestion(input.question).length >= 2;
+  const hardcodedOtReply = isMultiPartQuestion
+    ? null
+    : getHardcodedOvertimeRateAnswer(
+        input.question,
+        input.lang === 'en' ? 'en' : 'bn'
+      );
   if (hardcodedOtReply) {
     recordXonaUsageEvent(state, {
       id: input.eventId,
@@ -531,15 +535,17 @@ export async function generateXonaReply(
     };
   }
 
-  const naturalSmallTalk = buildXonaNaturalConversationReply({
-    message: input.question,
-    history: Array.isArray(input.history) ? input.history : [],
-    activeTab: input.activeTab,
-    moreSubView: input.moreSubView,
-    subTabs: input.subTabs,
-    panelContext: input.panelContext,
-    replyLang: input.lang,
-  });
+  const naturalSmallTalk = isMultiPartQuestion
+    ? null
+    : buildXonaNaturalConversationReply({
+        message: input.question,
+        history: Array.isArray(input.history) ? input.history : [],
+        activeTab: input.activeTab,
+        moreSubView: input.moreSubView,
+        subTabs: input.subTabs,
+        panelContext: input.panelContext,
+        replyLang: input.lang,
+      });
   if (naturalSmallTalk?.handled && naturalSmallTalk.category === 'smalltalk') {
     recordXonaUsageEvent(state, {
       id: input.eventId,
