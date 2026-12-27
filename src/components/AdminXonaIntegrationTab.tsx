@@ -36,6 +36,8 @@ import {
   clearXonaTtsAdminLogs,
   getXonaTtsAdminLogs,
   playXonaSpeechWithFallback,
+  recordXonaTtsAdminStatus,
+  unlockXonaAudioForGesture,
   type XonaTtsAdminStatusLog,
 } from '../utils/xonaTts';
 import { getUnifiedIntegrationStatusMeta } from '../utils/integrationsHub';
@@ -110,6 +112,7 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
   const [draftApiBaseUrl, setDraftApiBaseUrl] = useState(XONA_DEFAULT_WORKER_URL);
   const [draftKnowledgeNote, setDraftKnowledgeNote] = useState('');
   const [ttsLogs, setTtsLogs] = useState<XonaTtsAdminStatusLog[]>(() => getXonaTtsAdminLogs());
+  const [voiceTestStatus, setVoiceTestStatus] = useState<{ ok: boolean; label: string } | null>(null);
   const previewAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -377,6 +380,8 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
       return;
     }
 
+    unlockXonaAudioForGesture();
+    setVoiceTestStatus(null);
     const voices =
       availableVoices.length > 0
         ? availableVoices
@@ -396,20 +401,49 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
     setIsPreviewingVoice(true);
 
     try {
-      await playXonaSpeechWithFallback({
+      const res = await playXonaSpeechWithFallback({
         text: sample,
         lang: spokenLang,
         profileId: draftVoice,
         rate: spokenLang === 'bn' ? 0.95 : profile.rate,
         preferredDeviceVoice: draftDeviceVoice || undefined,
         workerUrl: draftApiBaseUrl || status.apiBaseUrl,
-        voices,
+        voices: voices.length > 0 ? voices : undefined,
         signal: controller.signal,
         bypassWorkerCooldown: true,
         onMissingBnVoiceTextOnly: (reason) => {
           showError(buildXonaTtsFailureNote(reason, isBn ? 'bn' : 'en'));
         },
       });
+      if (!res.aborted) {
+        recordXonaTtsAdminStatus(
+          'playback',
+          res.ok ? res.used : 'failed',
+          res.ok ? `admin_test_${res.used}` : res.reason || 'admin_test_failed'
+        );
+        const sourceLabelBn: Record<string, string> = {
+          worker: 'Worker TTS অডিও',
+          server_gemini: 'Server Gemini TTS অডিও',
+          cache: 'ক্যাশড অডিও',
+          device_bn: 'ডিভাইস বাংলা ভয়েস',
+          device_en: 'ডিভাইস ইংরেজি ভয়েস',
+        };
+        setVoiceTestStatus(
+          res.ok
+            ? {
+                ok: true,
+                label: isBn
+                  ? `ভয়েস টেস্ট সফল (${sourceLabelBn[res.used] || res.used})।`
+                  : `Voice test played (${res.used}).`,
+              }
+            : {
+                ok: false,
+                label: isBn
+                  ? `ভয়েস প্লে ব্যর্থ (${res.reason || 'text_only'})।`
+                  : `Voice test failed (${res.reason || 'text_only'}).`,
+              }
+        );
+      }
     } finally {
       setTtsLogs(getXonaTtsAdminLogs());
       if (previewAbortRef.current === controller) {
@@ -589,21 +623,57 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
         </div>
 
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-200/70 dark:border-slate-800">
-          <div className="text-[13px] text-slate-700 dark:text-slate-300">
-            <span className="font-semibold">
+          <div className="text-[13px] text-slate-700 dark:text-slate-300 space-y-1">
+            <span className="font-semibold block">
               {isBn ? status.lastTestMessageBn : status.lastTestMessageEn}
             </span>
+            {voiceTestStatus && (
+              <span
+                data-testid="xona-admin-voice-test-result"
+                className={`inline-block text-[12px] font-bold px-2.5 py-0.5 rounded-lg border ${
+                  voiceTestStatus.ok
+                    ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
+                    : 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                }`}
+              >
+                {voiceTestStatus.label}
+              </span>
+            )}
           </div>
-          <button
-            type="button"
-            data-testid="xona-test-btn"
-            disabled={isTesting || readOnly}
-            onClick={handleTestConnection}
-            className="min-h-[42px] px-4 rounded-xl bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 text-white text-sm font-bold inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer disabled:opacity-60"
-          >
-            <RefreshCw className={`w-4 h-4 ${isTesting ? 'animate-spin' : ''}`} />
-            <span>{isBn ? 'সংযোগ পরীক্ষা' : 'Test Connection'}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="xona-admin-voice-test-btn"
+              onClick={handlePreviewVoice}
+              className={`min-h-[42px] px-3.5 rounded-xl border text-sm font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                isPreviewingVoice
+                  ? 'border-rose-300 dark:border-rose-700 bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-200'
+                  : 'border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300'
+              }`}
+            >
+              {isPreviewingVoice ? (
+                <>
+                  <Square className="w-3.5 h-3.5 fill-current" />
+                  <span>{isBn ? 'থামান' : 'Stop'}</span>
+                </>
+              ) : (
+                <>
+                  <Volume2 className="w-4 h-4" />
+                  <span>{isBn ? 'ভয়েস টেস্ট' : 'Test Voice'}</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              data-testid="xona-test-btn"
+              disabled={isTesting || readOnly}
+              onClick={handleTestConnection}
+              className="min-h-[42px] px-4 rounded-xl bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 text-white text-sm font-bold inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw className={`w-4 h-4 ${isTesting ? 'animate-spin' : ''}`} />
+              <span>{isBn ? 'সংযোগ পরীক্ষা' : 'Test Connection'}</span>
+            </button>
+          </div>
         </div>
 
         {ttsLogs.length > 0 && (

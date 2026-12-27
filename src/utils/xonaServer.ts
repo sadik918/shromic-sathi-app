@@ -41,6 +41,7 @@ import {
   isXonaDetailedRequest,
   normalizeTextForXonaTts,
   sanitizeXonaErrorForUser,
+  sanitizeXonaWorkerReply,
   type XonaActiveSubTabs,
   type XonaAdminStatus,
   type XonaConversationTurn,
@@ -747,6 +748,7 @@ export async function generateXonaReply(
               buildXonaBanglaFallback(input.question, input.activeTab, input.moreSubView);
           }
 
+          finalReply = sanitizeXonaWorkerReply(finalReply, input.lang);
           finalReply = coerceShortXonaReply(finalReply, detailed);
 
           state.dailyWorkerCounts[userKey] = usedToday + 1;

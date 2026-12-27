@@ -97,6 +97,7 @@ import {
   resolveActiveXonaGuide,
   resolveGuideNavTarget,
   sanitizeXonaErrorForUser,
+  sanitizeXonaWorkerReply,
   buildXonaTtsChunks,
   splitReadySentences,
   writeXonaHiddenPreference,
@@ -1404,15 +1405,16 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         return;
       }
 
-      unlockXonaAudioForGesture();
       stopListening(true);
 
-      const availableVoices =
-        voicesRef.current.length > 0
-          ? voicesRef.current
-          : typeof window !== 'undefined' && 'speechSynthesis' in window
+      const liveVoices =
+        typeof window !== 'undefined' && 'speechSynthesis' in window
           ? window.speechSynthesis.getVoices() || []
           : [];
+      if (liveVoices.length > 0 && voicesRef.current.length === 0) {
+        voicesRef.current = liveVoices;
+      }
+      const availableVoices = liveVoices.length > 0 ? liveVoices : voicesRef.current;
       const profile =
         XONA_VOICE_OPTIONS.find((v) => v.id === publicConfig.voiceProfile) ||
         XONA_VOICE_OPTIONS[0];
@@ -1478,7 +1480,6 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     (msgId: string, spokenLang: 'bn' | 'en', fromCall: boolean) => {
       stopSpeaking();
       if (!autoSpeakRef.current) return null;
-      unlockXonaAudioForGesture();
       stopListening(true);
       const queue = {
         msgId,
@@ -2463,6 +2464,9 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       opts?: { fromCall?: boolean; skipUserEcho?: boolean; queuedId?: string }
     ) => {
       const fromCall = Boolean(opts?.fromCall || callModeRef.current);
+      if (inputType === 'chat' && !opts?.queuedId) {
+        unlockXonaAudioForGesture();
+      }
       const question = rawQuestion.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
       if (!question) return;
 
@@ -3293,7 +3297,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       });
 
       const ensureBanglaReply = async (rawCandidate: string): Promise<string> => {
-        let out = rawCandidate.trim();
+        let out = sanitizeXonaWorkerReply(rawCandidate.trim(), replyLang);
         if (isEnglishReplyToBanglaInput(out, replyLang)) {
           let regenerated = '';
           try {
@@ -3321,7 +3325,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
             if (regenResp.ok) {
               const rj = (await regenResp.json().catch(() => ({}))) as { reply?: string };
               if (typeof rj.reply === 'string' && rj.reply.trim()) {
-                const cand = rj.reply.trim();
+                const cand = sanitizeXonaWorkerReply(rj.reply.trim(), 'bn');
                 if (!isRawXonaTechError(cand) && (hasBengaliScript(cand) || !isEnglishReplyToBanglaInput(cand, 'bn'))) {
                   regenerated = cand;
                 }
@@ -3332,7 +3336,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           }
           out = regenerated || buildXonaBanglaFallback(question, activeTab, moreSubView);
         }
-        return coerceShortXonaReply(out, detailed);
+        return coerceShortXonaReply(sanitizeXonaWorkerReply(out, replyLang), detailed);
       };
 
       const tryConsumeLiveStream = async (resp: Response): Promise<string | null> => {

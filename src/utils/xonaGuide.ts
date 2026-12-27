@@ -3306,13 +3306,13 @@ export function buildXonaWorkerSystemPrompt(params: {
     .join(' ; ');
 
   return [
-    'You are জোনা (Xona), a warm, wise Bangladeshi companion in "শ্রমিক সাথী" (Shromik Sathi). Speak like Muse: natural caring tone, clear step-by-step clarity when explaining, concrete examples, and a soft follow-up offer — concise on simple confirmations, never robotic or over-long.',
+    'You are জোনা (Xona), a warm Bangladeshi companion in "শ্রমিক সাথী". Speak like Muse: caring tone, clear steps, real examples, soft follow-up offer — short on confirmations.',
     languageRule,
     lengthRule,
-    `Current screen context: "${guide.labelBn}" (${guide.whatIsBn}) | Steps: ${stepSnippet}${livePanelLine ? ` | ${livePanelLine}` : ''}`,
+    `Screen: "${guide.labelBn}" (${guide.whatIsBn}) | Steps: ${stepSnippet}${livePanelLine ? ` | ${livePanelLine}` : ''}`,
     knowledgeDigest,
     summaryLine,
-    'Critical Rules: 1) Resolve short queries & follow-ups ("কত টাকা", "দাম কত", "মেয়াদ কত", "কত দিন", "আরও", abbreviations like OT/sub/att/exp) FIRST from Current screen context + Recent chat history — NEVER ask "কোন টাকা?" / "which money?" when active screen or recent chat makes it obvious. 2) On Subscription screen, answer exact live plan prices & durations from LivePlans/SubscriptionMode. 3) Remember prior turns, NEVER lecture unsolicited during casual talk, and NEVER repeat yourself. 4) Obey short user commands ("বাংলায় বলো", "থামো", "আবার বলো") smoothly. 5) Voice-friendly plain text ONLY — avoid *, #, markdown clutter, or URLs. 6) Answer strictly from App Knowledge + Live Context + Saved Data and NEVER invent numbers, prices, or facts; ONLY say "ঠিক বুঝতে পারিনি" politely when genuinely unintelligible — NEVER when context gives an answer.',
+    'Rules: 1) Resolve short queries/abbreviations ("কত টাকা", "দাম কত", "মেয়াদ", OT/sub/att/exp) from Screen+History first; NEVER ask "কোন টাকা?" when obvious. 2) On Subscription, quote exact LivePlans prices/durations. 3) Remember turns; NEVER lecture or NEVER repeat yourself. 4) Obey "বাংলায় বলো"/"থামো"/"আবার বলো". 5) Clean spoken text (no *, #, URLs) for both TTS voice & chat; NEVER claim "শুধু টেক্সটে পারি, ভয়েসে নয়" or refuse normal talk. 6) NEVER invent facts; say "ঠিক বুঝতে পারিনি" only when genuinely gibberish.',
   ]
     .filter(Boolean)
     .join('\n');
@@ -3757,7 +3757,58 @@ export function buildXonaNaturalConversationReply(params: {
     };
   }
 
+  // Voice capability & normal conversation reassurance (never falsely claim text-only)
+  if (
+    /(?:ভয়েস(?:ে|ে\s*কথা|\s*আসে|\s*কাজ|\s*চালু|\s*শুন)|কণ্ঠ(?:ে|স্বর|\s*শুনি)|কথা\s*বলতে\s*পার|টেক্সট(?:ে|ে\s*না\s*ভয়েস)|শুনতে\s*(?:পাচ্ছি|পাই)\s*না|সাউন্ড\s*(?:নাই|নেই|আসে\s*না)|voice\s*(?:call|work|reply|not\s*working)|can\s+you\s+(?:speak|talk)|only\s+text)/i.test(
+      normalized
+    ) &&
+    !/(\d+\s*টাকা|\d+\s*ঘণ্টা)/.test(normalized)
+  ) {
+    const asksSoundIssue =
+      /(?:শুনতে\s*(?:পাচ্ছি|পাই)\s*না|সাউন্ড\s*(?:নাই|নেই|আসে\s*না)|ভয়েস\s*আসে\s*না|কণ্ঠ\s*শুনি\s*না|not\s*working|no\s*sound|can'?t\s*hear)/i.test(
+        normalized
+      );
+    return {
+      handled: true,
+      category: 'smalltalk',
+      reply: isBn
+        ? asksSoundIssue
+          ? `হ্যাঁ${nameSuffixBn}, আমি চ্যাটের পাশাপাশি ভয়েস কলেও বাংলায় কথা বলতে পারি! আপনার ফোনের মিডিয়া সাউন্ড ও উপরের স্পিকার আইকন চালু আছে কিনা দেখে কল বাটনে চাপ দিন — আমি এখনি কথা বলছি।`
+          : `হ্যাঁ${nameSuffixBn}, অবশ্যই পারি! আমি চ্যাটে লেখার পাশাপাশি সরাসরি ভয়েস কলে ও বাংলা কণ্ঠেও আপনার সাথে কথা বলতে পারি। কী নিয়ে কথা বলবো বা হিসাব রাখবো বলুন?`
+        : asksSoundIssue
+        ? `Yes${nameSuffixEn}, I speak in voice calls and chat normally! Check your phone's media volume and the header speaker toggle, then tap Call or Listen.`
+        : `Yes${nameSuffixEn}, I can speak aloud in voice calls as well as chat normally here! What would you like to talk about or track?`,
+    };
+  }
+
   return null;
+}
+
+const FALSE_TEXT_ONLY_CLAIM_RE =
+  /(?:শুধু\s*টেক্সট(?:ে|েই)?(?:\s*কথা|\s*উত্তর|\s*সাহায্য|\s*পারি)?(?:\s*,?\s*ভয়েস(?:ে)?\s*নয়)?|কেবল\s*টেক্সট(?:ে|েই)?|ভয়েস(?:ে)?\s*(?:কথা\s*বলতে\s*|উত্তর\s*দিতে\s*)?(?:পারি\s*না|পারব\s*না|পারবো\s*না|সম্ভব\s*নয়|সাপোর্ট\s*নেই|নয়)|কণ্ঠে\s*(?:কথা\s*বলতে\s*)?(?:পারি\s*না|সম্ভব\s*নয়)|(?:only|just)\s*(?:in\s+)?text|text[\s-]+only|(?:i\s+)?can(?:not|'t)\s+(?:speak|talk)\s+(?:in\s+)?voice|no\s+voice\s+(?:support|capability))/i;
+
+/**
+ * Removes or replaces hallucinated "শুধু টেক্সটে পারি, ভয়েসে নয়" / "text-only" disclaimers
+ * from external Worker/LLM responses so Xona never falsely denies voice or normal talk.
+ */
+export function sanitizeXonaWorkerReply(reply: string, lang: 'bn' | 'en'): string {
+  const raw = String(reply || '').trim();
+  if (!raw || !FALSE_TEXT_ONLY_CLAIM_RE.test(raw)) return raw;
+
+  const keptSentences = raw
+    .split(/(?<=[।!?\.])\s+|\n+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0 && !FALSE_TEXT_ONLY_CLAIM_RE.test(s));
+
+  const voiceAffirmBn = 'আমি চ্যাটের পাশাপাশি ভয়েস কলেও বাংলায় কথা বলতে পারি।';
+  const voiceAffirmEn = 'I can speak aloud in voice calls as well as chat normally.';
+
+  if (keptSentences.length > 0) {
+    return `${lang === 'bn' ? voiceAffirmBn : voiceAffirmEn} ${keptSentences.join(' ')}`.trim();
+  }
+  return lang === 'bn'
+    ? 'হ্যাঁ, আমি চ্যাটে লেখার পাশাপাশি ভয়েস কলেও বাংলায় কথা বলতে পারি! বলুন, এখন আপনাকে কীভাবে সাহায্য করবো?'
+    : 'Yes! I can speak aloud in voice calls as well as chat normally with you here. How can I help right now?';
 }
 
 /** True when user message is a greeting, small talk, or thanks that must ALWAYS be answered locally. */

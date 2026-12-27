@@ -3764,6 +3764,264 @@ test('Prompt 98: Call Mode unlocks audio element with muted=false & volume=1, pl
   assert.ok(adminSrc.includes('data-testid="admin-xona-tts-logs"') && adminSrc.includes('getXonaTtsAdminLogs'));
 });
 
+test('Prompt 99: root voice playback fix (no silent-WAV race, Audio.load + ghost-ended AudioContext fallback, native bn synth, Admin Voice Test button/log, zero false text-only claim)', async () => {
+  const {
+    clearXonaTtsAdminLogs,
+    clearXonaTtsCaches,
+    getXonaTtsAdminLogs,
+    playAudioBytesInBrowser,
+    playXonaSpeechWithFallback,
+    resetXonaAudioPlaybackForTest,
+    unlockXonaAudioForGesture,
+  } = await import('./xonaTts');
+  const {
+    buildXonaNaturalConversationReply,
+    buildXonaWorkerSystemPrompt,
+    sanitizeXonaWorkerReply,
+  } = await import('./xonaGuide');
+
+  resetXonaAudioPlaybackForTest();
+  clearXonaTtsCaches();
+  clearXonaTtsAdminLogs();
+
+  const origWindow = (globalThis as { window?: unknown }).window;
+  const origAudio = (globalThis as { Audio?: unknown }).Audio;
+  const origUrl = (globalThis as { URL?: unknown }).URL;
+  const origUtterance = (globalThis as { SpeechSynthesisUtterance?: unknown }).SpeechSynthesisUtterance;
+  try {
+    let loadCalls = 0;
+    let pauseCalls = 0;
+    let silentPlays = 0;
+    let ctxStarts = 0;
+    const primedUtters: Array<{ text: string; volume: number; lang: string }> = [];
+    const spokenUtters: Array<{ text: string; volume: number; lang: string; voice: unknown }> = [];
+
+    class GhostEndedAudio {
+      muted = false;
+      volume = 1;
+      playbackRate = 1;
+      preload = '';
+      playsInline = false;
+      duration = 0.0001;
+      currentTime = 0;
+      private _src = '';
+      onended: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onloadedmetadata: (() => void) | null = null;
+      ontimeupdate: (() => void) | null = null;
+      onplaying: (() => void) | null = null;
+      setAttribute() {}
+      set src(val: string) {
+        this._src = val;
+      }
+      get src(): string {
+        return this._src;
+      }
+      pause() {
+        pauseCalls += 1;
+      }
+      load() {
+        loadCalls += 1;
+      }
+      removeAttribute() {}
+      play() {
+        if (this._src.startsWith('data:audio/wav')) {
+          silentPlays += 1;
+          return Promise.resolve();
+        }
+        // Simulate mobile <audio> firing instant 0ms ghost onended for >2KB WAV
+        queueMicrotask(() => {
+          this.onended?.();
+        });
+        return Promise.resolve();
+      }
+    }
+
+    class FakeAudioContext {
+      state: 'suspended' | 'running' | 'closed' = 'suspended';
+      destination = {};
+      async resume() {
+        this.state = 'running';
+      }
+      async close() {
+        this.state = 'closed';
+      }
+      createGain() {
+        return {
+          gain: { value: 0 },
+          connect() {},
+        };
+      }
+      createBuffer(channels: number, length: number, sampleRate: number) {
+        return {
+          duration: Math.max(0.1, length / sampleRate),
+          length,
+          getChannelData: () => new Float32Array(length),
+          numberOfChannels: channels,
+        };
+      }
+      createBufferSource() {
+        const node = {
+          buffer: null as unknown,
+          playbackRate: { value: 1 },
+          onended: null as (() => void) | null,
+          connect() {},
+          stop() {},
+          start() {
+            ctxStarts += 1;
+            queueMicrotask(() => node.onended?.());
+          },
+        };
+        return node;
+      }
+      async decodeAudioData() {
+        return { duration: 1.2, length: 24000, getChannelData: () => new Float32Array(24000) };
+      }
+    }
+
+    class FakeUtterance {
+      text: string;
+      voice: unknown = null;
+      lang = '';
+      rate = 1;
+      pitch = 1;
+      volume = 1;
+      onstart: (() => void) | null = null;
+      onend: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(t: string) {
+        this.text = t;
+      }
+    }
+
+    const fakeWin = {
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+      AudioContext: FakeAudioContext,
+      speechSynthesis: {
+        speaking: false,
+        pending: false,
+        paused: false,
+        resume() {},
+        cancel() {},
+        getVoices: () => [],
+        addEventListener() {},
+        removeEventListener() {},
+        speak(u: FakeUtterance) {
+          if (u.volume === 0) {
+            primedUtters.push({ text: u.text, volume: u.volume, lang: u.lang });
+            return;
+          }
+          spokenUtters.push({ text: u.text, volume: u.volume, lang: u.lang, voice: u.voice });
+          queueMicrotask(() => {
+            u.onstart?.();
+            u.onend?.();
+          });
+        },
+      },
+    };
+
+    (globalThis as { window: unknown }).window = fakeWin;
+    (globalThis as { Audio: unknown }).Audio = GhostEndedAudio;
+    (globalThis as { SpeechSynthesisUtterance: unknown }).SpeechSynthesisUtterance = FakeUtterance;
+    (globalThis as { URL: unknown }).URL = {
+      createObjectURL: () => 'blob:mock-ghost-wav',
+      revokeObjectURL: () => {},
+    };
+
+    // 1. Multiple unlock calls only prime silent WAV + SpeechSynthesis ONCE (eliminating post-await race)
+    unlockXonaAudioForGesture();
+    await Promise.resolve();
+    unlockXonaAudioForGesture();
+    assert.equal(silentPlays, 1, 'Silent WAV must only play once once element is unlocked');
+    assert.equal(primedUtters.length, 1, 'SpeechSynthesis must prime silently once on user tap');
+
+    // 2. >2KB payload encountering <35ms ghost onended pauses/loads cleanly and falls back to running AudioContext
+    ctxStarts = 0;
+    const realSizedPcm = new Uint8Array(6000);
+    const playedOk = await playAudioBytesInBrowser({
+      bytes: realSizedPcm,
+      mimeType: 'audio/L16;codec=pcm;rate=24000',
+      rate: 0.95,
+    });
+    assert.equal(playedOk, true);
+    assert.ok(loadCalls >= 1, 'HTMLAudioElement must call load() after setting real blob src');
+    assert.ok(pauseCalls >= 1, 'HTMLAudioElement must pause prior state before loading new src');
+    assert.equal(ctxStarts, 1, 'Ghost instant onended must hand off cleanly to AudioContext fallback');
+
+    // 3. Real mobile browser with empty getVoices() falls back to native bn-BD SpeechSynthesis audibly when Worker returns 502
+    clearXonaTtsCaches();
+    const resNativeBn = await playXonaSpeechWithFallback({
+      text: 'হ্যালো! আমি জোনা, আপনার কী সাহায্য লাগবে বলুন?',
+      lang: 'bn',
+      bypassWorkerCooldown: true,
+      fetchImpl: (async () =>
+        new Response(JSON.stringify({ error: 'tts_down' }), {
+          status: 502,
+          headers: { 'content-type': 'application/json' },
+        })) as typeof fetch,
+    });
+    assert.equal(resNativeBn.ok, true);
+    assert.equal(resNativeBn.used, 'device_bn');
+    assert.equal(spokenUtters.length, 1);
+    assert.equal(spokenUtters[0].lang, 'bn-BD');
+    assert.equal(spokenUtters[0].volume, 1);
+
+    const playbackLogs = getXonaTtsAdminLogs().filter((l) => l.stage === 'playback');
+    assert.ok(playbackLogs.some((l) => l.reason === 'audiocontext_fallback'));
+  } finally {
+    resetXonaAudioPlaybackForTest();
+    if (origWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window: unknown }).window = origWindow;
+    if (origAudio === undefined) delete (globalThis as { Audio?: unknown }).Audio;
+    else (globalThis as { Audio: unknown }).Audio = origAudio;
+    if (origUrl === undefined) delete (globalThis as { URL?: unknown }).URL;
+    else (globalThis as { URL: unknown }).URL = origUrl;
+    if (origUtterance === undefined) delete (globalThis as { SpeechSynthesisUtterance?: unknown }).SpeechSynthesisUtterance;
+    else (globalThis as { SpeechSynthesisUtterance: unknown }).SpeechSynthesisUtterance = origUtterance;
+  }
+
+  // 4. False "শুধু টেক্সটে পারি, ভয়েসে নয়" disclaimer is stripped/replaced and normal talk works
+  const bad1 = sanitizeXonaWorkerReply('দুঃখিত, আমি শুধু টেক্সটে পারি, ভয়েসে নয়।', 'bn');
+  assert.ok(!bad1.includes('শুধু টেক্সটে পারি') && bad1.includes('ভয়েস'));
+
+  const badMixed = sanitizeXonaWorkerReply(
+    'আমি ভয়েসে কথা বলতে পারি না। আজকে আপনার মোট ওভারটাইম ২ ঘণ্টা।',
+    'bn'
+  );
+  assert.ok(!badMixed.includes('ভয়েসে কথা বলতে পারি না') && badMixed.includes('ওভারটাইম ২ ঘণ্টা'));
+
+  const voiceCapAns = buildXonaNaturalConversationReply({
+    message: 'তুমি কি ভয়েসে কথা বলতে পারো?',
+    history: [],
+    activeTab: 'dashboard',
+    replyLang: 'bn',
+  });
+  assert.equal(voiceCapAns?.handled, true);
+  assert.ok(voiceCapAns?.reply.includes('ভয়েস') && !voiceCapAns?.reply.includes('পারি না'));
+
+  const sysPrompt = buildXonaWorkerSystemPrompt({ lang: 'bn', activeTab: 'dashboard' });
+  assert.ok(sysPrompt.includes('NEVER claim "শুধু টেক্সটে পারি, ভয়েসে নয়"'));
+
+  // 5. Admin Voice Test button & result status exist ONLY in Admin tab (never user widget)
+  const adminSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/AdminXonaIntegrationTab.tsx'), 'utf8');
+  const widgetSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/XonaAssistantWidget.tsx'), 'utf8');
+  assert.ok(
+    adminSrc.includes('data-testid="xona-admin-voice-test-btn"') &&
+      adminSrc.includes('data-testid="xona-admin-voice-test-result"') &&
+      adminSrc.includes("recordXonaTtsAdminStatus(\n          'playback'"),
+    'Admin tab must include Voice Test button, live result pill, and playback log recording'
+  );
+  assert.ok(
+    !widgetSrc.includes('data-testid="xona-admin-voice-test-btn"') &&
+      widgetSrc.includes('sanitizeXonaWorkerReply('),
+    'User widget must sanitize Worker replies and keep Admin voice test strictly Admin-only'
+  );
+});
+
+
 
 
 
