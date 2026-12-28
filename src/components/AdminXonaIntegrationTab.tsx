@@ -654,6 +654,21 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
                 {voiceTestStatus.label}
               </span>
             )}
+            <span
+              data-testid="xona-admin-last-tts-status"
+              className="block text-[11.5px] font-mono text-slate-600 dark:text-slate-400"
+            >
+              {(() => {
+                const last = ttsLogs.length > 0 ? ttsLogs[ttsLogs.length - 1] : null;
+                if (!last) {
+                  return isBn
+                    ? 'সর্বশেষ TTS স্ট্যাটাস: এখনো কোনো লগ নেই'
+                    : 'Last TTS status: no logs yet';
+                }
+                const label = `${last.stage} · ${String(last.status)} · ${last.reason}`;
+                return isBn ? `সর্বশেষ TTS স্ট্যাটাস: ${label}` : `Last TTS status: ${label}`;
+              })()}
+            </span>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button

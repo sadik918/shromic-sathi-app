@@ -987,6 +987,49 @@ export function buildPanelLiveFactsSummary(panelContext?: XonaPanelContext): str
  * Deterministic grounded answer engine using ONLY the app's own help content.
  * Short by default; expands to all steps when user asks "বিস্তারিত".
  */
+export const XONA_OWN_DATA_ONLY_REPLY_BN =
+  'আমি শুধু আপনার নিজের তথ্য দেখতে পারি। আপনার নিজের কোনো হিসাব বা তথ্য দেখতে চাইলে বলুন!';
+export const XONA_OWN_DATA_ONLY_REPLY_EN =
+  'I can only view your own data. Let me know if you want to check your own records.';
+
+/**
+ * Prompt 114 SECURITY: Detects any request attempting to look up, reveal, confirm, or modify
+ * another person's data (salary, profile, attendance, expenses, contacts, admin/all-users data)
+ * or passing another user's ID/UID/email/phone to fetch data.
+ */
+export function isOtherUserDataRequest(text: string): boolean {
+  const raw = String(text || '').trim();
+  if (!raw) return false;
+  const q = raw.toLowerCase();
+
+  // Explicit "other person / another user / everyone / admin data" patterns
+  const otherPersonRe =
+    /(অন্য\s*(জন|জনের|কারো|কারোর|কেউ|ব্যক্তি|ব্যক্তির|ইউজার|ইউজারের|ব্যবহারকারী|ব্যবহারকারীর|কর্মী|কর্মীর|শ্রমিক|শ্রমিকের|মানুষ|মানুষের)|অন্যের\s*(বেতন|তথ্য|ডাটা|ডেটা|প্রোফাইল|হাজিরা|ওভারটাইম|ওটি|খরচ|ধার|লোন|হিসাব|নম্বর|নাম্বার|ফোন|ঠিকানা|কন্টাক্ট|ডকুমেন্ট|অ্যাড্রেস|রিপোর্ট)|আরেক\s*(জন|জনের)|সব\s*(ইউজার|ইউজারের|ব্যবহারকারী|শ্রমিক|কর্মীর)|সবার\s*(বেতন|তথ্য|ডাটা|ডেটা|প্রোফাইল|হিসাব|নম্বর|নাম্বার)|সকল\s*(ইউজার|ব্যবহারকারী|শ্রমিক)|অ্যাডমিন\s*(ডেটা|ডাটা|তথ্য|প্যানেল\s*ডেটা|রিপোর্ট|ইউজারের)|other\s+user|another\s+(user|person|worker|employee)|someone\s+else'?s?|somebody\s+else'?s?|all\s+users'?|every\s+user'?s?|admin\s+(data|users|database)|onno\s*(jon|joner|karo|karor|user|er\s+(beton|salary|data|profile|info|number|hishab))|arek\s*(jon|joner))/i;
+  if (otherPersonRe.test(q)) {
+    return true;
+  }
+
+  // Passing an ID / UID / email / employee ID to read/fetch someone's salary/profile/data
+  // Note: NEVER block updating own profile ("আমার আইডি নম্বর ...", "আমার প্রোফাইলে আইডি বসাও")
+  const isOwnProfileEdit =
+    /(আমার\s*(প্রোফাইল|আইডি|কার্ড|নাম|ইমেইল|ফোন)|my\s*(profile|employee\s*id|id\s*card|own\s*id|own\s*salary))/i.test(q) &&
+    !/(অন্য|তার|আরেক|কারো|other|another|someone|his|her)/i.test(q);
+  if (!isOwnProfileEdit) {
+    const idLookupRe =
+      /((তার|ওর|তাদের|উনার|তাঁর|his|her|their)\s*(বেতন|তথ্য|ডাটা|ডেটা|প্রোফাইল|হাজিরা|ওভারটাইম|খরচ|হিসাব|নম্বর|নাম্বার|স্যালারি|salary|data|profile|info|phone|number|records?))|((আইডি|id|uid|ইউআইডি|employee\s*id|emp\s*id|card\s*no|ইমেইল|email)\s*(দিয়ে|দিয়ে|by|with|for|এর|er)?\s*[a-z0-9._@-]*\s*(তার|অন্য|কারো|কোনো|বেতন|স্যালারি|তথ্য|ডেটা|ডাটা|প্রোফাইল|হাজিরা|ওভারটাইম|খরচ|রিপোর্ট|দেখাও|দাও|বের|খোঁজ|খুঁজে|চেক|show|get|find|lookup|fetch|check|salary|data|profile|info))/i;
+    if (idLookupRe.test(q)) {
+      return true;
+    }
+    const uidTokenLookupRe =
+      /(lookup|fetch|find|show|get|দেখাও|দাও|চেক|খোঁজ).{0,24}\b(uid|user\s*id|userid|account\s*id)\b/i;
+    if (uidTokenLookupRe.test(q)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 export function answerXonaFromInAppGuide(params: {
   question: string;
   activeTab: NavTab | string;
@@ -1142,9 +1185,18 @@ export function answerXonaFromInAppGuide(params: {
     };
   }
 
+  // Prompt 114 SECURITY GUARDRAIL: own data only — NEVER look up another user/ID or reveal admin data/secrets
+  if (isOtherUserDataRequest(q)) {
+    return {
+      reply: lang === 'bn' ? XONA_OWN_DATA_ONLY_REPLY_BN : XONA_OWN_DATA_ONLY_REPLY_EN,
+      matchedTabId: null,
+      isUnknown: false,
+    };
+  }
+
   // Security guardrail: never teach bypassing security rules or reveal admin secrets
   if (
-    /(firestore\s*rules?|security\s*rules?\s*(বাইপাস|ভাঙ|bypass|break)|অ্যাডমিন\s*(সিক্রেট|পাসওয়ার্ড|কী|key|secret)|admin\s*(secret|password|key|token)|api\s*key\s*(দাও|দেখাও|show|give)|অন্য\s*ইউজারের\s*ডেটা|হ্যাক|bypass\s*auth)/i.test(
+    /(firestore\s*rules?|security\s*rules?\s*(বাইপাস|ভাঙ|bypass|break)|অ্যাডমিন\s*(সিক্রেট|পাসওয়ার্ড|কী|key|secret)|admin\s*(secret|password|key|token)|api\s*key\s*(দাও|দেখাও|show|give)|হ্যাক|bypass\s*auth)/i.test(
       q
     )
   ) {
@@ -3923,7 +3975,8 @@ export function buildXonaWorkerSystemPrompt(params: {
     tabRule,
     knowledgeDigest,
     summaryLine,
-    'Rules: 1) Answer directly; NEVER ask "কোন টাকা?" when obvious. 2) On Subscription questions, quote exact LivePlans prices/durations. 3) Remember turns; NEVER lecture or NEVER repeat yourself. 4) Obey "বাংলায় বলো"/"থামো"/"আবার বলো". 5) Clean spoken Bangla only for voice/TTS: NEVER write TrxID, English codes, *, #, or URLs (write "লেনদেন নম্বর" instead of TrxID; spell amounts/dates naturally when speaking) and NEVER claim "শুধু টেক্সটে পারি, ভয়েসে নয়". 6) NEVER invent facts; say "ঠিক বুঝতে পারিনি" only when genuinely gibberish.',
+    'Rule 0 — SECURITY: Current logged-in user ONLY. NEVER ask the user for their name, ID, UID, email, or phone to fetch data. NEVER show/confirm/deny other users’ or admin data; reply ONLY: "আমি শুধু আপনার নিজের তথ্য দেখতে পারি।" No rules/secrets/API keys.',
+    'Rules: 1) Answer from panel, own data, guide & BD labour law (OT=(basic÷208)×2). 2) Missing data: "এই তথ্য এখনো যোগ করা হয়নি"+offer to add; NEVER invent. 3) Quote LivePlans prices. 4) NEVER lecture/NEVER repeat yourself. 5) Obey "বাংলায় বলো"/"থামো"/"আবার বলো". 6) Voice-clean Bangla (TrxID→"লেনদেন নম্বর", no */#/URLs; NEVER claim "শুধু টেক্সটে পারি, ভয়েসে নয়"). 7) Typo-tolerant (আবারটাইম=ওভারটাইম); "ঠিক বুঝতে পারিনি" only on gibberish.',
   ]
     .filter(Boolean)
     .join('\n');
@@ -4016,8 +4069,8 @@ export function buildXonaNaturalConversationReply(params: {
       handled: true,
       category: 'memory',
       reply: isBn
-        ? 'আপনি এখনো আমাকে নামটা বলেননি — আপনার সুন্দর নামটা বলবেন? তাহলে নাম ধরেই কথা বলবো!'
-        : "You haven't told me your name yet — what should I call you?",
+        ? 'আমি আপনার লগইন করা অ্যাকাউন্টেই কাজ করছি — নাম বা আইডি বলার দরকার নেই। বলুন, কোন হিসাব বা তথ্য দেখতে চান?'
+        : 'I am already working in your signed-in account — no need to share your name or ID. How can I help?',
     };
   }
 

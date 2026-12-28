@@ -40,6 +40,8 @@ import {
   XONA_FAST_MAX_RETRIES,
   XONA_MAX_HISTORY_TURNS,
   XONA_WORKER_DETAILED_MAX_TOKENS,
+  XONA_OWN_DATA_ONLY_REPLY_BN,
+  XONA_OWN_DATA_ONLY_REPLY_EN,
   XONA_WORKER_FAST_TIMEOUT_MS,
   XONA_WORKER_MAX_TOKENS,
   buildXonaBanglaFallback,
@@ -47,6 +49,7 @@ import {
   coerceShortXonaReply,
   hasBengaliScript,
   isEnglishReplyToBanglaInput,
+  isOtherUserDataRequest,
   isXonaDetailedRequest,
   type XonaActiveSubTabs,
   type XonaConversationTurn,
@@ -594,6 +597,17 @@ async function startServer() {
         retryableError: false,
       });
     };
+
+    // Prompt 114 SECURITY: Reject any request for another user's data/ID/admin records BEFORE calling Worker or Gemini
+    if (isOtherUserDataRequest(question)) {
+      sendFastReply(
+        lang === 'en' ? XONA_OWN_DATA_ONLY_REPLY_EN : XONA_OWN_DATA_ONLY_REPLY_BN,
+        'security-guard',
+        'in_app_guide',
+        0
+      );
+      return;
+    }
 
     // Fast Worker-first with 1.5s hedged Gemini fallback so slow Worker never triggers busy fallback
     const skipWorkerNow = Date.now() < xonaWorkerChatBackoffUntil;

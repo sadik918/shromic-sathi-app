@@ -1523,32 +1523,52 @@ async function playAudioBytesDetailed(
       );
       scheduleWatchdog(estMs, false);
 
-      playInvokedAt = Date.now();
-      const playPromise = audio.play();
-      if (playPromise && typeof playPromise.then === 'function') {
-        playPromise
-          .then(() => {
-            gestureAudioElUnlocked = true;
-            if (audio) {
-              audio.muted = false;
-              audio.volume = 1;
-            }
-            notifyStarted();
-          })
-          .catch((err: unknown) => {
-            const name = (err as { name?: string })?.name || 'Error';
-            const message = (err as { message?: string })?.message || '';
-            const detail = message ? `${name}: ${message}` : name;
-            if (name === 'NotAllowedError') {
-              finish({ ok: false, blocked: true, exactError: detail });
-            } else {
-              finish({ ok: false, formatFailed: true, exactError: detail });
-            }
-          });
-      } else {
-        gestureAudioElUnlocked = true;
-        notifyStarted();
-      }
+      let retriedPlayOnce = false;
+      const attemptAudioPlay = () => {
+        playInvokedAt = Date.now();
+        const playPromise = audio!.play();
+        if (playPromise && typeof playPromise.then === 'function') {
+          playPromise
+            .then(() => {
+              gestureAudioElUnlocked = true;
+              if (audio) {
+                audio.muted = false;
+                audio.volume = 1;
+              }
+              notifyStarted();
+            })
+            .catch((err: unknown) => {
+              if (!retriedPlayOnce && !settled && !opts.signal?.aborted && audio) {
+                retriedPlayOnce = true;
+                try {
+                  audio.muted = false;
+                  audio.volume = 1;
+                  if (Number.isFinite(audio.currentTime)) audio.currentTime = 0;
+                } catch {
+                  // ignore retry prep errors
+                }
+                setTimeout(() => {
+                  if (!settled && !opts.signal?.aborted && audio) {
+                    attemptAudioPlay();
+                  }
+                }, 40);
+                return;
+              }
+              const name = (err as { name?: string })?.name || 'Error';
+              const message = (err as { message?: string })?.message || '';
+              const detail = message ? `${name}: ${message}` : name;
+              if (name === 'NotAllowedError') {
+                finish({ ok: false, blocked: true, exactError: detail });
+              } else {
+                finish({ ok: false, formatFailed: true, exactError: detail });
+              }
+            });
+        } else {
+          gestureAudioElUnlocked = true;
+          notifyStarted();
+        }
+      };
+      attemptAudioPlay();
     } catch (err: unknown) {
       const detail = err instanceof Error ? `${err.name}: ${err.message}` : 'audio_setup_error';
       finish({ ok: false, formatFailed: true, exactError: detail });
@@ -2207,6 +2227,8 @@ export async function playXonaSpeechWithFallback(params: {
   }
 
   // 3) Text-only with explicit diagnostic reason & exact browser error if blocked
+  const finalDiag = exactError || failureReason || 'unknown_tts_failure';
+  recordXonaTtsAdminStatus('playback', 'text_only', finalDiag);
   params.onMissingBnVoiceTextOnly?.(exactError || failureReason);
   return { ok: false, used: 'text_only', spokenText, reason: failureReason, exactError };
 }

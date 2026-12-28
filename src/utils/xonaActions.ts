@@ -1850,8 +1850,8 @@ function buildQueryResponse(
       return {
         type: 'query',
         hasData: false,
-        replyBn: `${monthLabelBn} মাসে বেতনের কোনো তথ্য নেই। আগে বেতন সেটিংস বা পেমেন্ট যোগ করুন।`,
-        replyEn: `No salary data found for ${monthLabelEn}. Please configure salary or record a payment first.`,
+        replyBn: `${monthLabelBn} মাসে বেতনের কোনো তথ্য নেই — এই তথ্য এখনো যোগ করা হয়নি। চাইলে এখনই বেতন সেটিংস বা পেমেন্ট যোগ করতে পারেন।`,
+        replyEn: `No salary data has been added yet for ${monthLabelEn}. You can add your salary settings or a payment now.`,
         navigate: { tab: 'salary', labelBn: 'বেতন ট্যাব খুলুন', labelEn: 'Open Salary' },
       };
     }

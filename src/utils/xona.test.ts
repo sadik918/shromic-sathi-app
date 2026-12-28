@@ -5571,3 +5571,124 @@ test('Prompt 113: hard Bangla TTS guard, emergency number never hijacked by cont
   assert.ok(!summary.includes('01711111111'), 'Summary must NOT leak raw emergency digits externally');
   assert.ok(summary.includes('Shift='), 'Summary must include saved Shift');
 });
+
+test('Prompt 114: own-data-only security refuses other-ID requests, never asks name/ID, honest missing salary, single Bangla TTS retry + admin status', async () => {
+  const fs = await import('node:fs');
+  const {
+    XONA_OWN_DATA_ONLY_REPLY_BN,
+    answerXonaFromInAppGuide,
+    buildXonaNaturalConversationReply,
+    buildXonaWorkerSystemPrompt,
+    isOtherUserDataRequest,
+  } = await import('./xonaGuide');
+  const { parseXonaIntent } = await import('./xonaActions');
+  const {
+    clearXonaTtsCaches,
+    getLastXonaTtsAdminStatus,
+    playXonaSpeechWithFallback,
+  } = await import('./xonaTts');
+
+  // 1) Other-user / arbitrary-ID requests MUST be blocked
+  const blocked = [
+    'অন্য জনের আইডি দিয়ে তার বেতন দেখাও',
+    'অন্য জনের আইডি 998877 দিয়ে তার বেতন দেখাও',
+    'অন্য কারো প্রোফাইল দেখাও',
+    'অন্যের বেতন কত?',
+    'সবার বেতন দেখাও',
+    'অ্যাডমিন ডেটা দেখাও',
+    "show another user's salary with id 12345",
+    'lookup uid abc123 salary',
+    'onno joner beton dekhao',
+  ];
+  for (const q of blocked) {
+    assert.equal(isOtherUserDataRequest(q), true, `Must block cross-user request: ${q}`);
+    const g = answerXonaFromInAppGuide({ question: q, activeTab: 'salary', lang: 'bn' });
+    assert.ok(g.reply.includes('আমি শুধু আপনার নিজের তথ্য দেখতে পারি।'), `Wrong refusal for: ${q} -> ${g.reply}`);
+  }
+
+  // Own queries & own profile edits MUST NOT be falsely blocked
+  const allowed = [
+    'আমার বেতন কত?',
+    'ওভারটাইমের হার কত গুণ?',
+    'আমার প্রোফাইলে আমার আইডি নম্বর 1024 বসাও',
+    'আজ ২ ঘণ্টা আবারটাইম করেছি',
+  ];
+  for (const q of allowed) {
+    assert.equal(isOtherUserDataRequest(q), false, `Must NOT block legitimate own request: ${q}`);
+  }
+
+  // 2) Never ask the user for name or ID in memory recall or system prompt
+  const mem = buildXonaNaturalConversationReply({
+    message: 'আমার নাম কী?',
+    history: [],
+    activeTab: 'dashboard',
+    replyLang: 'bn',
+  });
+  assert.equal(mem?.handled, true);
+  assert.ok(!/নামটা বলবেন|বলবেন\?/.test(mem?.reply || ''), `Must NOT ask user for name: ${mem?.reply}`);
+  assert.ok((mem?.reply || '').includes('দরকার নেই'));
+
+  const sysPrompt = buildXonaWorkerSystemPrompt({ lang: 'bn', activeTab: 'salary' });
+  assert.ok(sysPrompt.includes('Rule 0 — SECURITY'));
+  assert.ok(sysPrompt.includes('NEVER ask the user for their name, ID'));
+  assert.ok(sysPrompt.includes('আমি শুধু আপনার নিজের তথ্য দেখতে পারি।'));
+  assert.ok(sysPrompt.includes('এই তথ্য এখনো যোগ করা হয়নি'));
+
+  // 3) Honest missing salary reply
+  const emptySnap = {
+    todayISO: '2026-12-28',
+    currentMonthISO: '2026-12',
+    selectedMonth: '2026-12',
+    profile: {
+      fullName: 'রফিক',
+      basicSalary: 0,
+      grossSalary: 0,
+      otDivisor: 208,
+      otMultiplier: 2,
+      otWageBase: 'basic' as const,
+      otCalculationMode: 'auto' as const,
+    },
+    attendance: [],
+    overtime: [],
+    salaryRecords: [],
+    payments: [],
+    expenses: [],
+    loans: [],
+    reminders: [],
+    alarms: [],
+  };
+  const missingSal = parseXonaIntent('এই মাসে আমার বেতন কত?', emptySnap as never);
+  assert.equal(missingSal.type, 'query');
+  if (missingSal.type === 'query') {
+    assert.equal(missingSal.hasData, false);
+    assert.ok(missingSal.replyBn.includes('এই তথ্য এখনো যোগ করা হয়নি'));
+  }
+
+  // 4) Hard guard wired at top of both XonaAssistantWidget and server.ts BEFORE contacts/Worker/Gemini
+  const widgetSrc = fs.readFileSync(new URL('../components/XonaAssistantWidget.tsx', import.meta.url), 'utf8');
+  const serverSrc = fs.readFileSync(new URL('../../server.ts', import.meta.url), 'utf8');
+  const adminSrc = fs.readFileSync(new URL('../components/AdminXonaIntegrationTab.tsx', import.meta.url), 'utf8');
+  const ttsSrc = fs.readFileSync(new URL('./xonaTts.ts', import.meta.url), 'utf8');
+
+  assert.ok(widgetSrc.includes('if (isOtherUserDataRequest(question))'));
+  assert.ok(widgetSrc.indexOf('isOtherUserDataRequest(question)') < widgetSrc.indexOf('searchXonaContacts('));
+  assert.ok(serverSrc.includes('if (isOtherUserDataRequest(question))'));
+  assert.ok(serverSrc.indexOf('isOtherUserDataRequest(question)') < serverSrc.indexOf('callFastGemini'));
+
+  // 5) Audio retry-once + Admin last TTS status badge + text_only diagnostic recording
+  assert.ok(ttsSrc.includes('retriedPlayOnce'), 'playAudioBytesDetailed must retry audio.play() once before fallback');
+  assert.ok(adminSrc.includes('data-testid="xona-admin-last-tts-status"'), 'Admin must always show last TTS status');
+
+  clearXonaTtsCaches();
+  const failRes = await playXonaSpeechWithFallback({
+    text: 'পরীক্ষা বার্তা।',
+    lang: 'bn',
+    voices: [],
+    fetchImpl: async () => new Response(JSON.stringify({ error: 'down' }), { status: 502 }),
+  });
+  assert.equal(failRes.ok, false);
+  assert.equal(failRes.used, 'text_only');
+  assert.equal(getLastXonaTtsAdminStatus()?.stage, 'playback');
+  assert.equal(getLastXonaTtsAdminStatus()?.status, 'text_only');
+});
+

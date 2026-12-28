@@ -90,12 +90,15 @@ import {
   getXonaVoicePrefsStorageKey,
   hasBengaliScript,
   isEnglishReplyToBanglaInput,
+  isOtherUserDataRequest,
   isRawXonaTechError,
   isXonaDetailedRequest,
   isXonaGeneralKnowledgeQuestion,
   isXonaGuideQuestion,
   isXonaNavStubReply,
   isXonaQuestionAboutTab,
+  XONA_OWN_DATA_ONLY_REPLY_BN,
+  XONA_OWN_DATA_ONLY_REPLY_EN,
   normalizeBanglaTypoAndSpacing,
   cleanBanglaCallTranscript,
   evaluateCallTranscriptClarity,
@@ -3028,6 +3031,21 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           });
           return;
         }
+      }
+
+      // Prompt 114 SECURITY (HIGHEST PRIORITY): Own data only — refuse any request for another person's ID/data
+      // BEFORE contact search, intent parsing, cache, or Worker/Gemini calls.
+      if (isOtherUserDataRequest(question)) {
+        setPendingClarification(null);
+        setPendingProposal(null);
+        pendingProposalRef.current = null;
+        streamAssistantReply({
+          id: `xona_own_data_guard_${Date.now()}`,
+          fullText: isReplyBn ? XONA_OWN_DATA_ONLY_REPLY_BN : XONA_OWN_DATA_ONLY_REPLY_EN,
+          replyLang,
+          fromCall,
+        });
+        return;
       }
 
       // MULTI-PART HARD ROUTE: detect multi-part BEFORE any single-topic shortcut (OT law, follow-up, cache)
