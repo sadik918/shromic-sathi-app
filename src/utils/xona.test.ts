@@ -4509,7 +4509,7 @@ test('Prompt 102: continuous 2s/manual-stop full long speech, wrapping live tran
     widgetSrc.includes('splitReadySentences(safeText, 0, true, replyLang)'),
     'Call Mode must split first sentence for immediate audible TTS playback'
   );
-  assert.ok(ttsSrc.includes('const SERVER_TTS_TIMEOUT_MS = 11_000;'), 'Server TTS timeout must allow soft female WAV while still capping hangs');
+  assert.ok(ttsSrc.includes('const SERVER_TTS_TIMEOUT_MS = 3_000;'), 'Server TTS fallback must be capped at 3s last');
 
   // 3. Ack chime generates valid RIFF/WAV bytes (no AudioContext)
   const chimeWav = buildXonaAckChimeWav();
@@ -4654,8 +4654,8 @@ test('Prompt 102: continuous 2s/manual-stop full long speech, wrapping live tran
     assert.equal(secondRes.used, 'device_bn');
     assert.equal(remoteHits, 2, 'Cooled-down Call Mode must jump straight to device Bangla TTS with 0 stalled remote calls');
     assert.ok(
-      getXonaTtsAdminLogs().some((l) => l.stage === 'playback' && l.status === 'ok' && /device_bn/.test(l.reason)),
-      'Real audible device_bn playback must be logged in Admin log'
+      getXonaTtsAdminLogs().some((l) => l.stage === 'playback' && l.status === 'device_fallback' && /device_fallback/.test(l.reason)),
+      'Real audible device_fallback playback must be logged in Admin log'
     );
 
     // Silent instant onend without onstart MUST NOT report ok: true
@@ -5445,7 +5445,9 @@ test('Prompt 112: আবারটাইম typo correction, Muse wait phrase, sa
   const ttsSrc = fs.readFileSync(new URL('./xonaTts.ts', import.meta.url), 'utf8');
   assert.ok(widgetSrc.includes('XONA_MUSE_WAIT_PHRASE_BN'), 'Widget must pre-warm and speak Muse wait phrase on slow replies');
   assert.ok(widgetSrc.includes('normalizeBanglaTypoAndSpacing(question)'), 'Widget must normalize Bengali typos before Worker calls');
-  assert.ok(ttsSrc.includes("window.location.hostname.endsWith('.run.app')"), 'Must skip CORS-blocked direct Worker TTS on same-origin hosts');
+  assert.ok(ttsSrc.includes('const WORKER_TTS_TIMEOUT_MS = 8_000;'), 'Worker TTS must run FIRST with 8s max timeout');
+  assert.ok(!ttsSrc.includes('const preferSameOrigin ='), 'Must NOT skip Worker TTS with preferSameOrigin');
+  assert.ok(ttsSrc.includes("window.location.hostname.endsWith('.web.app')"), 'Must skip /api/xona/tts on Firebase Hosting');
   assert.ok(
     ttsSrc.includes('audio.src = objectUrl;') && ttsSrc.includes('audio.currentTime = 0'),
     'Must reset currentTime when replacing silent priming WAV with real blob audio without calling load()'
@@ -5833,5 +5835,113 @@ test('Prompt 115: per-user memory, self-learning, security filter, recall/forget
   assert.equal(getLastXonaTtsAdminStatus()?.stage, 'server');
   assert.ok(String(getLastXonaTtsAdminStatus()?.reason || '').includes('ok lang=bn'));
 });
+
+test('Prompt 116: Worker /xona/tts FIRST (8s timeout), skip /api/xona/tts on Firebase Hosting, 3s cap last, real worker_ok/device_fallback status, and fast time-to-audio', async () => {
+  const fs = await import('node:fs');
+  const {
+    clearXonaTtsAdminLogs,
+    clearXonaTtsCaches,
+    fetchXonaTtsAudio,
+    getLastXonaTtsAdminStatus,
+    playXonaSpeechWithFallback,
+    resetXonaAudioPlaybackForTest,
+  } = await import('./xonaTts');
+
+  const ttsSrc = fs.readFileSync(new URL('./xonaTts.ts', import.meta.url), 'utf8');
+  const adminSrc = fs.readFileSync(new URL('../components/AdminXonaIntegrationTab.tsx', import.meta.url), 'utf8');
+  const widgetSrc = fs.readFileSync(new URL('../components/XonaAssistantWidget.tsx', import.meta.url), 'utf8');
+
+  // 1) Timeout constants & routing order
+  assert.ok(ttsSrc.includes('const WORKER_TTS_TIMEOUT_MS = 8_000;'));
+  assert.ok(ttsSrc.includes('const SERVER_TTS_TIMEOUT_MS = 3_000;'));
+  assert.ok(!ttsSrc.includes('const preferSameOrigin ='), 'Worker must NEVER be skipped by preferSameOrigin');
+  assert.ok(ttsSrc.includes("window.location.hostname.endsWith('.web.app')"));
+  assert.ok(ttsSrc.includes("window.location.hostname.endsWith('.firebaseapp.com')"));
+  assert.ok(adminSrc.includes('worker_ok') && adminSrc.includes('device_fallback'));
+  assert.ok(widgetSrc.includes('workerUrl: publicConfig.workerUrl'));
+  assert.ok(widgetSrc.includes('XONA_MUSE_WAIT_PHRASE_BN'));
+
+  // 2) Worker base64 WAV succeeds FIRST — /api/xona/tts is NEVER called, logs worker_ok
+  clearXonaTtsCaches();
+  clearXonaTtsAdminLogs();
+  resetXonaAudioPlaybackForTest();
+  const wavBytes = new Uint8Array(128);
+  wavBytes.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
+  wavBytes.set([0x57, 0x41, 0x56, 0x45], 8); // WAVE
+  const wavB64 = Buffer.from(wavBytes).toString('base64');
+
+  const callOrder: string[] = [];
+  const t0 = performance.now();
+  const workerFirstRes = await fetchXonaTtsAudio({
+    text: 'হ্যালো, আমি জোনা।',
+    lang: 'bn',
+    workerUrl: 'https://shromik-sathi.sadikulislam45974.workers.dev',
+    fetchImpl: async (url) => {
+      const u = String(url);
+      callOrder.push(u);
+      if (u.includes('/xona/tts')) {
+        return new Response(JSON.stringify({ audio: wavB64, mimeType: 'audio/wav' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      throw new Error('/api/xona/tts must NOT be called when Worker succeeds');
+    },
+  });
+  const elapsedMs = performance.now() - t0;
+  assert.equal(workerFirstRes.ok, true);
+  assert.equal(workerFirstRes.source, 'worker');
+  assert.equal(callOrder.length, 1);
+  assert.ok(callOrder[0].endsWith('/xona/tts'));
+  assert.ok(elapsedMs < 200, `Worker WAV resolution should be fast, got ${elapsedMs}ms`);
+  assert.ok(String(getLastXonaTtsAdminStatus()?.reason || '').includes('worker_ok'));
+
+  // 3) Full playXonaSpeechWithFallback with Worker 200 WAV records playback worker_ok
+  clearXonaTtsCaches();
+  clearXonaTtsAdminLogs();
+  const playWorkerRes = await playXonaSpeechWithFallback({
+    text: 'একটু অপেক্ষা করুন, দেখে নিচ্ছি।',
+    lang: 'bn',
+    workerUrl: 'https://shromik-sathi.sadikulislam45974.workers.dev',
+    voices: [],
+    fetchImpl: async (url) => {
+      if (String(url).includes('/xona/tts')) {
+        return new Response(wavBytes, {
+          status: 200,
+          headers: { 'Content-Type': 'audio/wav' },
+        });
+      }
+      return new Response('skip', { status: 503 });
+    },
+    playAudioBytesImpl: async () => true,
+  });
+  assert.equal(playWorkerRes.ok, true);
+  assert.equal(playWorkerRes.used, 'worker');
+  assert.equal(getLastXonaTtsAdminStatus()?.status, 'worker_ok');
+
+  // 4) Worker 502 + /api/xona/tts 503 falls back cleanly to device_bn immediately
+  clearXonaTtsCaches();
+  clearXonaTtsAdminLogs();
+  const orderOnFail: string[] = [];
+  const fallbackRes = await playXonaSpeechWithFallback({
+    text: 'হ্যালো',
+    lang: 'bn',
+    workerUrl: 'https://shromik-sathi.sadikulislam45974.workers.dev',
+    voices: [{ name: 'Google Bangla', lang: 'bn-BD', localService: true } as SpeechSynthesisVoice],
+    fetchImpl: async (url) => {
+      orderOnFail.push(String(url));
+      if (String(url).includes('/xona/tts')) {
+        return new Response(JSON.stringify({ error: 'worker_down' }), { status: 502 });
+      }
+      return new Response(JSON.stringify({ ok: false, error: 'TTS_UNAVAILABLE' }), { status: 503 });
+    },
+    speakSynthesisImpl: async () => true,
+  });
+  assert.equal(fallbackRes.ok, true);
+  assert.equal(fallbackRes.used, 'device_bn');
+  assert.ok(orderOnFail[0].includes('/xona/tts'), 'Worker MUST be tried before /api/xona/tts');
+  assert.ok(orderOnFail[1].includes('/api/xona/tts'), '/api/xona/tts runs LAST only');
+});
+
 
 

@@ -416,24 +416,34 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
         const exactDetail = res.exactError || res.reason || 'playback_failed';
         const isBlocked =
           res.reason === 'playback_blocked' || /NotAllowedError|not-allowed/i.test(exactDetail);
+        const statusTag =
+          res.used === 'worker'
+            ? 'worker_ok'
+            : res.used === 'device_bn' || res.used === 'device_en'
+            ? 'device_fallback'
+            : res.used === 'server_gemini'
+            ? 'server_ok'
+            : res.used === 'cache'
+            ? 'cache_ok'
+            : res.reason || 'failed';
         recordXonaTtsAdminStatus(
           'playback',
-          res.ok ? res.used : res.reason || 'failed',
-          res.ok ? `admin_test_${res.used}` : exactDetail
+          res.ok ? statusTag : res.reason || 'failed',
+          res.ok ? `admin_test_${statusTag}` : exactDetail
         );
         const sourceLabelBn: Record<string, string> = {
-          worker: 'Worker <audio> blob',
-          server_gemini: 'Server <audio> blob',
+          worker: 'worker_ok (Worker WAV)',
+          server_gemini: 'server_ok (/api/xona/tts)',
           cache: 'ক্যাশড <audio> blob',
-          device_bn: 'ডিভাইস speechSynthesis (bn)',
-          device_en: 'ডিভাইস speechSynthesis (en)',
+          device_bn: 'device_fallback (bn-BD/bn-IN)',
+          device_en: 'device_fallback (en)',
         };
         if (res.ok) {
           setVoiceTestStatus({
             ok: true,
             label: isBn
-              ? `প্লে হয়েছে (${sourceLabelBn[res.used] || res.used})`
-              : `Played (${res.used})`,
+              ? `প্লে হয়েছে (${sourceLabelBn[res.used] || statusTag})`
+              : `Played (${statusTag})`,
           });
         } else {
           const errLabel = isBlocked

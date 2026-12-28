@@ -74,10 +74,10 @@ const SESSION_CACHE_PREFIX = 'shromik_xona_tts_v2_';
 const SESSION_CACHE_INDEX_KEY = 'shromik_xona_tts_v2_index';
 const MAX_SESSION_CACHE_ITEMS = 12;
 const MAX_SESSION_CACHE_BYTES = 64 * 1024;
-const WORKER_TTS_TIMEOUT_MS = 2_200;
-const SERVER_TTS_TIMEOUT_MS = 11_000;
-/** Allow verified remote soft female Bangla audio enough time to arrive; fallback immediately on error/block/timeout. */
-const CALL_REMOTE_TTS_BUDGET_MS = 6_500;
+const WORKER_TTS_TIMEOUT_MS = 8_000;
+const SERVER_TTS_TIMEOUT_MS = 3_000;
+/** Allow verified remote soft female Bangla audio enough time to arrive (up to 8s); fallback immediately on error/block/timeout. */
+const CALL_REMOTE_TTS_BUDGET_MS = 8_000;
 const XONA_TTS_ADMIN_LOGS_KEY = 'shromik_xona_tts_admin_logs_v1';
 const MAX_ADMIN_TTS_LOGS = 15;
 // Valid 44-byte silent 16-bit mono WAV used strictly to unlock HTMLAudioElement inside user gesture
@@ -1038,19 +1038,9 @@ export async function fetchXonaTtsAudio(params: {
   > => {
     let lastDetailReason = 'worker_unreachable';
 
-    // Skip CORS-blocked direct Worker TTS on same-origin app hosts (localhost / *.run.app)
-    // where Express /api/xona/tts returns verified 200 OK audio/wav without CORS failures.
-    const preferSameOrigin =
-      !params.fetchImpl &&
-      typeof window !== 'undefined' &&
-      Boolean(window.location?.hostname) &&
-      (window.location.hostname === 'localhost' ||
-        window.location.hostname === '127.0.0.1' ||
-        window.location.hostname.endsWith('.run.app'));
-
-    // 1. Worker route POST /xona/tts { text, lang }
+    // Prompt 116: Always try admin-configured Cloudflare Worker /xona/tts FIRST (up to 8s timeout).
+    // Never let /api/xona/tts run before Worker or block/delay audio.
     if (
-      !preferSameOrigin &&
       cleanWorker &&
       (params.bypassWorkerCooldown || Date.now() > directWorkerTtsCooldownUntil)
     ) {
@@ -1076,7 +1066,7 @@ export async function fetchXonaTtsAudio(params: {
             recordXonaTtsAdminStatus(
               'worker',
               resp.status,
-              `ok ${decoded.mimeType} (${decoded.bytes.byteLength}B)`
+              `worker_ok ${decoded.mimeType} (${decoded.bytes.byteLength}B)`
             );
             return {
               ok: true,
@@ -1158,8 +1148,16 @@ export async function fetchXonaTtsAudio(params: {
       }
     }
 
-    // 2. App server route /api/xona/tts (skipped once SPA HTML rewrite detected or cooled down after timeout/502)
+    // 2. Same-origin /api/xona/tts LAST ONLY (never before Worker, 3s max timeout).
+    // Skip completely on Firebase Hosting (*.web.app / *.firebaseapp.com) where it 503/timeouts or rewrites to SPA HTML.
+    const isFirebaseHostingHost =
+      !params.fetchImpl &&
+      typeof window !== 'undefined' &&
+      Boolean(window.location?.hostname) &&
+      (window.location.hostname.endsWith('.web.app') ||
+        window.location.hostname.endsWith('.firebaseapp.com'));
     if (
+      !isFirebaseHostingHost &&
       !effectiveSignal?.aborted &&
       (!serverTtsSpaFallback || Boolean(params.fetchImpl)) &&
       (params.bypassWorkerCooldown || Date.now() > serverTtsCooldownUntil)
@@ -1242,7 +1240,8 @@ export async function fetchXonaTtsAudio(params: {
         }
         if (linked.didTimeout()) {
           serverTtsCooldownUntil = Date.now() + 30_000;
-          lastDetailReason = 'timeout';
+          lastDetailReason = 'server_timeout_3s';
+          recordXonaTtsAdminStatus('server', 'timeout', 'server_timeout_3s');
         } else if (lastDetailReason === 'worker_unreachable') {
           lastDetailReason = 'network_or_cors';
         }
@@ -1985,7 +1984,7 @@ export async function playXonaSpeechWithFallback(params: {
         }
         if (spoke.ok) {
           if (!customSpeakSynth) {
-            recordXonaTtsAdminStatus('playback', 'ok', `device_bn (${bnVoice.lang})`);
+            recordXonaTtsAdminStatus('playback', 'device_fallback', `device_fallback (${bnVoice.lang})`);
           }
           return { ok: true, used: 'device_bn', spokenText };
         }
@@ -2021,7 +2020,7 @@ export async function playXonaSpeechWithFallback(params: {
       }
       if (spokeNative.ok) {
         if (!customSpeakSynth) {
-          recordXonaTtsAdminStatus('playback', 'ok', 'device_bn (native bn-BD)');
+          recordXonaTtsAdminStatus('playback', 'device_fallback', 'device_fallback (native bn-BD)');
         }
         return { ok: true, used: 'device_bn', spokenText };
       }
@@ -2046,7 +2045,7 @@ export async function playXonaSpeechWithFallback(params: {
         }
         if (spokeBnIn.ok) {
           if (!customSpeakSynth) {
-            recordXonaTtsAdminStatus('playback', 'ok', 'device_bn (native bn-IN)');
+            recordXonaTtsAdminStatus('playback', 'device_fallback', 'device_fallback (native bn-IN)');
           }
           return { ok: true, used: 'device_bn', spokenText };
         }
@@ -2217,7 +2216,17 @@ export async function playXonaSpeechWithFallback(params: {
       return { ok: false, aborted: true, used: fetchedBn.source, spokenText, reason: 'aborted' };
     }
     if (played.ok) {
-      recordXonaTtsAdminStatus('playback', 'ok', `${fetchedBn.source} <audio> (${fetchedBn.bytes.byteLength}B)`);
+      const okTag =
+        fetchedBn.source === 'worker'
+          ? 'worker_ok'
+          : fetchedBn.source === 'server_gemini'
+          ? 'server_ok'
+          : 'cache_ok';
+      recordXonaTtsAdminStatus(
+        'playback',
+        okTag,
+        `${okTag} <audio> (${fetchedBn.bytes.byteLength}B)`
+      );
       return { ok: true, used: fetchedBn.source, spokenText };
     }
     failureReason = played.reason || 'playback_error';

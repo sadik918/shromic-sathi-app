@@ -1211,7 +1211,7 @@ test('Live profile editing (emergency contact, phone, address, shift, factory) a
   const entryServerSrc = fs.readFileSync(new URL('../../server.ts', import.meta.url), 'utf8');
   assert.ok(ttsSrc.includes('const startGuardMs = 4500;'), 'Bangla device TTS must get full 4500ms cold-start guard');
   assert.ok(ttsSrc.includes("nativeLocale: 'bn-IN'"), 'Native Android bn-IN retry fallback must be wired');
-  assert.ok(ttsSrc.includes('const CALL_REMOTE_TTS_BUDGET_MS = 6_500;'));
+  assert.ok(ttsSrc.includes('const CALL_REMOTE_TTS_BUDGET_MS = 8_000;'));
   assert.ok(serverSrc.includes('setTimeout(startFallback, 350)'));
   assert.ok(entryServerSrc.includes('একটু অপেক্ষা করুন, দেখে নিচ্ছি।'));
 });
