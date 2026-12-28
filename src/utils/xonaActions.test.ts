@@ -1154,9 +1154,64 @@ test('Prompt 78: report chat card ALWAYS builds real-data mini chart (bar + donu
   assert.equal(donut.items.length, 2);
 });
 
+test('Live profile editing (emergency contact, phone, address, shift, factory) and Bangla voice reliability fixes', async () => {
+  const fs = await import('node:fs');
+  const snap = makeEmptySnapshot();
 
+  // 1) Asking to add emergency contact without a number opens clarify for emergencyContact (never mis-parsed)
+  const askEmg = parseXonaIntent('আমার জরুরি যোগাযোগ নাম্বারটা যোগ করো', snap);
+  assert.equal(askEmg.type, 'clarify');
+  assert.equal(askEmg.clarification.pendingKind, 'profile');
+  assert.equal(askEmg.clarification.pendingProfileField, 'emergencyContact');
 
+  // 2) Bare phone number follow-up resolves cleanly to profile emergencyContact (NEVER expense/loan!)
+  const followEmg = parseXonaIntent('০১৭১২৩৪৫৬৭৮', snap, askEmg.clarification);
+  assert.equal(followEmg.type, 'action');
+  assert.equal(followEmg.proposal.kind, 'profile');
+  assert.equal(followEmg.proposal.profileUpdates?.emergencyContact, '01712345678');
 
+  // 3) Direct emergency contact with name + number
+  const directEmg = parseXonaIntent('জরুরি যোগাযোগ মা 01811223344 যোগ করো', snap);
+  assert.equal(directEmg.type, 'action');
+  assert.equal(directEmg.proposal.kind, 'profile');
+  assert.ok(String(directEmg.proposal.profileUpdates?.emergencyContact || '').includes('01811223344'));
 
+  // 4) Mobile / phone number
+  const phoneRes = parseXonaIntent('আমার মোবাইল নাম্বার 01911223344 সেট করো', snap);
+  assert.equal(phoneRes.type, 'action');
+  assert.equal(phoneRes.proposal.kind, 'profile');
+  assert.equal(phoneRes.proposal.profileUpdates?.phone, '01911223344');
 
+  // 5) Address
+  const addrRes = parseXonaIntent('ঠিকানা গাজীপুর, টঙ্গী যোগ করো', snap);
+  assert.equal(addrRes.type, 'action');
+  assert.equal(addrRes.proposal.kind, 'profile');
+  assert.ok(String(addrRes.proposal.profileUpdates?.address || '').includes('গাজীপুর'));
 
+  // 6) Shift change (direct + clarify)
+  const shiftRes = parseXonaIntent('শিফট চেঞ্জ করে নাইট শিফট করো', snap);
+  assert.equal(shiftRes.type, 'action');
+  assert.equal(shiftRes.proposal.kind, 'profile');
+  assert.equal(shiftRes.proposal.profileUpdates?.shiftPattern, 'night');
+
+  const askShift = parseXonaIntent('শিফট চেঞ্জ করো', snap);
+  assert.equal(askShift.type, 'clarify');
+  assert.equal(askShift.clarification.pendingProfileField, 'shiftPattern');
+  assert.ok(askShift.clarification.quickRepliesBn?.includes('নাইট শিফট'));
+
+  // 7) Factory name
+  const facRes = parseXonaIntent('কারখানার নাম এপেক্স গার্মেন্টস সেট করো', snap);
+  assert.equal(facRes.type, 'action');
+  assert.equal(facRes.proposal.kind, 'profile');
+  assert.ok(String(facRes.proposal.profileUpdates?.factoryName || '').includes('এপেক্স'));
+
+  // 8) Core voice reliability fixes verified in source
+  const ttsSrc = fs.readFileSync(new URL('./xonaTts.ts', import.meta.url), 'utf8');
+  const serverSrc = fs.readFileSync(new URL('./xonaServer.ts', import.meta.url), 'utf8');
+  const entryServerSrc = fs.readFileSync(new URL('../../server.ts', import.meta.url), 'utf8');
+  assert.ok(ttsSrc.includes('const startGuardMs = 4500;'), 'Bangla device TTS must get full 4500ms cold-start guard');
+  assert.ok(ttsSrc.includes("nativeLocale: 'bn-IN'"), 'Native Android bn-IN retry fallback must be wired');
+  assert.ok(ttsSrc.includes('const CALL_REMOTE_TTS_BUDGET_MS = 6_500;'));
+  assert.ok(serverSrc.includes('setTimeout(startFallback, 350)'));
+  assert.ok(entryServerSrc.includes('একটু অপেক্ষা করুন, দেখে নিচ্ছি।'));
+});

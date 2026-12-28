@@ -48,7 +48,12 @@ import {
   isSalaryStructureDefaultUnset,
   maskProfileEmail,
 } from '../utils/profileV2';
-import type { EmploymentType, MoreSubView } from '../types';
+import type { EmploymentType, MoreSubView, WeeklyHolidayDay, WorkShiftPattern } from '../types';
+import {
+  XONA_LIVE_PROFILE_FILL_EVENT,
+  type XonaLiveProfileFillDetail,
+  type XonaProfileEditableField,
+} from '../utils/xonaProfileLiveFill';
 import { fetchXonaPublicClient } from '../utils/integrationsFirestoreClient';
 import {
   XONA_ASSISTANT_NAME_BN,
@@ -228,6 +233,9 @@ export const ProfileViewV2: React.FC<ProfileViewV2Props> = ({
   const [draftTransportFood, setDraftTransportFood] = useState(0);
   const [draftBonus, setDraftBonus] = useState(0);
   const [draftOtRate, setDraftOtRate] = useState(0);
+  const [draftShiftPattern, setDraftShiftPattern] = useState<WorkShiftPattern>('day');
+  const [draftWeeklyHoliday, setDraftWeeklyHoliday] = useState<WeeklyHolidayDay>('friday');
+  const [liveHighlightField, setLiveHighlightField] = useState<XonaProfileEditableField | null>(null);
 
   const openPersonalEdit = () => {
     setDraftName(profile.fullName || user?.displayName || '');
@@ -259,6 +267,8 @@ export const ProfileViewV2: React.FC<ProfileViewV2Props> = ({
     setDraftTransportFood(unset ? 0 : sal.transportAllowance + sal.foodAllowance);
     setDraftBonus(profile.attendanceBonus || 0);
     setDraftOtRate(profile.otCustomHourlyRate || 0);
+    setDraftShiftPattern(profile.shiftPattern || 'day');
+    setDraftWeeklyHoliday(profile.weeklyHolidayDay || 'friday');
     setEditingSection('job');
   };
 
@@ -310,6 +320,8 @@ export const ProfileViewV2: React.FC<ProfileViewV2Props> = ({
       attendanceBonus: Math.max(0, Number(draftBonus) || 0),
       otCustomHourlyRate: Math.max(0, Number(draftOtRate) || 0),
       otCalculationMode: draftOtRate > 0 ? 'manual' : profile.otCalculationMode,
+      shiftPattern: draftShiftPattern,
+      weeklyHolidayDay: draftWeeklyHoliday,
     });
     setEditingSection(null);
     onShowNotice(
@@ -373,10 +385,143 @@ export const ProfileViewV2: React.FC<ProfileViewV2Props> = ({
 
   const shiftLabel = useMemo(() => {
     const p = profile.shiftPattern || 'day';
+    if (p === 'night') return isBn ? 'নাইট শিফট' : 'Night Shift';
     if (p === 'general') return isBn ? 'জেনারেল শিফট' : 'General Shift';
     if (p === 'weekly_rotation') return isBn ? 'রোটেশন শিফট' : 'Rotating Shift';
     return isBn ? 'ডে শিফট' : 'Day Shift';
   }, [profile.shiftPattern, isBn]);
+
+  // Listen for Xona live field-fill events so the user literally sees fields open, highlight, type, and save
+  useEffect(() => {
+    let timers: number[] = [];
+    const clearAll = () => {
+      timers.forEach((t) => window.clearTimeout(t));
+      timers = [];
+    };
+
+    const onLiveFill = (evt: Event) => {
+      const detail = (evt as CustomEvent<XonaLiveProfileFillDetail>).detail;
+      if (!detail) return;
+      clearAll();
+
+      // Seed drafts from latest saved profile first
+      setDraftName(profile.fullName || user?.displayName || '');
+      setDraftPhone(profile.phone || '');
+      setDraftEmergency(profile.emergencyContact || '');
+      setDraftAddress(profile.address || '');
+      const unset = isSalaryStructureDefaultUnset({
+        basicSalary: profile.basicSalary,
+        grossSalary: profile.grossSalary,
+        attendanceBonus: profile.attendanceBonus,
+      });
+      const sal = getSalaryStructure(profile);
+      setDraftFactoryName(profile.factoryName || '');
+      setDraftFactoryBranch(profile.factoryBranch || '');
+      setDraftDepartment(profile.department || '');
+      setDraftDesignation(profile.designation || '');
+      setDraftEmployeeId(profile.employeeId || '');
+      setDraftEmploymentType(profile.employmentType || 'permanent');
+      setDraftJoiningDate(profile.joiningDate || todayISO);
+      setDraftSalaryGrade(profile.salaryGrade || '');
+      setDraftGross(unset ? 0 : sal.grossSalary);
+      setDraftBasic(unset ? 0 : sal.basicSalary);
+      setDraftHouseRent(unset ? 0 : sal.houseRentAllowance);
+      setDraftMedical(unset ? 0 : sal.medicalAllowance);
+      setDraftTransportFood(unset ? 0 : sal.transportAllowance + sal.foodAllowance);
+      setDraftBonus(profile.attendanceBonus || 0);
+      setDraftOtRate(profile.otCustomHourlyRate || 0);
+      setDraftShiftPattern(profile.shiftPattern || 'day');
+      setDraftWeeklyHoliday(profile.weeklyHolidayDay || 'friday');
+
+      setEditingSection(detail.section);
+      const focusKey = detail.focusField;
+      if (focusKey) {
+        setLiveHighlightField(focusKey);
+        timers.push(
+          window.setTimeout(() => {
+            const el = document.querySelector<HTMLElement>(`[data-xona-field="${focusKey}"]`);
+            if (el) {
+              el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              el.focus?.({ preventScroll: true });
+            }
+          }, 90)
+        );
+      }
+
+      const setterMap: Partial<Record<XonaProfileEditableField, (v: string) => void>> = {
+        fullName: setDraftName,
+        phone: setDraftPhone,
+        emergencyContact: setDraftEmergency,
+        address: setDraftAddress,
+        factoryName: setDraftFactoryName,
+        factoryBranch: setDraftFactoryBranch,
+        department: setDraftDepartment,
+        designation: setDraftDesignation,
+        employeeId: setDraftEmployeeId,
+        salaryGrade: setDraftSalaryGrade,
+      };
+
+      const entries = Object.entries(detail.updates || {}) as Array<[XonaProfileEditableField, unknown]>;
+      let maxAnimEndMs = 200;
+
+      for (const [k, rawVal] of entries) {
+        if (k === 'shiftPattern' && typeof rawVal === 'string') {
+          timers.push(
+            window.setTimeout(() => setDraftShiftPattern(rawVal as WorkShiftPattern), 180)
+          );
+          maxAnimEndMs = Math.max(maxAnimEndMs, 420);
+        } else if (k === 'weeklyHolidayDay' && typeof rawVal === 'string') {
+          timers.push(
+            window.setTimeout(() => setDraftWeeklyHoliday(rawVal as WeeklyHolidayDay), 180)
+          );
+          maxAnimEndMs = Math.max(maxAnimEndMs, 420);
+        } else if (k === 'employmentType' && typeof rawVal === 'string') {
+          timers.push(
+            window.setTimeout(() => setDraftEmploymentType(rawVal as EmploymentType), 180)
+          );
+          maxAnimEndMs = Math.max(maxAnimEndMs, 420);
+        } else if (typeof rawVal === 'string' && setterMap[k]) {
+          const setter = setterMap[k]!;
+          const target = rawVal;
+          const stepMs = target.length > 0 ? Math.min(35, Math.max(14, Math.floor(650 / target.length))) : 0;
+          setter('');
+          for (let i = 1; i <= target.length; i += 1) {
+            const slice = target.slice(0, i);
+            timers.push(window.setTimeout(() => setter(slice), 120 + i * stepMs));
+          }
+          maxAnimEndMs = Math.max(maxAnimEndMs, 180 + target.length * stepMs);
+        }
+      }
+
+      if (detail.autoSave && entries.length > 0) {
+        timers.push(
+          window.setTimeout(() => {
+            void updateProfile(detail.updates).then(() => {
+              onShowNotice(
+                isBn ? 'জোনা প্রোফাইল তথ্য আপডেট করে সেভ করেছে।' : 'Xona updated and saved your Profile.'
+              );
+              timers.push(
+                window.setTimeout(() => {
+                  setEditingSection(null);
+                  setLiveHighlightField(null);
+                }, 480)
+              );
+            });
+          }, maxAnimEndMs + 140)
+        );
+      } else {
+        timers.push(
+          window.setTimeout(() => setLiveHighlightField(null), 3500)
+        );
+      }
+    };
+
+    window.addEventListener(XONA_LIVE_PROFILE_FILL_EVENT, onLiveFill);
+    return () => {
+      clearAll();
+      window.removeEventListener(XONA_LIVE_PROFILE_FILL_EVENT, onLiveFill);
+    };
+  }, [isBn, onShowNotice, profile, todayISO, updateProfile, user?.displayName]);
 
   const employmentLabel = (t: EmploymentType) => {
     if (!isBn) {
@@ -720,10 +865,15 @@ export const ProfileViewV2: React.FC<ProfileViewV2Props> = ({
                 <input
                   type="text"
                   data-testid="profile-personal-name-input"
+                  data-xona-field="fullName"
                   value={draftName}
                   onChange={(e) => setDraftName(e.target.value)}
                   required
-                  className="w-full min-h-[48px] px-3.5 rounded-[14px] border border-[#D1FAE5] dark:border-slate-600 bg-white dark:bg-slate-800 text-[15px] text-[#1F2937] dark:text-white"
+                  className={`w-full min-h-[48px] px-3.5 rounded-[14px] border bg-white dark:bg-slate-800 text-[15px] text-[#1F2937] dark:text-white transition-all ${
+                    liveHighlightField === 'fullName'
+                      ? 'border-[#059669] ring-2 ring-[#059669]/40 bg-[#ECFDF5]/60 dark:bg-emerald-950/30'
+                      : 'border-[#D1FAE5] dark:border-slate-600'
+                  }`}
                 />
               </div>
               <div>
@@ -733,9 +883,14 @@ export const ProfileViewV2: React.FC<ProfileViewV2Props> = ({
                 <input
                   type="tel"
                   data-testid="profile-personal-phone-input"
+                  data-xona-field="phone"
                   value={draftPhone}
                   onChange={(e) => setDraftPhone(e.target.value)}
-                  className="w-full min-h-[48px] px-3.5 rounded-[14px] border border-[#D1FAE5] dark:border-slate-600 bg-white dark:bg-slate-800 text-[15px] text-[#1F2937] dark:text-white"
+                  className={`w-full min-h-[48px] px-3.5 rounded-[14px] border bg-white dark:bg-slate-800 text-[15px] text-[#1F2937] dark:text-white transition-all ${
+                    liveHighlightField === 'phone'
+                      ? 'border-[#059669] ring-2 ring-[#059669]/40 bg-[#ECFDF5]/60 dark:bg-emerald-950/30'
+                      : 'border-[#D1FAE5] dark:border-slate-600'
+                  }`}
                 />
               </div>
               <div>
@@ -744,9 +899,15 @@ export const ProfileViewV2: React.FC<ProfileViewV2Props> = ({
                 </label>
                 <input
                   type="text"
+                  data-testid="profile-personal-emergency-input"
+                  data-xona-field="emergencyContact"
                   value={draftEmergency}
                   onChange={(e) => setDraftEmergency(e.target.value)}
-                  className="w-full min-h-[48px] px-3.5 rounded-[14px] border border-[#D1FAE5] dark:border-slate-600 bg-white dark:bg-slate-800 text-[15px] text-[#1F2937] dark:text-white"
+                  className={`w-full min-h-[48px] px-3.5 rounded-[14px] border bg-white dark:bg-slate-800 text-[15px] text-[#1F2937] dark:text-white transition-all ${
+                    liveHighlightField === 'emergencyContact'
+                      ? 'border-[#059669] ring-2 ring-[#059669]/40 bg-[#ECFDF5]/60 dark:bg-emerald-950/30'
+                      : 'border-[#D1FAE5] dark:border-slate-600'
+                  }`}
                 />
               </div>
               <div>
@@ -756,9 +917,14 @@ export const ProfileViewV2: React.FC<ProfileViewV2Props> = ({
                 <input
                   type="text"
                   data-testid="profile-personal-address-input"
+                  data-xona-field="address"
                   value={draftAddress}
                   onChange={(e) => setDraftAddress(e.target.value)}
-                  className="w-full min-h-[48px] px-3.5 rounded-[14px] border border-[#D1FAE5] dark:border-slate-600 bg-white dark:bg-slate-800 text-[15px] text-[#1F2937] dark:text-white"
+                  className={`w-full min-h-[48px] px-3.5 rounded-[14px] border bg-white dark:bg-slate-800 text-[15px] text-[#1F2937] dark:text-white transition-all ${
+                    liveHighlightField === 'address'
+                      ? 'border-[#059669] ring-2 ring-[#059669]/40 bg-[#ECFDF5]/60 dark:bg-emerald-950/30'
+                      : 'border-[#D1FAE5] dark:border-slate-600'
+                  }`}
                 />
               </div>
             </div>
@@ -844,9 +1010,14 @@ export const ProfileViewV2: React.FC<ProfileViewV2Props> = ({
                 <input
                   type="text"
                   data-testid="profile-factory-name-input"
+                  data-xona-field="factoryName"
                   value={draftFactoryName}
                   onChange={(e) => setDraftFactoryName(e.target.value)}
-                  className="w-full min-h-[48px] px-3.5 rounded-[14px] border border-[#D1FAE5] dark:border-slate-600 bg-white dark:bg-slate-800 text-[15px] text-[#1F2937] dark:text-white"
+                  className={`w-full min-h-[48px] px-3.5 rounded-[14px] border bg-white dark:bg-slate-800 text-[15px] text-[#1F2937] dark:text-white transition-all ${
+                    liveHighlightField === 'factoryName'
+                      ? 'border-[#059669] ring-2 ring-[#059669]/40 bg-[#ECFDF5]/60 dark:bg-emerald-950/30'
+                      : 'border-[#D1FAE5] dark:border-slate-600'
+                  }`}
                 />
               </div>
               <div>
@@ -855,9 +1026,14 @@ export const ProfileViewV2: React.FC<ProfileViewV2Props> = ({
                 </label>
                 <input
                   type="text"
+                  data-xona-field="designation"
                   value={draftDesignation}
                   onChange={(e) => setDraftDesignation(e.target.value)}
-                  className="w-full min-h-[48px] px-3.5 rounded-[14px] border border-[#D1FAE5] dark:border-slate-600 bg-white dark:bg-slate-800 text-[15px] text-[#1F2937] dark:text-white"
+                  className={`w-full min-h-[48px] px-3.5 rounded-[14px] border bg-white dark:bg-slate-800 text-[15px] text-[#1F2937] dark:text-white transition-all ${
+                    liveHighlightField === 'designation'
+                      ? 'border-[#059669] ring-2 ring-[#059669]/40 bg-[#ECFDF5]/60 dark:bg-emerald-950/30'
+                      : 'border-[#D1FAE5] dark:border-slate-600'
+                  }`}
                 />
               </div>
               <div>
@@ -866,9 +1042,14 @@ export const ProfileViewV2: React.FC<ProfileViewV2Props> = ({
                 </label>
                 <input
                   type="text"
+                  data-xona-field="employeeId"
                   value={draftEmployeeId}
                   onChange={(e) => setDraftEmployeeId(e.target.value)}
-                  className="w-full min-h-[48px] px-3.5 rounded-[14px] border border-[#D1FAE5] dark:border-slate-600 bg-white dark:bg-slate-800 text-[15px] text-[#1F2937] dark:text-white"
+                  className={`w-full min-h-[48px] px-3.5 rounded-[14px] border bg-white dark:bg-slate-800 text-[15px] text-[#1F2937] dark:text-white transition-all ${
+                    liveHighlightField === 'employeeId'
+                      ? 'border-[#059669] ring-2 ring-[#059669]/40 bg-[#ECFDF5]/60 dark:bg-emerald-950/30'
+                      : 'border-[#D1FAE5] dark:border-slate-600'
+                  }`}
                 />
               </div>
               <div>
@@ -889,9 +1070,14 @@ export const ProfileViewV2: React.FC<ProfileViewV2Props> = ({
                 </label>
                 <input
                   type="text"
+                  data-xona-field="factoryBranch"
                   value={draftFactoryBranch}
                   onChange={(e) => setDraftFactoryBranch(e.target.value)}
-                  className="w-full min-h-[48px] px-3.5 rounded-[14px] border border-[#D1FAE5] dark:border-slate-600 bg-white dark:bg-slate-800 text-[15px] text-[#1F2937] dark:text-white"
+                  className={`w-full min-h-[48px] px-3.5 rounded-[14px] border bg-white dark:bg-slate-800 text-[15px] text-[#1F2937] dark:text-white transition-all ${
+                    liveHighlightField === 'factoryBranch'
+                      ? 'border-[#059669] ring-2 ring-[#059669]/40 bg-[#ECFDF5]/60 dark:bg-emerald-950/30'
+                      : 'border-[#D1FAE5] dark:border-slate-600'
+                  }`}
                 />
               </div>
               <div>
@@ -900,9 +1086,14 @@ export const ProfileViewV2: React.FC<ProfileViewV2Props> = ({
                 </label>
                 <input
                   type="text"
+                  data-xona-field="department"
                   value={draftDepartment}
                   onChange={(e) => setDraftDepartment(e.target.value)}
-                  className="w-full min-h-[48px] px-3.5 rounded-[14px] border border-[#D1FAE5] dark:border-slate-600 bg-white dark:bg-slate-800 text-[15px] text-[#1F2937] dark:text-white"
+                  className={`w-full min-h-[48px] px-3.5 rounded-[14px] border bg-white dark:bg-slate-800 text-[15px] text-[#1F2937] dark:text-white transition-all ${
+                    liveHighlightField === 'department'
+                      ? 'border-[#059669] ring-2 ring-[#059669]/40 bg-[#ECFDF5]/60 dark:bg-emerald-950/30'
+                      : 'border-[#D1FAE5] dark:border-slate-600'
+                  }`}
                 />
               </div>
               <div>
@@ -927,10 +1118,60 @@ export const ProfileViewV2: React.FC<ProfileViewV2Props> = ({
                 </label>
                 <input
                   type="text"
+                  data-xona-field="salaryGrade"
                   value={draftSalaryGrade}
                   onChange={(e) => setDraftSalaryGrade(e.target.value)}
-                  className="w-full min-h-[48px] px-3.5 rounded-[14px] border border-[#D1FAE5] dark:border-slate-600 bg-white dark:bg-slate-800 text-[15px] text-[#1F2937] dark:text-white"
+                  className={`w-full min-h-[48px] px-3.5 rounded-[14px] border bg-white dark:bg-slate-800 text-[15px] text-[#1F2937] dark:text-white transition-all ${
+                    liveHighlightField === 'salaryGrade'
+                      ? 'border-[#059669] ring-2 ring-[#059669]/40 bg-[#ECFDF5]/60 dark:bg-emerald-950/30'
+                      : 'border-[#D1FAE5] dark:border-slate-600'
+                  }`}
                 />
+              </div>
+              <div>
+                <label className="block text-[14px] font-semibold text-[#374151] dark:text-slate-200 mb-1">
+                  {isBn ? 'শিফট' : 'Shift'}
+                </label>
+                <select
+                  data-testid="profile-shift-select"
+                  data-xona-field="shiftPattern"
+                  value={draftShiftPattern}
+                  onChange={(e) => setDraftShiftPattern(e.target.value as WorkShiftPattern)}
+                  className={`w-full min-h-[48px] px-3.5 rounded-[14px] border bg-white dark:bg-slate-800 text-[15px] text-[#1F2937] dark:text-white transition-all ${
+                    liveHighlightField === 'shiftPattern'
+                      ? 'border-[#059669] ring-2 ring-[#059669]/40 bg-[#ECFDF5]/60 dark:bg-emerald-950/30'
+                      : 'border-[#D1FAE5] dark:border-slate-600'
+                  }`}
+                >
+                  <option value="day">{isBn ? 'ডে শিফট' : 'Day Shift'}</option>
+                  <option value="night">{isBn ? 'নাইট শিফট' : 'Night Shift'}</option>
+                  <option value="weekly_rotation">{isBn ? 'রোটেশন শিফট' : 'Rotating Shift'}</option>
+                  <option value="general">{isBn ? 'জেনারেল শিফট' : 'General Shift'}</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[14px] font-semibold text-[#374151] dark:text-slate-200 mb-1">
+                  {isBn ? 'সাপ্তাহিক ছুটি' : 'Weekly holiday'}
+                </label>
+                <select
+                  data-testid="profile-holiday-select"
+                  data-xona-field="weeklyHolidayDay"
+                  value={draftWeeklyHoliday}
+                  onChange={(e) => setDraftWeeklyHoliday(e.target.value as WeeklyHolidayDay)}
+                  className={`w-full min-h-[48px] px-3.5 rounded-[14px] border bg-white dark:bg-slate-800 text-[15px] text-[#1F2937] dark:text-white transition-all ${
+                    liveHighlightField === 'weeklyHolidayDay'
+                      ? 'border-[#059669] ring-2 ring-[#059669]/40 bg-[#ECFDF5]/60 dark:bg-emerald-950/30'
+                      : 'border-[#D1FAE5] dark:border-slate-600'
+                  }`}
+                >
+                  <option value="friday">{isBn ? 'শুক্রবার' : 'Friday'}</option>
+                  <option value="saturday">{isBn ? 'শনিবার' : 'Saturday'}</option>
+                  <option value="sunday">{isBn ? 'রবিবার' : 'Sunday'}</option>
+                  <option value="monday">{isBn ? 'সোমবার' : 'Monday'}</option>
+                  <option value="tuesday">{isBn ? 'মঙ্গলবার' : 'Tuesday'}</option>
+                  <option value="wednesday">{isBn ? 'বুধবার' : 'Wednesday'}</option>
+                  <option value="thursday">{isBn ? 'বৃহস্পতিবার' : 'Thursday'}</option>
+                </select>
               </div>
             </div>
 

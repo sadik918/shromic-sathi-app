@@ -1054,11 +1054,12 @@ export async function synthesizeXonaSpeech(
           resp.status === 503 ||
           resp.status === 504
         ) {
-          workerTtsNotImplementedUntil = Date.now() + 60_000;
+          workerTtsNotImplementedUntil = Date.now() + 10 * 60_000;
         }
       }
     } catch {
       lastFailureReason = 'worker_timeout';
+      workerTtsNotImplementedUntil = Date.now() + 10 * 60_000;
       pushAudit(state, {
         action: 'tts_synthesized',
         actorUid: 'worker_external',
@@ -1194,7 +1195,7 @@ export async function synthesizeXonaSpeech(
         return;
       }
 
-      hedgeTimer = setTimeout(startFallback, 1000);
+      hedgeTimer = setTimeout(startFallback, 350);
 
       void callContentTtsModel(XONA_TTS_CONTENT_PRIMARY_MODEL).then((res) => {
         primaryDone = true;

@@ -63,6 +63,7 @@ export interface SpeakSynthesisOptions {
   voice: SpeechSynthesisVoice | null;
   rate: number;
   pitch: number;
+  nativeLocale?: string;
   signal?: AbortSignal;
   onStart?: () => void;
 }
@@ -76,7 +77,7 @@ const MAX_SESSION_CACHE_BYTES = 64 * 1024;
 const WORKER_TTS_TIMEOUT_MS = 2_200;
 const SERVER_TTS_TIMEOUT_MS = 11_000;
 /** Allow verified remote soft female Bangla audio enough time to arrive; fallback immediately on error/block/timeout. */
-const CALL_REMOTE_TTS_BUDGET_MS = 9_000;
+const CALL_REMOTE_TTS_BUDGET_MS = 6_500;
 const XONA_TTS_ADMIN_LOGS_KEY = 'shromik_xona_tts_admin_logs_v1';
 const MAX_ADMIN_TTS_LOGS = 15;
 // Valid 44-byte silent 16-bit mono WAV used strictly to unlock HTMLAudioElement inside user gesture
@@ -1644,9 +1645,9 @@ async function speakViaDeviceSynthesisDetailed(
       const utter = new SpeechSynthesisUtterance(opts.text);
       if (opts.voice) {
         utter.voice = opts.voice;
-        utter.lang = opts.voice.lang || (opts.lang === 'bn' ? 'bn-BD' : 'en-US');
+        utter.lang = opts.voice.lang || opts.nativeLocale || (opts.lang === 'bn' ? 'bn-BD' : 'en-US');
       } else {
-        utter.lang = opts.lang === 'bn' ? 'bn-BD' : 'en-US';
+        utter.lang = opts.nativeLocale || (opts.lang === 'bn' ? 'bn-BD' : 'en-US');
       }
       utter.rate = clampXonaVoiceRate(opts.rate);
       utter.pitch = opts.pitch;
@@ -1690,7 +1691,7 @@ async function speakViaDeviceSynthesisDetailed(
 
       const beginSpeak = () => {
         if (settled || opts.signal?.aborted) return;
-        const startGuardMs = opts.lang === 'bn' ? 1800 : 4500;
+        const startGuardMs = 4500;
         startGuardTimer = window.setTimeout(() => {
           if (!started && !settled) {
             try {
@@ -1995,9 +1996,35 @@ export async function playXonaSpeechWithFallback(params: {
         failureReason = 'playback_blocked';
         exactError = `speechSynthesis: ${spokeNative.errorCode}`;
         recordXonaTtsAdminStatus('playback', 'blocked', exactError);
-      } else if (spokeNative.errorCode) {
-        exactError = exactError || `speechSynthesis: ${spokeNative.errorCode}`;
-        recordXonaTtsAdminStatus('playback', 'synth_err', exactError);
+      } else if (!params.signal?.aborted) {
+        // Retry native bn-IN for Android phones that bundle Bengali (India) instead of bn-BD
+        const spokeBnIn = await trySpeakSynth({
+          text: spokenText,
+          lang: 'bn',
+          voice: null,
+          nativeLocale: 'bn-IN',
+          rate,
+          pitch: 1.05,
+          signal: params.signal,
+          onStart: params.onAudioStart,
+        });
+        if (params.signal?.aborted) {
+          return { ok: false, aborted: true, used: 'device_bn', spokenText, reason: 'aborted' };
+        }
+        if (spokeBnIn.ok) {
+          if (!customSpeakSynth) {
+            recordXonaTtsAdminStatus('playback', 'ok', 'device_bn (native bn-IN)');
+          }
+          return { ok: true, used: 'device_bn', spokenText };
+        }
+        if (spokeBnIn.errorCode === 'not-allowed') {
+          failureReason = 'playback_blocked';
+          exactError = `speechSynthesis: ${spokeBnIn.errorCode}`;
+          recordXonaTtsAdminStatus('playback', 'blocked', exactError);
+        } else if (spokeNative.errorCode || spokeBnIn.errorCode) {
+          exactError = exactError || `speechSynthesis: ${spokeBnIn.errorCode || spokeNative.errorCode}`;
+          recordXonaTtsAdminStatus('playback', 'synth_err', exactError);
+        }
       }
     }
     return null;

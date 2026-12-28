@@ -1374,6 +1374,28 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Shromik Sathi server running on http://0.0.0.0:${PORT}`);
+    // Pre-warm core Bangla soft-female voice clips into server RAM cache (non-blocking)
+    if (ttsContentAi || audioAi) {
+      const warmPhrases = [
+        'একটু অপেক্ষা করুন, দেখে নিচ্ছি।',
+        'আসসালামু আলাইকুম! আমি জোনা — কেমন আছেন? বলুন, কীভাবে সাহায্য করতে পারি?',
+        'কার্ডটি নিচে দেখিয়েছি — ঠিক থাকলে হ্যাঁ বলুন বা চাপুন, না হলে না বলুন।',
+      ];
+      void (async () => {
+        for (const phrase of warmPhrases) {
+          try {
+            await synthesizeXonaSpeech(xonaState, {
+              text: phrase,
+              lang: 'bn',
+              contentAi: ttsContentAi as unknown as XonaContentTtsClient | null,
+              audioAi: audioAi as unknown as XonaAudioAiClient | null,
+            });
+          } catch {
+            // Non-blocking warmup failure; live requests retry normally
+          }
+        }
+      })();
+    }
   });
 }
 

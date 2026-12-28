@@ -29,6 +29,7 @@ import type {
   ReminderItem,
   SalaryPayment,
   WorkerContact,
+  WorkerProfile,
 } from '../types';
 import { useData } from '../context/DataContext';
 import { addHoursToTime, calculateOvertimeEstimate, getEffectiveHourlyOtRate, isFutureDate, roundCurrency, toBengaliDigits } from '../utils/calculations';
@@ -158,6 +159,7 @@ import { XonaRichMessage } from './XonaRichMessage';
 import { XonaChatDemoCard } from './XonaChatDemoCard';
 import { XonaDemoTourOverlay } from './XonaDemoTourOverlay';
 import { resolveXonaDemoTour, type XonaTourDefinition } from '../utils/xonaDemoTour';
+import { dispatchXonaLiveProfileFill } from '../utils/xonaProfileLiveFill';
 import { fetchXonaPublicClient } from '../utils/integrationsFirestoreClient';
 import { classifyXonaActionCategory, getDhakaDateAndMonth } from '../utils/xonaAnalytics';
 import { logXonaUsageEventClient } from '../utils/xonaAnalyticsClient';
@@ -2001,13 +2003,13 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         return;
       }
 
-      // Speak call greeting FIRST; start listening ONLY after greeting ends (no overlap)
+      // Speak call greeting FIRST (use seed 0 on fresh calls so server-warmed RAM cache returns <50ms!)
       const greetText = buildXonaGreeting({
         guideLabelBn: currentGuide.labelBn,
         guideLabelEn: currentGuide.labelEn,
         lang: callGreetLang,
-        userName: data.profile.fullName,
-        seed: greetingSeed,
+        userName: '',
+        seed: 0,
         mentionTab: false,
       });
       const greetId = `xona_call_greet_${Date.now()}`;
@@ -2054,6 +2056,18 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     pingXonaKeepWarmHealth();
     void prefetchXonaTtsAudio({
       text: XONA_MUSE_WAIT_PHRASE_BN,
+      lang: 'bn',
+      workerUrl: publicConfig.workerUrl,
+    });
+    void prefetchXonaTtsAudio({
+      text: buildXonaGreeting({
+        guideLabelBn: currentGuide.labelBn,
+        guideLabelEn: currentGuide.labelEn,
+        lang: 'bn',
+        userName: '',
+        seed: 0,
+        mentionTab: false,
+      }),
       lang: 'bn',
       workerUrl: publicConfig.workerUrl,
     });
@@ -2552,6 +2566,21 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
               }
             };
           }
+        } else if (proposal.kind === 'profile' && proposal.profileUpdates) {
+          const prevFields = (proposal.previousRecord || {}) as Partial<WorkerProfile>;
+          const updates = proposal.profileUpdates;
+          onNavigate?.('more', 'profile');
+          // Let React mount ProfileViewV2 first, then visibly open, scroll, highlight, type & save!
+          window.setTimeout(() => {
+            dispatchXonaLiveProfileFill({
+              updates,
+              focusField: proposal.profileFocusField,
+              autoSave: true,
+            });
+          }, 180);
+          undoFn = async () => {
+            await data.updateProfile(prevFields);
+          };
         }
 
         const savedSummary = formatSavedSummary(verifiedProposal, actionLang);
@@ -2660,6 +2689,15 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
               ctaLabelEn: 'View in Alarms',
               dateISO: proposal.date,
               highlightRecordId: savedRecordId,
+            }
+          : proposal.kind === 'profile'
+          ? {
+              tab: 'more',
+              sub: 'profile',
+              labelBn: 'প্রোফাইল ও সেটিংস',
+              labelEn: 'Profile & Settings',
+              ctaLabelBn: 'প্রোফাইলে দেখুন',
+              ctaLabelEn: 'View in Profile',
             }
           : {
               tab: 'more',
@@ -3381,6 +3419,21 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         setPendingClarification(parsed.clarification);
         setPendingProposal(null);
         pendingProposalRef.current = null;
+        if (
+          parsed.clarification.pendingKind === 'profile' &&
+          parsed.clarification.pendingProfileField
+        ) {
+          // Open Profile right in front of the user and highlight the target field live!
+          onNavigate?.('more', 'profile');
+          const focusField = parsed.clarification.pendingProfileField;
+          window.setTimeout(() => {
+            dispatchXonaLiveProfileFill({
+              updates: {},
+              focusField,
+              autoSave: false,
+            });
+          }, 180);
+        }
         void logXonaUsageEventClient({
           inputType,
           actionCategory: classifyXonaActionCategory({
@@ -3656,7 +3709,12 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       if (autoSpeakRef.current && isReplyBn) {
         museWaitTimer = window.setTimeout(() => {
           museWaitTimer = null;
-          if (!controller.signal.aborted && !streamStoppedRef.current && autoSpeakRef.current) {
+          if (
+            !controller.signal.aborted &&
+            !streamStoppedRef.current &&
+            autoSpeakRef.current &&
+            !ttsQueueRef.current?.speaking
+          ) {
             speakText(`xona_wait_${Date.now()}`, XONA_MUSE_WAIT_PHRASE_BN, 'bn');
           }
         }, 1150);

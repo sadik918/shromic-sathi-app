@@ -14,7 +14,9 @@ import type {
   ReminderItem,
   SalaryPayment,
   SalaryRecord,
+  WeeklyHolidayDay,
   WorkerProfile,
+  WorkShiftPattern,
 } from '../types';
 import {
   calculateOvertimeEstimate,
@@ -48,6 +50,11 @@ import {
   type XonaPanelContext,
   type XonaRichBlock,
 } from './xonaGuide';
+import {
+  formatXonaProfileValue,
+  getXonaProfileFieldLabel,
+  type XonaProfileEditableField,
+} from './xonaProfileLiveFill';
 
 export type XonaActionKind =
   | 'overtime'
@@ -57,7 +64,8 @@ export type XonaActionKind =
   | 'loan'
   | 'reminder'
   | 'alarm'
-  | 'note';
+  | 'note'
+  | 'profile';
 
 export type XonaActionOperation = 'create' | 'update' | 'delete';
 
@@ -118,6 +126,9 @@ export interface XonaActionProposal {
   alarmTime?: string; // HH:mm
   title?: string; // reminder / alarm / note / description
   notes?: string;
+  // Profile live-edit payload
+  profileUpdates?: Partial<WorkerProfile>;
+  profileFocusField?: XonaProfileEditableField;
   // Confirmation metadata
   duplicateWarningBn?: string;
   duplicateWarningEn?: string;
@@ -143,6 +154,7 @@ export interface XonaClarificationPrompt {
   pendingDirection?: PersonalLoanDirection;
   pendingAmount?: number;
   pendingAlarmHour?: number;
+  pendingProfileField?: XonaProfileEditableField;
   quickRepliesBn?: string[];
   quickRepliesEn?: string[];
 }
@@ -907,15 +919,300 @@ function detectProtectedSettingsIntent(normalized: string): XonaIntentResult | n
     };
   }
 
-  if (/(প্রোফাইল|পাসওয়ার্ড|পাসওয়ার্ড|ইমেইল|ফোন\s*নম্বর|নাম\s*বদলা|profile|password|email)/.test(normalized)) {
+  if (/(পাসওয়ার্ড|পাসওয়ার্ড|ইমেইল|password|email)/.test(normalized)) {
     return {
       type: 'protected_guide',
       replyBn:
-        'নিরাপত্তার কারণে প্রোফাইল, ফোন নম্বর, ইমেইল বা পাসওয়ার্ড ভয়েস কমান্ডে পরিবর্তন করা যায় না। নিচের বাটনে চাপ দিয়ে প্রোফাইল ও সেটিংস পেজ খুলুন।',
+        'নিরাপত্তার কারণে ইমেইল বা পাসওয়ার্ড ভয়েস কমান্ডে পরিবর্তন করা যায় না। নিচের বাটনে চাপ দিয়ে প্রোফাইল ও সেটিংস পেজ খুলুন।',
       replyEn:
-        'For safety, your profile, phone, email, or password cannot be changed by voice. Tap below to open Profile & Settings.',
+        'For safety, your email or password cannot be changed by voice. Tap below to open Profile & Settings.',
       navigate: { tab: 'more', sub: 'profile', labelBn: 'প্রোফাইল ও সেটিংস', labelEn: 'Profile & Settings' },
     };
+  }
+
+  return null;
+}
+
+const BD_PHONE_PATTERN = /(?:\+?880\s*-?\s*)?01[3-9]\d{2}[-\s]?\d{6}/;
+
+function cleanExtractedPhone(raw: string): string {
+  const digits = toEnglishDigits(raw).replace(/[^\d+]/g, '');
+  if (/^\+?8801[3-9]\d{8}$/.test(digits)) {
+    return digits.startsWith('+') ? digits : `+${digits}`;
+  }
+  const m = digits.match(/01[3-9]\d{8}/);
+  return m ? m[0] : '';
+}
+
+function parseShiftPatternFromText(normalized: string): WorkShiftPattern | null {
+  if (/(নাইট|রাত|রাতের|night)/.test(normalized)) return 'night';
+  if (/(রোটেশন|রোটেটিং|সাপ্তাহিক\s*শিফট|rotat)/.test(normalized)) return 'weekly_rotation';
+  if (/(জেনারেল|সাধারণ|general)/.test(normalized)) return 'general';
+  if (/(ডে|দিন|দিনের|\bday\b)/.test(normalized)) return 'day';
+  return null;
+}
+
+function parseWeeklyHolidayFromText(normalized: string): WeeklyHolidayDay | null {
+  if (/(শুক্রবার|friday)/.test(normalized)) return 'friday';
+  if (/(শনিবার|saturday)/.test(normalized)) return 'saturday';
+  if (/(রবিবার|রোববার|sunday)/.test(normalized)) return 'sunday';
+  if (/(সোমবার|monday)/.test(normalized)) return 'monday';
+  if (/(মঙ্গলবার|tuesday)/.test(normalized)) return 'tuesday';
+  if (/(বুধবার|wednesday)/.test(normalized)) return 'wednesday';
+  if (/(বৃহস্পতিবার|thursday)/.test(normalized)) return 'thursday';
+  return null;
+}
+
+function buildProfileProposal(params: {
+  updates: Partial<WorkerProfile>;
+  focusField: XonaProfileEditableField;
+  rawTranscript: string;
+  snapshot: XonaDataSnapshot;
+}): XonaActionProposal {
+  const { updates, focusField, rawTranscript, snapshot } = params;
+  const previousFields: Partial<WorkerProfile> = {};
+  const oldPartsBn: string[] = [];
+  const oldPartsEn: string[] = [];
+  for (const k of Object.keys(updates) as Array<keyof WorkerProfile>) {
+    (previousFields as Record<string, unknown>)[k] = snapshot.profile[k];
+    oldPartsBn.push(
+      `${getXonaProfileFieldLabel(k, 'bn')}: ${formatXonaProfileValue(k, snapshot.profile[k], 'bn')}`
+    );
+    oldPartsEn.push(
+      `${getXonaProfileFieldLabel(k, 'en')}: ${formatXonaProfileValue(k, snapshot.profile[k], 'en')}`
+    );
+  }
+  return {
+    id: makeProposalId(),
+    operation: 'update',
+    kind: 'profile',
+    date: snapshot.todayISO,
+    profileUpdates: updates,
+    profileFocusField: focusField,
+    title: getXonaProfileFieldLabel(focusField, 'bn'),
+    oldValueSummaryBn: oldPartsBn.join(', '),
+    oldValueSummaryEn: oldPartsEn.join(', '),
+    rawTranscript,
+    previousRecord: previousFields,
+  };
+}
+
+function stripProfileBoilerplate(text: string): string {
+  return text
+    .replace(
+      /(আমার|এখানে|প্রোফাইলে|প্রোফাইলের|দয়া\s*করে|প্লিজ|জোনা|please|my|in\s+profile|profile|set\s+to|change\s+to|update\s+to|add)/gi,
+      ' '
+    )
+    .replace(
+      /(জরুরি\s*যোগাযোগ(?:ের)?|জরুরী\s*যোগাযোগ(?:ের)?|জরুরি\s*নাম্বার|জরুরী\s*নাম্বার|ইমারজেন্সি\s*(?:কন্টাক্ট|যোগাযোগ|নাম্বার|নম্বর)?|emergency\s*(?:contact|number)?|মোবাইল\s*(?:নাম্বার|নম্বর)?|ফোন\s*(?:নাম্বার|নম্বর)?|mobile\s*(?:number)?|phone\s*(?:number)?|নাম্বারটা|নম্বরটা|নাম্বার|নম্বর|number|জরুরি\s*ঠিকানা|বাসার\s*ঠিকানা|ঠিকানা|address|পূর্ণ\s*নাম|নাম|full\s*name|name|কারখানার?\s*নাম|ফ্যাক্টরির?\s*নাম|factory\s*name|এলাকা|শাখা|branch|area|সেকশন|লাইন|ডিপার্টমেন্ট|department|line|পদবী|পদবি|designation|আইডি\s*(?:নম্বর|নাম্বার)?|কার্ড\s*(?:নম্বর|নাম্বার)?|employee\s*id|বেতন\s*গ্রেড|গ্রেড|salary\s*grade|grade)/gi,
+      ' '
+    )
+    .replace(
+      /(হিসেবে|বসাও|বসিয়ে\s*দাও|বসিয়ে\s*দাও|লিখে\s*দাও|যোগ\s*করো?|যোগ\s*করুন|অ্যাড\s*করো?|এড\s*করো?|সেট\s*করো?|সেট\s*করুন|আপডেট\s*করো?|চেঞ্জ\s*করো?|বদলাও|বদলে\s*দাও|পরিবর্তন\s*করো?|করে\s*দাও|করো|করুন|দাও|হবে|হলো|টা|টি|ঃ|:|=|-)/gi,
+      ' '
+    )
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+function detectProfileUpdateIntent(
+  rawText: string,
+  normalized: string,
+  snapshot: XonaDataSnapshot
+): XonaIntentResult | null {
+  // Never confuse questions asking "what is my phone/shift/address?" with edits!
+  if (/(কী|কি|কত|কোনটা|বলো|দেখাও|জানতে\s*চাই|জানো|আছে\s*কি|what\s+is|show\s+my|\?)/.test(normalized) && !/(যোগ\s*কর|অ্যাড|এড|সেট\s*কর|আপডেট|চেঞ্জ|বদলা|পরিবর্তন|add|set|update|change|edit)/.test(normalized)) {
+    return null;
+  }
+
+  const asciiDigitsText = toEnglishDigits(rawText);
+  const phoneMatch = asciiDigitsText.match(BD_PHONE_PATTERN);
+  const extractedPhone = phoneMatch ? cleanExtractedPhone(phoneMatch[0]) : '';
+  const hasActionVerb = /(যোগ\s*কর|বসাও|বসিয়ে|বসিয়ে|অ্যাড|এড|সেট\s*কর|আপডেট|চেঞ্জ|বদলা|পরিবর্তন|করে\s*দাও|করে\s*দিন|এডিট|লিখে\s*দাও|add|set|update|change|edit|save|put)/.test(
+    normalized
+  );
+
+  // 1) Emergency Contact (জরুরি যোগাযোগ / ইমারজেন্সি নাম্বার)
+  if (/(জরুরি\s*যোগাযোগ|জরুরী\s*যোগাযোগ|জরুরি\s*নাম্বার|জরুরী\s*নাম্বার|জরুরি\s*নম্বর|ইমারজেন্সি\s*(?:কন্টাক্ট|যোগাযোগ|নাম্বার|নম্বর)?|emergency\s*(?:contact|number)?)/.test(normalized)) {
+    if (extractedPhone) {
+      const namePart = stripProfileBoilerplate(asciiDigitsText.replace(BD_PHONE_PATTERN, ' ')).trim();
+      const value = namePart ? `${namePart} (${extractedPhone})` : extractedPhone;
+      return {
+        type: 'action',
+        proposal: buildProfileProposal({
+          updates: { emergencyContact: value },
+          focusField: 'emergencyContact',
+          rawTranscript: rawText,
+          snapshot,
+        }),
+      };
+    }
+    const cleaned = stripProfileBoilerplate(rawText);
+    if (cleaned.length >= 3 && hasActionVerb) {
+      return {
+        type: 'action',
+        proposal: buildProfileProposal({
+          updates: { emergencyContact: cleaned.slice(0, 80) },
+          focusField: 'emergencyContact',
+          rawTranscript: rawText,
+          snapshot,
+        }),
+      };
+    }
+    return {
+      type: 'clarify',
+      clarification: {
+        questionBn: 'জরুরি যোগাযোগের নম্বরটি (বা নাম ও নম্বর) বলুন বা লিখুন — আমি প্রোফাইলে গিয়ে সরাসরি বসিয়ে দিচ্ছি।',
+        questionEn: 'Please tell or type your emergency contact number (or name and number) — I will fill it right in your Profile.',
+        pendingKind: 'profile',
+        pendingProfileField: 'emergencyContact',
+      },
+    };
+  }
+
+  // 2) Mobile / Phone Number (মোবাইল নাম্বার / ফোন নম্বর)
+  if (/(মোবাইল\s*(?:নাম্বার|নম্বর)?|ফোন\s*(?:নাম্বার|নম্বর)|mobile\s*(?:number)?|phone\s*(?:number)?)/.test(normalized) && (hasActionVerb || Boolean(extractedPhone))) {
+    if (extractedPhone) {
+      return {
+        type: 'action',
+        proposal: buildProfileProposal({
+          updates: { phone: extractedPhone },
+          focusField: 'phone',
+          rawTranscript: rawText,
+          snapshot,
+        }),
+      };
+    }
+    return {
+      type: 'clarify',
+      clarification: {
+        questionBn: 'আপনার মোবাইল নম্বরটি বলুন বা লিখুন — আমি প্রোফাইলে গিয়ে সরাসরি বসিয়ে দিচ্ছি।',
+        questionEn: 'Please tell or type your mobile number — I will fill it right into your Profile.',
+        pendingKind: 'profile',
+        pendingProfileField: 'phone',
+      },
+    };
+  }
+
+  // 3) Address / Emergency Address (ঠিকানা / জরুরি ঠিকানা / বাসার ঠিকানা)
+  if (/(জরুরি\s*ঠিকানা|বাসার\s*ঠিকানা|বর্তমান\s*ঠিকানা|স্থায়ী\s*ঠিকানা|ঠিকানা|home\s*address|address)/.test(normalized) && hasActionVerb) {
+    const cleaned = stripProfileBoilerplate(rawText);
+    if (cleaned.length >= 2) {
+      return {
+        type: 'action',
+        proposal: buildProfileProposal({
+          updates: { address: cleaned.slice(0, 140) },
+          focusField: 'address',
+          rawTranscript: rawText,
+          snapshot,
+        }),
+      };
+    }
+    return {
+      type: 'clarify',
+      clarification: {
+        questionBn: 'আপনার ঠিকানাটি বলুন বা লিখুন — আমি প্রোফাইলে গিয়ে বসিয়ে দিচ্ছি।',
+        questionEn: 'Please tell or type your address — I will fill it right into your Profile.',
+        pendingKind: 'profile',
+        pendingProfileField: 'address',
+      },
+    };
+  }
+
+  // 4) Shift Change (শিফট চেঞ্জ / ডে / নাইট / রোটেশন / জেনারেল শিফট)
+  if (/(শিফট|shift)/.test(normalized) && (hasActionVerb || /(নাইট|রাত|ডে|রোটেশন|জেনারেল|night|day|rotat|general)/.test(normalized))) {
+    const shift = parseShiftPatternFromText(normalized);
+    if (shift) {
+      return {
+        type: 'action',
+        proposal: buildProfileProposal({
+          updates: { shiftPattern: shift },
+          focusField: 'shiftPattern',
+          rawTranscript: rawText,
+          snapshot,
+        }),
+      };
+    }
+    return {
+      type: 'clarify',
+      clarification: {
+        questionBn: 'কোন শিফটে পরিবর্তন করতে চান — ডে, নাইট, রোটেশন নাকি জেনারেল শিফট?',
+        questionEn: 'Which shift would you like to switch to — Day, Night, Rotating, or General?',
+        pendingKind: 'profile',
+        pendingProfileField: 'shiftPattern',
+        quickRepliesBn: ['ডে শিফট', 'নাইট শিফট', 'রোটেশন শিফট', 'জেনারেল শিফট'],
+        quickRepliesEn: ['Day Shift', 'Night Shift', 'Rotating Shift', 'General Shift'],
+      },
+    };
+  }
+
+  // 5) Weekly Holiday (সাপ্তাহিক ছুটি)
+  if (/(সাপ্তাহিক\s*ছুটি|ছুটির\s*দিন|weekly\s*holiday|weekend)/.test(normalized) && hasActionVerb) {
+    const day = parseWeeklyHolidayFromText(normalized);
+    if (day) {
+      return {
+        type: 'action',
+        proposal: buildProfileProposal({
+          updates: { weeklyHolidayDay: day },
+          focusField: 'weeklyHolidayDay',
+          rawTranscript: rawText,
+          snapshot,
+        }),
+      };
+    }
+  }
+
+  // 6) Expected Payday (বেতনের তারিখ)
+  if (/(বেতনের\s*তারিখ|পেমেন্টের\s*তারিখ|বেতন\s*দেওয়ার\s*তারিখ|salary\s*date|pay\s*day|payday)/.test(normalized) && hasActionVerb) {
+    const dayMatch = toEnglishDigits(normalized).match(/\b([1-9]|[12]\d|3[01])\b/);
+    if (dayMatch) {
+      return {
+        type: 'action',
+        proposal: buildProfileProposal({
+          updates: { expectedPayDay: Number(dayMatch[1]) },
+          focusField: 'expectedPayDay',
+          rawTranscript: rawText,
+          snapshot,
+        }),
+      };
+    }
+  }
+
+  // 7) Factory / Branch / Department / Designation / Employee ID / Salary Grade / Full Name
+  const textFieldMap: Array<{ re: RegExp; field: XonaProfileEditableField; askBn: string; askEn: string }> = [
+    { re: /(কারখানার?\s*নাম|ফ্যাক্টরির?\s*নাম|factory\s*name)/, field: 'factoryName', askBn: 'কারখানার নামটি বলুন বা লিখুন — আমি বসিয়ে দিচ্ছি।', askEn: 'Tell or type your factory name and I will fill it in.' },
+    { re: /(পদবী|পদবি|designation)/, field: 'designation', askBn: 'আপনার পদবীটি বলুন বা লিখুন — আমি বসিয়ে দিচ্ছি।', askEn: 'Tell or type your designation and I will fill it in.' },
+    { re: /(আইডি\s*(?:নম্বর|নাম্বার)|কার্ড\s*(?:নম্বর|নাম্বার)|employee\s*id)/, field: 'employeeId', askBn: 'আপনার আইডি/কার্ড নম্বরটি বলুন বা লিখুন — আমি বসিয়ে দিচ্ছি।', askEn: 'Tell or type your employee ID and I will fill it in.' },
+    { re: /(সেকশন|ডিপার্টমেন্ট|department|লাইনের?\s*নাম)/, field: 'department', askBn: 'আপনার সেকশন বা লাইনের নামটি বলুন — আমি বসিয়ে দিচ্ছি।', askEn: 'Tell or type your department/line name and I will fill it in.' },
+    { re: /(এলাকা|শাখা|branch)/, field: 'factoryBranch', askBn: 'কারখানার এলাকা বা শাখাটি বলুন — আমি বসিয়ে দিচ্ছি।', askEn: 'Tell or type your area/branch and I will fill it in.' },
+    { re: /(বেতন\s*গ্রেড|salary\s*grade|গ্রেড)/, field: 'salaryGrade', askBn: 'আপনার বেতন গ্রেডটি বলুন — আমি বসিয়ে দিচ্ছি।', askEn: 'Tell or type your salary grade and I will fill it in.' },
+    { re: /(পূর্ণ\s*নাম|আমার\s*নাম|নাম\s*বদলা|নাম\s*পরিবর্তন|নাম\s*চেঞ্জ|full\s*name|my\s*name)/, field: 'fullName', askBn: 'আপনার পূর্ণ নামটি বলুন বা লিখুন — আমি প্রোফাইলে বসিয়ে দিচ্ছি।', askEn: 'Tell or type your full name and I will fill it in.' },
+  ];
+
+  for (const spec of textFieldMap) {
+    if (spec.re.test(normalized) && hasActionVerb) {
+      const cleaned = stripProfileBoilerplate(rawText);
+      if (cleaned.length >= 1) {
+        return {
+          type: 'action',
+          proposal: buildProfileProposal({
+            updates: { [spec.field]: cleaned.slice(0, 80) },
+            focusField: spec.field,
+            rawTranscript: rawText,
+            snapshot,
+          }),
+        };
+      }
+      return {
+        type: 'clarify',
+        clarification: {
+          questionBn: spec.askBn,
+          questionEn: spec.askEn,
+          pendingKind: 'profile',
+          pendingProfileField: spec.field,
+        },
+      };
+    }
   }
 
   return null;
@@ -1911,6 +2208,61 @@ export function parseXonaIntent(
     if (/^(না|বাতিল|বাদ|cancel|no)$/i.test(normalized)) {
       return { type: 'none' };
     }
+    if (pendingClarification.pendingKind === 'profile' && pendingClarification.pendingProfileField) {
+      const field = pendingClarification.pendingProfileField;
+      const asciiDigits = toEnglishDigits(text);
+      const matchedPhone = asciiDigits.match(BD_PHONE_PATTERN);
+      const cleanPhone = matchedPhone ? cleanExtractedPhone(matchedPhone[0]) : '';
+      if (field === 'emergencyContact') {
+        const namePart = stripProfileBoilerplate(asciiDigits.replace(BD_PHONE_PATTERN, ' ')).trim();
+        const val = cleanPhone ? (namePart ? `${namePart} (${cleanPhone})` : cleanPhone) : text.trim().slice(0, 80);
+        if (val) {
+          return {
+            type: 'action',
+            proposal: buildProfileProposal({ updates: { emergencyContact: val }, focusField: 'emergencyContact', rawTranscript: text, snapshot }),
+          };
+        }
+      } else if (field === 'phone') {
+        if (cleanPhone) {
+          return {
+            type: 'action',
+            proposal: buildProfileProposal({ updates: { phone: cleanPhone }, focusField: 'phone', rawTranscript: text, snapshot }),
+          };
+        }
+      } else if (field === 'shiftPattern') {
+        const sh = parseShiftPatternFromText(normalized);
+        if (sh) {
+          return {
+            type: 'action',
+            proposal: buildProfileProposal({ updates: { shiftPattern: sh }, focusField: 'shiftPattern', rawTranscript: text, snapshot }),
+          };
+        }
+      } else if (field === 'weeklyHolidayDay') {
+        const wd = parseWeeklyHolidayFromText(normalized);
+        if (wd) {
+          return {
+            type: 'action',
+            proposal: buildProfileProposal({ updates: { weeklyHolidayDay: wd }, focusField: 'weeklyHolidayDay', rawTranscript: text, snapshot }),
+          };
+        }
+      } else if (field === 'expectedPayDay') {
+        const dm = asciiDigits.match(/\b([1-9]|[12]\d|3[01])\b/);
+        if (dm) {
+          return {
+            type: 'action',
+            proposal: buildProfileProposal({ updates: { expectedPayDay: Number(dm[1]) }, focusField: 'expectedPayDay', rawTranscript: text, snapshot }),
+          };
+        }
+      } else {
+        const val = text.trim().slice(0, 140);
+        if (val) {
+          return {
+            type: 'action',
+            proposal: buildProfileProposal({ updates: { [field]: val }, focusField: field, rawTranscript: text, snapshot }),
+          };
+        }
+      }
+    }
     const kind = pendingClarification.pendingKind;
     if (kind === 'alarm' && pendingClarification.pendingAlarmHour !== undefined) {
       if (/সকাল|ভোর|morning|\bam\b/.test(normalized)) {
@@ -2108,9 +2460,13 @@ export function parseXonaIntent(
     }
   }
 
-  // 1. Protected settings (NEVER mutate salary settings/profile/subscription/payment)
+  // 1. Protected settings (NEVER mutate salary settings/subscription/payment/password/email)
   const protectedRes = detectProtectedSettingsIntent(normalized);
   if (protectedRes) return protectedRes;
+
+  // 1.5 Live Profile & Shift updates (emergency contact, phone, address, shift, holiday, factory info)
+  const profileRes = detectProfileUpdateIntent(text, normalized, snapshot);
+  if (profileRes) return profileRes;
 
   // 2. Navigation intents (natural, friendly replies — never robotic "Opened Attendance." stubs!)
   const navTarget = detectNavigationTarget(normalized);
@@ -2949,6 +3305,14 @@ export function formatProposalConfirmQuestion(
         }) — ${proposal.operation === 'delete' ? 'মুছে ফেলবো?' : 'সেট করবো?'}`;
       case 'note':
         return `${dateLabel} — নোট "${proposal.title || ''}" ${verbBn}`;
+      case 'profile': {
+        const firstKey = Object.keys(proposal.profileUpdates || {})[0];
+        const lbl = firstKey ? getXonaProfileFieldLabel(firstKey, 'bn') : 'প্রোফাইল তথ্য';
+        const val = firstKey
+          ? formatXonaProfileValue(firstKey, (proposal.profileUpdates as Record<string, unknown>)[firstKey], 'bn')
+          : '';
+        return `প্রোফাইলে ${lbl} "${val}" বসিয়ে সেভ করবো?`;
+      }
     }
   }
 
@@ -2987,6 +3351,14 @@ export function formatProposalConfirmQuestion(
       }) — ${proposal.operation === 'delete' ? 'delete?' : 'set?'}`;
     case 'note':
       return `${dateLabel} — Note "${proposal.title || ''}", ${verbEn}`;
+    case 'profile': {
+      const firstKey = Object.keys(proposal.profileUpdates || {})[0];
+      const lbl = firstKey ? getXonaProfileFieldLabel(firstKey, 'en') : 'profile field';
+      const val = firstKey
+        ? formatXonaProfileValue(firstKey, (proposal.profileUpdates as Record<string, unknown>)[firstKey], 'en')
+        : '';
+      return `Fill and save ${lbl} as "${val}" in your Profile?`;
+    }
   }
 }
 
@@ -3025,6 +3397,11 @@ export function formatSavedSummary(
         }`;
       case 'note':
         return `নোট ${suffix}`;
+      case 'profile': {
+        const firstKey = Object.keys(proposal.profileUpdates || {})[0];
+        const lbl = firstKey ? getXonaProfileFieldLabel(firstKey, 'bn') : 'প্রোফাইল';
+        return `${lbl} ${suffix}`;
+      }
     }
   }
   const suffix = isDel ? 'deleted' : proposal.operation === 'update' ? 'updated' : 'added';
@@ -3056,6 +3433,11 @@ export function formatSavedSummary(
       }`;
     case 'note':
       return `Note ${suffix}`;
+    case 'profile': {
+      const firstKey = Object.keys(proposal.profileUpdates || {})[0];
+      const lbl = firstKey ? getXonaProfileFieldLabel(firstKey, 'en') : 'Profile';
+      return `${lbl} ${suffix}`;
+    }
   }
 }
 

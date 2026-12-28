@@ -46,6 +46,10 @@ import {
   type XonaActionProposal,
   type XonaDataSnapshot,
 } from '../utils/xonaActions';
+import {
+  formatXonaProfileValue,
+  getXonaProfileFieldLabel,
+} from '../utils/xonaProfileLiveFill';
 
 interface XonaActionCardProps {
   proposal: XonaActionProposal;
@@ -168,6 +172,20 @@ function getKindMeta(proposal: XonaActionProposal, isBn: boolean): {
       title: isBn ? 'রিমাইন্ডার' : 'Reminder',
       subtitle: isBn ? 'সময়মতো মনে করিয়ে দেবে' : 'Scheduled reminder',
       Icon: BellRing,
+    };
+  }
+  if (proposal.kind === 'profile') {
+    const firstKey = Object.keys(proposal.profileUpdates || {})[0];
+    return {
+      title: firstKey
+        ? getXonaProfileFieldLabel(firstKey, isBn ? 'bn' : 'en')
+        : isBn
+        ? 'প্রোফাইল আপডেট'
+        : 'Profile update',
+      subtitle: isBn
+        ? 'প্রোফাইলে গিয়ে সরাসরি বসিয়ে সেভ হবে'
+        : 'Will fill & save live in Profile',
+      Icon: Edit3,
     };
   }
   return {
@@ -374,6 +392,16 @@ export const XonaActionCard: React.FC<XonaActionCardProps> = ({
         )
       : draft.kind === 'alarm'
       ? formatTime12hSimple(draft.alarmTime || '07:00', lang)
+      : draft.kind === 'profile'
+      ? (() => {
+          const firstKey = Object.keys(draft.profileUpdates || {})[0];
+          if (!firstKey) return '';
+          return formatXonaProfileValue(
+            firstKey,
+            (draft.profileUpdates as Record<string, unknown>)[firstKey],
+            lang
+          );
+        })()
       : '';
 
   return (
