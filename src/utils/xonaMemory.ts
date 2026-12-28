@@ -398,8 +398,16 @@ export function extractMemoryUpdatesFromTurn(
     };
   }
 
-  // Skip recall/forget meta-commands so they aren't stored as taught facts
-  if (isMemoryRecallQuery(raw) || isMemoryForgetCommand(raw) || isLastTopicNavCommand(raw)) {
+  // Skip recall/forget/nav meta-commands and real data-saving action requests (actions MUST save to real collections, NEVER memory-only!)
+  if (
+    isMemoryRecallQuery(raw) ||
+    isMemoryForgetCommand(raw) ||
+    isLastTopicNavCommand(raw) ||
+    /(জন্মদিন|বার্থডে|বর্থডে|birthday|bday|b-day)/i.test(raw) ||
+    /(?:^|\s)[\d০-৯]+\s*(?:টাকা|tk|taka|bdt|ঘণ্টা|ঘন্টা|hour|hrs?)\b/i.test(raw) ||
+    (/(বাজার|খরচ|ওভারটাইম|ওটি|হাজিরা|লোন|ধার|অ্যালার্ম|রিমাইন্ডার|কন্টাক্ট|জরুরি\s*(?:নাম্বার|যোগাযোগ)|মোবাইল\s*নাম্বার|overtime|expense|alarm|reminder|birthday)/i.test(raw) &&
+      /(সেট\s*কর|যোগ\s*কর|লিখ|রাখ|দাও|বসা|চেঞ্জ\s*কর|আপডেট\s*কর|সেভ\s*কর|করেছি|করছি|কিনেছি|দিলাম|নিলাম|add|set|save|log|record|update)/i.test(raw))
+  ) {
     return {
       memory: currentMemory,
       changed: false,

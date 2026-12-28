@@ -122,8 +122,14 @@ import {
 import {
   buildDuplicateOtReminderText,
   buildXonaUserDataSummary,
+  formatSavedSummary,
   parseXonaIntent,
 } from './xonaActions.ts';
+import { getRemindersForCalendarDate } from './calendarReminders.ts';
+import {
+  createEmptyXonaUserMemory,
+  extractMemoryUpdatesFromTurn,
+} from './xonaMemory.ts';
 import {
   getHardcodedOvertimeRateAnswer,
   isOvertimeDoubleRateLawQuestion,
@@ -5942,6 +5948,212 @@ test('Prompt 116: Worker /xona/tts FIRST (8s timeout), skip /api/xona/tts on Fir
   assert.ok(orderOnFail[0].includes('/xona/tts'), 'Worker MUST be tried before /api/xona/tts');
   assert.ok(orderOnFail[1].includes('/api/xona/tts'), '/api/xona/tts runs LAST only');
 });
+
+test('Prompt 117: real birthday calendar save + yearly repeat + duplicate check + memory anti-hijack + English TTS & debug status', async () => {
+  const {
+    XONA_TTS_DEBUG_EVENT,
+    clearXonaTtsAdminLogs,
+    getLastXonaTtsAdminStatus,
+    getXonaTtsDebugSnapshot,
+    recordXonaTtsAdminStatus,
+  } = await import('./xonaTts.ts');
+
+  const baseSnapshot = {
+    todayISO: '2026-12-28',
+    currentMonthISO: '2026-12',
+    selectedMonth: '2026-12',
+    attendance: [],
+    overtime: [],
+    expenses: [],
+    salaryRecords: [],
+    payments: [],
+    loans: [],
+    reminders: [],
+    alarms: [],
+    profile: {
+      fullName: 'রফিকুল ইসলাম',
+      designation: 'অপারেটর',
+      factoryName: 'পদ্মা নিট',
+      basicSalary: 12000,
+      salaryDay: 7,
+      shiftStart: '08:00',
+      shiftEnd: '17:00',
+      weeklyHolidayDay: 'friday' as const,
+      overtimeRate: 115,
+    },
+  };
+
+  // 1) Birthday command creates real calendar reminder with [CAL:birthday|...] and yearly repeat
+  const bdayIntent = parseXonaIntent('২ ডিসেম্বর রফিক-এর জন্মদিন সেট করো', baseSnapshot as any);
+  assert.equal(bdayIntent.type, 'action');
+  if (bdayIntent.type === 'action') {
+    assert.equal(bdayIntent.proposal.kind, 'reminder');
+    assert.equal(bdayIntent.proposal.calendarEventKind, 'birthday');
+    assert.equal(bdayIntent.proposal.repeatYearly, true);
+    assert.equal(bdayIntent.proposal.date, '2026-12-02');
+    assert.ok(String(bdayIntent.proposal.notes || '').startsWith('[CAL:birthday|'));
+    assert.ok(formatSavedSummary(bdayIntent.proposal, 'bn').includes('প্রতি বছর'));
+    assert.ok(formatSavedSummary(bdayIntent.proposal, 'en').toLowerCase().includes('yearly repeat'));
+
+    const savedItem = {
+      id: 'rem_xona_bday_1',
+      title: bdayIntent.proposal.title || 'রফিক-এর জন্মদিন',
+      category: 'bill_payment' as const,
+      dueDate: bdayIntent.proposal.date,
+      isCompleted: false,
+      notes: appendXonaSourceMarker(bdayIntent.proposal.notes || '', 250),
+    };
+    const dec2026 = getRemindersForCalendarDate([savedItem as any], '2026-12-02');
+    const dec2027 = getRemindersForCalendarDate([savedItem as any], '2027-12-02');
+    assert.equal(dec2026.length, 1, 'Saved birthday must appear on Home Calendar 2026-12-02');
+    assert.equal(dec2027.length, 1, 'Saved birthday must repeat yearly on 2027-12-02');
+
+    // Duplicate same-day birthday warns and switches to update
+    const dupSnapshot = { ...baseSnapshot, reminders: [savedItem] };
+    const dupIntent = parseXonaIntent('২ ডিসেম্বর রফিক-এর জন্মদিন সেট করো', dupSnapshot as any);
+    assert.equal(dupIntent.type, 'action');
+    if (dupIntent.type === 'action') {
+      assert.equal(dupIntent.proposal.operation, 'update');
+      assert.equal(dupIntent.proposal.existingId, savedItem.id);
+      assert.ok(dupIntent.proposal.duplicateWarningBn && dupIntent.proposal.duplicateWarningBn.length > 0);
+    }
+  }
+
+  // 2) Memory must NOT hijack birthday or real data-saving action commands
+  const emptyMem = createEmptyXonaUserMemory('user_117');
+  assert.equal(
+    extractMemoryUpdatesFromTurn('মনে রেখো ২ ডিসেম্বর রফিক-এর জন্মদিন', emptyMem).changed,
+    false
+  );
+  assert.equal(
+    extractMemoryUpdatesFromTurn('মনে রেখো আজ ৩০০ টাকা বাজার করেছি', emptyMem).changed,
+    false
+  );
+
+  // 3) Core real actions (bazar, OT, emergency number) still parse cleanly
+  const bazarIntent = parseXonaIntent('আজ ৩০০ টাকা বাজার করেছি', baseSnapshot as any);
+  assert.equal(bazarIntent.type, 'action');
+  if (bazarIntent.type === 'action') assert.equal(bazarIntent.proposal.kind, 'expense');
+
+  const otIntent = parseXonaIntent('আজ ২ ঘণ্টা ওটি', baseSnapshot as any);
+  assert.equal(otIntent.type, 'action');
+  if (otIntent.type === 'action') assert.equal(otIntent.proposal.kind, 'overtime');
+
+  const emgIntent = parseXonaIntent('জরুরি যোগাযোগ মা 01811223344 যোগ করো', baseSnapshot as any);
+  assert.equal(emgIntent.type, 'action');
+  if (emgIntent.type === 'action') assert.equal(emgIntent.proposal.kind, 'profile');
+
+  // 4) Live TTS debug event + structured snapshot (source, HTTP status, bytes, playResult) & English fallback
+  clearXonaTtsCaches();
+  clearXonaTtsAdminLogs();
+  const prevWin = (globalThis as any).window;
+  const firedEvents: any[] = [];
+  (globalThis as any).window = {
+    dispatchEvent: (ev: any) => {
+      firedEvents.push(ev);
+      return true;
+    },
+  };
+  try {
+    recordXonaTtsAdminStatus('worker', 502, 'worker_http_502');
+    const fired502 = firedEvents.find(
+      (e) => e?.type === XONA_TTS_DEBUG_EVENT && e?.detail?.status === 502
+    );
+    assert.ok(fired502, 'XONA_TTS_DEBUG_EVENT must fire with live status detail');
+    assert.equal(fired502.detail.snapshot?.httpStatus, 502);
+    assert.equal(fired502.detail.snapshot?.source, 'worker');
+
+    const enFallback = await playXonaSpeechWithFallback({
+      text: 'Hello, your birthday reminder is saved.',
+      lang: 'en',
+      workerUrl: 'https://shromik-sathi.sadikulislam45974.workers.dev',
+      voices: [],
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ error: 'voice তৈরি হয়নি' }), { status: 502 }),
+      speakSynthesisImpl: async () => true,
+    });
+    assert.equal(enFallback.ok, true);
+    assert.equal(enFallback.used, 'device_en');
+    assert.equal(getLastXonaTtsAdminStatus()?.status, 'device_fallback');
+    const enSnap = getXonaTtsDebugSnapshot();
+    assert.equal(enSnap.lang, 'en');
+    assert.equal(enSnap.source, 'device');
+    assert.ok(enSnap.playResult.startsWith('device_fallback'));
+
+    // English <audio> play rejection also falls back cleanly to device_en instead of silent text_only
+    clearXonaTtsCaches();
+    clearXonaTtsAdminLogs();
+    const enWav = new Uint8Array(128);
+    enWav.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
+    enWav.set([0x57, 0x41, 0x56, 0x45], 8); // WAVE
+    const enAudioFailFallback = await playXonaSpeechWithFallback({
+      text: 'Good morning, checking your overtime.',
+      lang: 'en',
+      workerUrl: 'https://shromik-sathi.sadikulislam45974.workers.dev',
+      voices: [],
+      fetchImpl: async () =>
+        new Response(enWav, { status: 200, headers: { 'Content-Type': 'audio/wav' } }),
+      playAudioBytesImpl: async () => false,
+      speakSynthesisImpl: async () => true,
+    });
+    assert.equal(enAudioFailFallback.ok, true);
+    assert.equal(enAudioFailFallback.used, 'device_en');
+
+    // Bangla Worker 200 WAV records source='worker', audioBytes=128, playResult='ok'
+    clearXonaTtsCaches();
+    clearXonaTtsAdminLogs();
+    const bnWorkerOk = await playXonaSpeechWithFallback({
+      text: 'হ্যালো, আমি জোনা।',
+      lang: 'bn',
+      workerUrl: 'https://shromik-sathi.sadikulislam45974.workers.dev',
+      voices: [],
+      fetchImpl: async () =>
+        new Response(enWav, { status: 200, headers: { 'Content-Type': 'audio/wav' } }),
+      playAudioBytesImpl: async () => true,
+    });
+    assert.equal(bnWorkerOk.ok, true);
+    assert.equal(bnWorkerOk.used, 'worker');
+    const bnSnap = getXonaTtsDebugSnapshot();
+    assert.equal(bnSnap.lang, 'bn');
+    assert.equal(bnSnap.source, 'worker');
+    assert.equal(bnSnap.audioBytes, 128);
+    assert.equal(bnSnap.playResult, 'ok');
+  } finally {
+    if (prevWin === undefined) delete (globalThis as any).window;
+    else (globalThis as any).window = prevWin;
+  }
+
+  // 5) UI wiring assertions for DashboardView highlight + visible TTS debug badge + native en-US guard fix
+  const widgetSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/components/XonaAssistantWidget.tsx'),
+    'utf8'
+  );
+  const ttsSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/utils/xonaTts.ts'),
+    'utf8'
+  );
+  const dashSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/components/DashboardView.tsx'),
+    'utf8'
+  );
+  const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
+
+  assert.ok(widgetSrc.includes('data-testid="xona-tts-debug-status"'));
+  assert.ok(widgetSrc.includes('XONA_TTS_DEBUG_EVENT'));
+  assert.ok(widgetSrc.includes('getXonaTtsDebugSnapshot'));
+  assert.ok(widgetSrc.includes('src:{ttsDebugSnapshot.source}'));
+  assert.ok(widgetSrc.includes('HTTP {httpLabel}'));
+  assert.ok(widgetSrc.includes('play:{ttsDebugSnapshot.playResult}'));
+  assert.ok(widgetSrc.includes("proposal.calendarEventKind === 'birthday'"));
+  assert.ok(
+    ttsSrc.includes("(!opts.voice && !opts.nativeLocale && opts.lang !== 'bn' && opts.lang !== 'en')"),
+    'speakViaDeviceSynthesisDetailed must allow native en-US fallback when no listed en voice matched'
+  );
+  assert.ok(dashSrc.includes('highlightTarget?: XonaHighlightTarget | null;'));
+  assert.ok(dashSrc.includes('lastHighlightTokenRef'));
+  assert.ok(appSrc.includes('highlightTarget={xonaHighlight}'));
+});
+
 
 
 

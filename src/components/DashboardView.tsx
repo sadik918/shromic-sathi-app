@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import type { AttendanceStatus, MoreSubView, NavTab } from '../types';
+import type { XonaHighlightTarget } from '../utils/xonaSourceTag';
 import {
   calculateSmartSalaryComparison,
   computeMonthlySalarySummary,
@@ -90,6 +91,7 @@ function getHomeCalendarCellStyle(cell: AttendanceCalendarCell): string {
 interface DashboardViewProps {
   onNavigateTab: (tab: NavTab, sub?: MoreSubView, targetDateISO?: string) => void;
   onOpenVoiceModal: () => void;
+  highlightTarget?: XonaHighlightTarget | null;
 }
 
 const HOME_STATUS_LABELS: Record<AttendanceStatus, { bn: string; en: string }> = {
@@ -183,6 +185,7 @@ const HomeSkeletonView: React.FC = () => (
 export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigateTab,
   onOpenVoiceModal,
+  highlightTarget,
 }) => {
   const {
     profile,
@@ -209,11 +212,32 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     getDefaultDateForMonth(selectedMonth, todayISO)
   );
 
+  const lastHighlightTokenRef = useRef<number | null>(null);
   useEffect(() => {
+    if (
+      highlightTarget?.dateISO &&
+      /^\d{4}-\d{2}-\d{2}$/.test(highlightTarget.dateISO) &&
+      lastHighlightTokenRef.current !== highlightTarget.token
+    ) {
+      lastHighlightTokenRef.current = highlightTarget.token;
+      const m = highlightTarget.dateISO.slice(0, 7);
+      if (m !== selectedMonth) {
+        setSelectedMonth(m);
+      }
+      setHomeCalendarDate(highlightTarget.dateISO);
+      if (typeof document !== 'undefined') {
+        window.setTimeout(() => {
+          document
+            .getElementById('home-calendar-reminder-anchor')
+            ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 120);
+      }
+      return;
+    }
     if (!homeCalendarDate || !homeCalendarDate.startsWith(selectedMonth)) {
       setHomeCalendarDate(getDefaultDateForMonth(selectedMonth, todayISO));
     }
-  }, [selectedMonth, todayISO, homeCalendarDate]);
+  }, [highlightTarget?.token, highlightTarget?.dateISO, selectedMonth, todayISO, homeCalendarDate, setSelectedMonth]);
 
   const homeCalendarGrid = useMemo(
     () =>
@@ -1313,21 +1337,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         )}
 
         {/* Read-only Calendar Date Reminders / Events / Birthdays / Notes */}
-        <CalendarDateReminderSection
-          selectedDate={homeCalendarDate}
-          selectedMonth={selectedMonth}
-          onSelectDate={(d) => {
-            if (d && /^\d{4}-\d{2}-\d{2}$/.test(d)) {
-              const m = d.slice(0, 7);
-              if (m !== selectedMonth) {
-                setSelectedMonth(m);
+        <div id="home-calendar-reminder-anchor">
+          <CalendarDateReminderSection
+            selectedDate={homeCalendarDate}
+            selectedMonth={selectedMonth}
+            onSelectDate={(d) => {
+              if (d && /^\d{4}-\d{2}-\d{2}$/.test(d)) {
+                const m = d.slice(0, 7);
+                if (m !== selectedMonth) {
+                  setSelectedMonth(m);
+                }
+                setHomeCalendarDate(d);
               }
-              setHomeCalendarDate(d);
-            }
-          }}
-          testIdPrefix="home-cal"
-          readOnly
-        />
+            }}
+            testIdPrefix="home-cal"
+            readOnly
+          />
+        </div>
       </section>
 
       {/* 6. This-Month Summary Card (One breakdown + AT MOST ONE small animated donut) */}

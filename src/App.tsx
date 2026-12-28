@@ -1867,6 +1867,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             <DashboardView
               onNavigateTab={handleNavigate}
               onOpenVoiceModal={() => setVoiceModalOpen(true)}
+              highlightTarget={xonaHighlight}
             />
           )}
           <Suspense fallback={<TabLoadingFallback lang={lang} />}>

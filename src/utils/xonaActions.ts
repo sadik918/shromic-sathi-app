@@ -39,6 +39,10 @@ import {
 } from './calculations';
 import { formatDateWithWeekday, getWeekdayName } from './i18n';
 import {
+  encodeCalendarReminderNotes,
+  parseCalendarReminderMeta,
+} from './calendarReminders';
+import {
   buildPanelLiveFactsSummary,
   buildSubscriptionLivePriceReply,
   isXonaGeneralKnowledgeQuestion,
@@ -126,6 +130,8 @@ export interface XonaActionProposal {
   alarmTime?: string; // HH:mm
   title?: string; // reminder / alarm / note / description
   notes?: string;
+  calendarEventKind?: 'birthday' | 'event' | 'task' | 'note';
+  repeatYearly?: boolean;
   // Profile live-edit payload
   profileUpdates?: Partial<WorkerProfile>;
   profileFocusField?: XonaProfileEditableField;
@@ -2612,6 +2618,107 @@ export function parseXonaIntent(
     };
   }
 
+  // 5.5. BIRTHDAY / CALENDAR EVENT intent (MUST run before generic reminder & memory!)
+  if (/(জন্মদিন|বার্থডে|বর্থডে|birthday|bday|b-day)/i.test(normalized)) {
+    const dateInfo = parseExplicitDateFromText(normalized, snapshot.todayISO, true);
+    if (!dateInfo.isExplicit) {
+      return {
+        type: 'clarify',
+        clarification: {
+          questionBn: 'কোন তারিখে জন্মদিনটা ক্যালেন্ডারে সেট করবো? (যেমন: ২ ডিসেম্বর মায়ের জন্মদিন)',
+          questionEn: 'Which date should I save this birthday on the calendar? (e.g., 2 December Mom birthday)',
+          pendingKind: 'reminder',
+          pendingDate: snapshot.todayISO,
+        },
+      };
+    }
+    const mmdd = dateInfo.dateISO.slice(5, 10);
+    const cleanedName = dateInfo.cleaned
+      .replace(/(মনে\s*(?:রেখো|রাখো|রাখবে|রাখবা|করিয়ে\s*দাও|করিয়ে\s*দিও|করিয়ে\s*দাও)|রিমাইন্ডার|ক্যালেন্ডারে|ক্যালেন্ডার|ইভেন্ট|সেট\s*কর[োেুন]?|যোগ\s*কর[োেুন]?|রাখ[োে]?|দাও|লিখ[োে]?|এর\s*জন্মদিন|র\s*জন্মদিন|জন্মদিনটা|জন্মদিন|বার্থডে|বর্থডে|'s\s*birthday|birthday|bday|b-day|remember|remind\s*me|set|add|save|on|for|at|calendar|event|yearly|প্রতি\s*বছর)/gi, ' ')
+      .replace(/[-–—,:]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const person = cleanedName.slice(0, 60);
+    const titleBn = person ? `${person}-এর জন্মদিন` : 'জন্মদিন';
+    const titleEn = person ? `${person}'s Birthday` : 'Birthday';
+    const isEnText = !/[\u0985-\u09B9]/.test(text);
+    const title = isEnText ? titleEn : titleBn;
+
+    const existingSameDayBirthday = snapshot.reminders.find((r) => {
+      if (!r.dueDate || r.dueDate.slice(5, 10) !== mmdd) return false;
+      const meta = parseCalendarReminderMeta(r);
+      if (meta.primaryType !== 'birthday') return false;
+      if (!person) return true;
+      return r.title.toLowerCase().includes(person.toLowerCase());
+    });
+
+    const encodedNotes = encodeCalendarReminderNotes(
+      {
+        eventKind: 'birthday',
+        eventTime: 'none',
+        hasTime: false,
+        offsetType: 'days_before',
+        offsetValue: 1,
+        alarmEnabled: false,
+        toneId: 'gentle_chime',
+        reminderEnabled: false,
+        reminderHoursBefore: 24,
+      },
+      person ? `${person} — প্রতি বছর রিপিট` : 'প্রতি বছর রিপিট'
+    );
+
+    if (isDelete && existingSameDayBirthday) {
+      return {
+        type: 'action',
+        proposal: {
+          id: makeProposalId(),
+          operation: 'delete',
+          kind: 'reminder',
+          calendarEventKind: 'birthday',
+          repeatYearly: true,
+          date: existingSameDayBirthday.dueDate || dateInfo.dateISO,
+          existingId: existingSameDayBirthday.id,
+          title: existingSameDayBirthday.title,
+          personName: person || existingSameDayBirthday.title,
+          oldValueSummaryBn: `জন্মদিন: ${existingSameDayBirthday.title} (${formatXonaShortDate(existingSameDayBirthday.dueDate, snapshot.todayISO, 'bn')})`,
+          oldValueSummaryEn: `Birthday: ${existingSameDayBirthday.title} (${formatXonaShortDate(existingSameDayBirthday.dueDate, snapshot.todayISO, 'en')})`,
+          previousRecord: { ...existingSameDayBirthday },
+          rawTranscript: text,
+        },
+      };
+    }
+
+    return {
+      type: 'action',
+      proposal: {
+        id: makeProposalId(),
+        operation: existingSameDayBirthday ? 'update' : 'create',
+        kind: 'reminder',
+        calendarEventKind: 'birthday',
+        repeatYearly: true,
+        date: dateInfo.dateISO,
+        existingId: existingSameDayBirthday?.id,
+        title,
+        personName: person || undefined,
+        notes: encodedNotes,
+        duplicateWarningBn: existingSameDayBirthday
+          ? `এই তারিখে আগে থেকেই "${existingSameDayBirthday.title}" জন্মদিন সেভ করা আছে — বদলাবেন, নাকি রাখবেন?`
+          : undefined,
+        duplicateWarningEn: existingSameDayBirthday
+          ? `"${existingSameDayBirthday.title}" is already saved on this date — update or keep it?`
+          : undefined,
+        oldValueSummaryBn: existingSameDayBirthday
+          ? `আগের তথ্য: ${existingSameDayBirthday.title}`
+          : undefined,
+        oldValueSummaryEn: existingSameDayBirthday
+          ? `Previous: ${existingSameDayBirthday.title}`
+          : undefined,
+        previousRecord: existingSameDayBirthday ? { ...existingSameDayBirthday } : undefined,
+        rawTranscript: text,
+      },
+    };
+  }
+
   // 6. REMINDER intent
   if (/(রিমাইন্ডার|মনে\s*করিয়ে|মনে\s*করিয়ে|মনে\s*রেখো|reminder|remind)/.test(normalized)) {
     const dateInfo = parseExplicitDateFromText(normalized, snapshot.todayISO, true);
@@ -3298,6 +3405,9 @@ export function formatProposalConfirmQuestion(
         return `${dateLabel} — ${person}: ${dir} ${formatBDT(proposal.amount || 0, 'bn')} ${verbBn}`;
       }
       case 'reminder':
+        if (proposal.calendarEventKind === 'birthday') {
+          return `${dateLabel} — "${proposal.title || 'জন্মদিন'}" (প্রতি বছর রিপিট) ক্যালেন্ডারে ${verbBn}`;
+        }
         return `${dateLabel} — রিমাইন্ডার "${proposal.title || ''}" ${verbBn}`;
       case 'alarm':
         return `অ্যালার্ম ${formatTime12hSimple(proposal.alarmTime || '07:00', 'bn')} (${
@@ -3344,6 +3454,9 @@ export function formatProposalConfirmQuestion(
       )}, ${verbEn}`;
     }
     case 'reminder':
+      if (proposal.calendarEventKind === 'birthday') {
+        return `${dateLabel} — "${proposal.title || 'Birthday'}" (repeats yearly) on calendar, ${verbEn}`;
+      }
       return `${dateLabel} — Reminder "${proposal.title || ''}", ${verbEn}`;
     case 'alarm':
       return `Alarm ${formatTime12hSimple(proposal.alarmTime || '07:00', 'en')} (${
@@ -3390,6 +3503,9 @@ export function formatSavedSummary(
           'bn'
         )} ${suffix}`;
       case 'reminder':
+        if (proposal.calendarEventKind === 'birthday') {
+          return `জন্মদিন "${proposal.title || 'জন্মদিন'}" (প্রতি বছর) ক্যালেন্ডারে ${suffix}`;
+        }
         return `রিমাইন্ডার "${proposal.title || ''}" ${suffix}`;
       case 'alarm':
         return `অ্যালার্ম ${formatTime12hSimple(proposal.alarmTime || '07:00', 'bn')} ${
@@ -3426,6 +3542,9 @@ export function formatSavedSummary(
         'en'
       )} ${suffix}`;
     case 'reminder':
+      if (proposal.calendarEventKind === 'birthday') {
+        return `Birthday "${proposal.title || 'Birthday'}" (yearly repeat) ${suffix} on calendar`;
+      }
       return `Reminder "${proposal.title || ''}" ${suffix}`;
     case 'alarm':
       return `Alarm ${formatTime12hSimple(proposal.alarmTime || '07:00', 'en')} ${

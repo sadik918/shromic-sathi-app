@@ -136,11 +136,16 @@ import {
   readCachedXonaKnowledgeNote,
 } from '../utils/xonaKnowledgePack';
 import {
+  XONA_TTS_DEBUG_EVENT,
   evictXonaTtsCacheEntry,
+  getLastXonaTtsAdminStatus,
+  getXonaTtsDebugSnapshot,
   playXonaCallAckTone,
   playXonaSpeechWithFallback,
   prefetchXonaTtsAudio,
   unlockXonaAudioForGesture,
+  type XonaTtsAdminStatusLog,
+  type XonaTtsDebugSnapshot,
 } from '../utils/xonaTts';
 import { isSafeHttpsGatewayUrl } from '../utils/payverify';
 import {
@@ -460,6 +465,12 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const [isListening, setIsListening] = useState(false);
   const [voiceError, setVoiceError] = useState('');
+  const [ttsDebugStatus, setTtsDebugStatus] = useState<XonaTtsAdminStatusLog | null>(() =>
+    getLastXonaTtsAdminStatus()
+  );
+  const [ttsDebugSnapshot, setTtsDebugSnapshot] = useState<XonaTtsDebugSnapshot>(() =>
+    getXonaTtsDebugSnapshot()
+  );
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [activeTour, setActiveTour] = useState<{
     tour: XonaTourDefinition;
@@ -563,6 +574,26 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   useEffect(() => {
     activeTourRef.current = activeTour;
   }, [activeTour]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onTtsDebug = (ev: Event) => {
+      const detail = (ev as CustomEvent<XonaTtsAdminStatusLog & { snapshot?: XonaTtsDebugSnapshot }>).detail;
+      if (detail) {
+        setTtsDebugStatus(detail);
+        if (detail.snapshot) {
+          setTtsDebugSnapshot(detail.snapshot);
+        } else {
+          setTtsDebugSnapshot(getXonaTtsDebugSnapshot());
+        }
+      } else {
+        setTtsDebugStatus(getLastXonaTtsAdminStatus());
+        setTtsDebugSnapshot(getXonaTtsDebugSnapshot());
+      }
+    };
+    window.addEventListener(XONA_TTS_DEBUG_EVENT, onTtsDebug);
+    return () => window.removeEventListener(XONA_TTS_DEBUG_EVENT, onTtsDebug);
+  }, []);
 
   // Adapt bottom sheet height smoothly when mobile soft keyboard opens/closes
   useEffect(() => {
@@ -2558,13 +2589,18 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
               );
             };
           } else {
+            const rawNotes = proposal.notes || proposal.title || '';
+            const safeNotes =
+              proposal.calendarEventKind === 'birthday'
+                ? appendXonaSourceMarker(rawNotes, 250)
+                : appendXonaSourceMarker(rawNotes, 240);
             await data.saveReminder(
               {
                 title: stripXonaSourceMarker(proposal.title || proposal.notes || 'রিমাইন্ডার') || 'রিমাইন্ডার',
                 category: proposal.kind === 'note' ? 'other' : 'bill_payment',
                 dueDate: proposal.date,
                 isCompleted: false,
-                notes: appendXonaSourceMarker(proposal.notes || proposal.title || '', 240),
+                notes: safeNotes,
               },
               stableId
             );
@@ -2748,6 +2784,16 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
               ctaLabelBn: 'প্রোফাইলে দেখুন',
               ctaLabelEn: 'View in Profile',
             }
+          : proposal.calendarEventKind === 'birthday'
+          ? {
+              tab: 'dashboard',
+              labelBn: 'হোম ক্যালেন্ডার',
+              labelEn: 'Home Calendar',
+              ctaLabelBn: 'ক্যালেন্ডারে দেখুন',
+              ctaLabelEn: 'View in Calendar',
+              dateISO: proposal.date,
+              highlightRecordId: savedRecordId,
+            }
           : {
               tab: 'more',
               sub: 'alarm',
@@ -2759,6 +2805,10 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
               dateISO: proposal.date,
               highlightRecordId: savedRecordId,
             };
+
+        if (!isDelete && proposal.calendarEventKind === 'birthday' && onNavigate) {
+          onNavigate('dashboard', undefined, proposal.date, undefined, savedRecordId);
+        }
 
         const doneText = buildXonaSavedReply(savedSummary, actionLang, Date.now());
         const doneMsg: XonaChatMessage = {
@@ -3204,7 +3254,9 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       }
       const isPureTeachTurn =
         (memUpdate.shouldConfirm || memUpdate.refusedSecurityPart) &&
-        !/(কত|কীভাবে|কিভাবে|কোথায়|কেন|কখন|\?|খোল|ওপেন|দেখাও|হিসাব|যোগ\s*কর)/i.test(question);
+        !/(কত|কীভাবে|কিভাবে|কোথায়|কেন|কখন|\?|খোল|ওপেন|দেখাও|হিসাব|যোগ\s*কর|জন্মদিন|বার্থডে|বর্থডে|birthday|bday|রিমাইন্ডার|অ্যালার্ম|বাজেট|বাজার|ওটি|ওভারটাইম|হাজিরা|ধার|জরুরি|নম্বর|নাম্বার|সেট\s*কর|সেভ\s*কর|লিখে\s*রাখ)/i.test(
+          question
+        );
       if (isPureTeachTurn) {
         const itemsText = isReplyBn
           ? memUpdate.confirmedItemsBn.join(', ')
@@ -5039,6 +5091,49 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                 </button>
               </div>
             </div>
+
+            {(autoSpeak ||
+              viewMode === 'call' ||
+              ttsDebugSnapshot.source !== 'none' ||
+              ttsDebugStatus !== null) && (() => {
+              const isOk = ttsDebugSnapshot.playResult === 'ok';
+              const isDevice = ttsDebugSnapshot.source === 'device' || ttsDebugSnapshot.playResult.startsWith('device_fallback');
+              const isErr =
+                ttsDebugSnapshot.playResult.startsWith('blocked') ||
+                ttsDebugSnapshot.playResult.startsWith('text_only') ||
+                ttsDebugSnapshot.playResult.startsWith('synth_err') ||
+                ttsDebugSnapshot.playResult.startsWith('error') ||
+                (typeof ttsDebugSnapshot.httpStatus === 'number' && ttsDebugSnapshot.httpStatus >= 400);
+              const toneClass = isOk
+                ? 'bg-emerald-50/95 dark:bg-emerald-950/60 border-emerald-200/80 dark:border-emerald-900 text-emerald-900 dark:text-emerald-200'
+                : isDevice
+                ? 'bg-amber-50/95 dark:bg-amber-950/50 border-amber-200/80 dark:border-amber-900 text-amber-900 dark:text-amber-200'
+                : isErr
+                ? 'bg-rose-50/95 dark:bg-rose-950/50 border-rose-200/80 dark:border-rose-900 text-rose-900 dark:text-rose-200'
+                : 'bg-slate-100/95 dark:bg-slate-900/95 border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-300';
+              const dotClass = isOk
+                ? 'bg-emerald-500'
+                : isDevice
+                ? 'bg-amber-500'
+                : isErr
+                ? 'bg-rose-500'
+                : 'bg-slate-400';
+              const httpLabel =
+                ttsDebugSnapshot.httpStatus !== null ? String(ttsDebugSnapshot.httpStatus) : '-';
+              const bytesLabel =
+                ttsDebugSnapshot.audioBytes !== null ? `${ttsDebugSnapshot.audioBytes}B` : '-';
+              return (
+                <div
+                  data-testid="xona-tts-debug-status"
+                  className={`px-3 py-1 border-b flex items-center gap-1.5 text-[10px] font-mono shrink-0 overflow-hidden ${toneClass}`}
+                >
+                  <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotClass}`} aria-hidden="true" />
+                  <span className="truncate">
+                    TTS {ttsDebugSnapshot.lang.toUpperCase()} · src:{ttsDebugSnapshot.source} · HTTP {httpLabel} · {bytesLabel} · play:{ttsDebugSnapshot.playResult}
+                  </span>
+                </div>
+              );
+            })()}
 
             {/* Inline Clear History Confirmation */}
             {confirmClearOpen && (

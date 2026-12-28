@@ -626,11 +626,45 @@ export interface XonaTtsAdminStatusLog {
   at: number;
 }
 
+export type XonaTtsDebugSource = 'worker' | 'server' | 'device' | 'cache' | 'none';
+
+export interface XonaTtsDebugSnapshot {
+  source: XonaTtsDebugSource;
+  httpStatus: number | string | null;
+  audioBytes: number | null;
+  playResult: string;
+  lang: 'bn' | 'en';
+  at: number;
+}
+
+const createEmptyTtsDebugSnapshot = (): XonaTtsDebugSnapshot => ({
+  source: 'none',
+  httpStatus: null,
+  audioBytes: null,
+  playResult: 'idle',
+  lang: 'bn',
+  at: 0,
+});
+
 let lastXonaTtsAdminStatus: XonaTtsAdminStatusLog | null = null;
+let lastXonaTtsDebugSnapshot: XonaTtsDebugSnapshot = createEmptyTtsDebugSnapshot();
 let adminTtsLogBuffer: XonaTtsAdminStatusLog[] = [];
 
 export function getLastXonaTtsAdminStatus(): XonaTtsAdminStatusLog | null {
   return lastXonaTtsAdminStatus;
+}
+
+export function getXonaTtsDebugSnapshot(): XonaTtsDebugSnapshot {
+  return { ...lastXonaTtsDebugSnapshot };
+}
+
+function updateXonaTtsDebugSnapshot(patch: Partial<XonaTtsDebugSnapshot>): XonaTtsDebugSnapshot {
+  lastXonaTtsDebugSnapshot = {
+    ...lastXonaTtsDebugSnapshot,
+    ...patch,
+    at: Date.now(),
+  };
+  return { ...lastXonaTtsDebugSnapshot };
 }
 
 export function getXonaTtsAdminLogs(): XonaTtsAdminStatusLog[] {
@@ -655,6 +689,7 @@ export function getXonaTtsAdminLogs(): XonaTtsAdminStatusLog[] {
 
 export function clearXonaTtsAdminLogs(): void {
   lastXonaTtsAdminStatus = null;
+  lastXonaTtsDebugSnapshot = createEmptyTtsDebugSnapshot();
   adminTtsLogBuffer = [];
   try {
     if (typeof localStorage !== 'undefined') {
@@ -665,6 +700,8 @@ export function clearXonaTtsAdminLogs(): void {
   }
 }
 
+export const XONA_TTS_DEBUG_EVENT = 'shromik-xona-tts-debug';
+
 export function recordXonaTtsAdminStatus(
   stage: 'worker' | 'server' | 'playback',
   status: number | string,
@@ -672,6 +709,37 @@ export function recordXonaTtsAdminStatus(
 ): void {
   const entry: XonaTtsAdminStatusLog = { stage, status, reason, at: Date.now() };
   lastXonaTtsAdminStatus = entry;
+  if (stage === 'worker') {
+    updateXonaTtsDebugSnapshot({
+      source: 'worker',
+      httpStatus: status,
+      ...(typeof status === 'number' && status >= 400 ? { audioBytes: 0, playResult: reason } : {}),
+    });
+  } else if (stage === 'server') {
+    updateXonaTtsDebugSnapshot({
+      source: 'server',
+      httpStatus: status,
+      ...(typeof status === 'number' && status >= 400 ? { audioBytes: 0, playResult: reason } : {}),
+    });
+  } else if (stage === 'playback') {
+    const byteMatch = /\((\d+)B\)/.exec(reason);
+    const parsedBytes = byteMatch ? Number(byteMatch[1]) : undefined;
+    const derivedSource: XonaTtsDebugSource =
+      status === 'worker_ok'
+        ? 'worker'
+        : status === 'server_ok'
+        ? 'server'
+        : status === 'cache_ok'
+        ? 'cache'
+        : status === 'device_fallback'
+        ? 'device'
+        : lastXonaTtsDebugSnapshot.source;
+    updateXonaTtsDebugSnapshot({
+      source: derivedSource,
+      ...(parsedBytes !== undefined ? { audioBytes: parsedBytes } : {}),
+      playResult: String(status === 'worker_ok' || status === 'server_ok' || status === 'cache_ok' ? 'ok' : `${status}: ${reason}`).slice(0, 96),
+    });
+  }
   adminTtsLogBuffer = [...getXonaTtsAdminLogs(), entry].slice(-MAX_ADMIN_TTS_LOGS);
   try {
     if (typeof localStorage !== 'undefined') {
@@ -679,6 +747,17 @@ export function recordXonaTtsAdminStatus(
     }
   } catch {
     // ignore storage errors
+  }
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(
+        new CustomEvent(XONA_TTS_DEBUG_EVENT, {
+          detail: { ...entry, snapshot: { ...lastXonaTtsDebugSnapshot } },
+        })
+      );
+    }
+  } catch {
+    // ignore event dispatch errors in non-DOM envs
   }
   if (typeof console !== 'undefined') {
     console.warn(`[xona/tts] ${stage} status:`, status, reason);
@@ -1607,7 +1686,7 @@ async function speakViaDeviceSynthesisDetailed(
       typeof window === 'undefined' ||
       !('speechSynthesis' in window) ||
       typeof SpeechSynthesisUtterance === 'undefined' ||
-      (!opts.voice && opts.lang !== 'bn') ||
+      (!opts.voice && !opts.nativeLocale && opts.lang !== 'bn' && opts.lang !== 'en') ||
       opts.signal?.aborted
     ) {
       resolve({ ok: false, errorCode: opts.signal?.aborted ? 'aborted' : 'speech_api_unavailable' });
@@ -1891,6 +1970,12 @@ export async function playXonaSpeechWithFallback(params: {
     });
   };
 
+  // Track active language & reset per-attempt audioBytes cleanly in debug telemetry
+  updateXonaTtsDebugSnapshot({
+    lang: effectiveLang === 'en' && !hasBengaliLettersOrDigits(spokenText) ? 'en' : 'bn',
+    audioBytes: null,
+  });
+
   // English path: fast device English female voice first, then Worker/Server blob URL
   if (effectiveLang === 'en' && !hasBengaliLettersOrDigits(spokenText)) {
     const enVoices = await ensureDeviceVoicesLoaded();
@@ -1914,7 +1999,11 @@ export async function playXonaSpeechWithFallback(params: {
         return { ok: false, aborted: true, used: 'device_en', spokenText, reason: 'aborted' };
       }
       if (spoke.ok) {
+        recordXonaTtsAdminStatus('playback', 'device_fallback', `device_fallback (${enVoice.lang})`);
         return { ok: true, used: 'device_en', spokenText };
+      }
+      if (spoke.errorCode) {
+        recordXonaTtsAdminStatus('playback', spoke.errorCode === 'not-allowed' ? 'blocked' : 'synth_err', `speechSynthesis: ${spoke.errorCode}`);
       }
     }
 
@@ -1931,26 +2020,68 @@ export async function playXonaSpeechWithFallback(params: {
       return { ok: false, aborted: true, used: 'text_only', spokenText, reason: 'aborted' };
     }
     if (fetchedEn.ok) {
+      updateXonaTtsDebugSnapshot({
+        source:
+          fetchedEn.source === 'worker'
+            ? 'worker'
+            : fetchedEn.source === 'server_gemini'
+            ? 'server'
+            : 'cache',
+        audioBytes: fetchedEn.bytes.byteLength,
+      });
       const played = await tryPlayFetchedAudio(fetchedEn.bytes, fetchedEn.mimeType);
       if (params.signal?.aborted) {
         return { ok: false, aborted: true, used: fetchedEn.source, spokenText, reason: 'aborted' };
       }
       if (played.ok) {
+        const okTag =
+          fetchedEn.source === 'worker'
+            ? 'worker_ok'
+            : fetchedEn.source === 'server_gemini'
+            ? 'server_ok'
+            : 'cache_ok';
+        recordXonaTtsAdminStatus('playback', okTag, `${okTag} en <audio> (${fetchedEn.bytes.byteLength}B)`);
         return { ok: true, used: fetchedEn.source, spokenText };
       }
-      return {
-        ok: false,
-        used: 'text_only',
-        spokenText,
-        reason: played.reason,
-        exactError: played.exactError,
-      };
+      recordXonaTtsAdminStatus('playback', played.reason || 'error', played.exactError || 'en_audio_play_failed');
     }
+
+    // Native English device fallback when Worker fails, <audio> is blocked/fails, or no listed en voice matched above
+    if (
+      !params.signal?.aborted &&
+      (customSpeakSynth ||
+        (typeof window !== 'undefined' &&
+          'speechSynthesis' in window &&
+          typeof SpeechSynthesisUtterance === 'function'))
+    ) {
+      const spokeNativeEn = await trySpeakSynth({
+        text: spokenText,
+        lang: 'en',
+        voice: null,
+        nativeLocale: 'en-US',
+        rate,
+        pitch: profile.pitch,
+        signal: params.signal,
+        onStart: params.onAudioStart,
+      });
+      if (spokeNativeEn.ok) {
+        recordXonaTtsAdminStatus('playback', 'device_fallback', 'device_fallback (native en-US)');
+        return { ok: true, used: 'device_en', spokenText };
+      }
+      if (spokeNativeEn.errorCode) {
+        recordXonaTtsAdminStatus('playback', spokeNativeEn.errorCode === 'not-allowed' ? 'blocked' : 'synth_err', `en speechSynthesis: ${spokeNativeEn.errorCode}`);
+      }
+    }
+
+    const enErr = fetchedEn.ok
+      ? 'en_audio_play_failed'
+      : fetchedEn.detailReason || fetchedEn.reason || 'en_tts_unavailable';
+    recordXonaTtsAdminStatus('playback', 'text_only', enErr);
     return {
       ok: false,
       used: 'text_only',
       spokenText,
-      reason: fetchedEn.detailReason || fetchedEn.reason,
+      reason: enErr,
     };
   }
 
@@ -2211,6 +2342,15 @@ export async function playXonaSpeechWithFallback(params: {
     : fetchedBn.detailReason || fetchedBn.reason || failureReason;
 
   if (fetchedBn.ok) {
+    updateXonaTtsDebugSnapshot({
+      source:
+        fetchedBn.source === 'worker'
+          ? 'worker'
+          : fetchedBn.source === 'server_gemini'
+          ? 'server'
+          : 'cache',
+      audioBytes: fetchedBn.bytes.byteLength,
+    });
     const played = await tryPlayFetchedAudio(fetchedBn.bytes, fetchedBn.mimeType);
     if (params.signal?.aborted) {
       return { ok: false, aborted: true, used: fetchedBn.source, spokenText, reason: 'aborted' };
