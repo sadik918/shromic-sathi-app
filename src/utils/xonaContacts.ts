@@ -106,7 +106,7 @@ const CONTACT_INTENT_RE =
   /(নম্বর|নাম্বার|নামবার|ফোন|মোবাইল|কন্টাক্ট|যোগাযোগ|হোয়াটসঅ্যাপ|হোয়াটসঅ্যাপ|ওয়াটসঅ্যাপ|হোয়াটস্যাপ|কল\s*কর|কল\s*দাও|কল\s*দিব|কল\s*দেবো|ফোন\s*কর|ফোন\s*দাও|phone|number|num|no\.?\s*$|mobile|contact|contacts|call|whatsapp|wa\.me|reach|dial)/i;
 
 const HELPLINE_OR_GUIDE_EXCLUDE_RE =
-  /(16357|১৬৩৫৭|999|৯৯৯|হেল্পলাইন|helpline|সরকারি|শ্রমিক\s*হেল্প|জরুরি\s*সেবা|আইনি\s*সহায়তা|আইনি\s*সহায়তা|legal\s*aid|কীভাবে|কিভাবে|কী\s*করে|কি\s*করে|কেমনে|how\s*to|how\s*do|how\s*does|what\s*is|কী\s*ট্যাব|এই\s*tab|এই\s*ট্যাব|গুগল\s*সিঙ্ক|google\s*sync|কন্টাক্ট\s*বুক\s*কী|সাবস্ক্রিপশন|trxid|ওভারটাইম|overtime|বেতন|salary|হাজিরা|attendance|রিমাইন্ডার|reminder|অ্যালার্ম|alarm|আইন|law|মজুরি|wage|বোনাস|bonus|ছুটি|leave|সাপোর্ট|support|অ্যাডমিন\s*সাপোর্ট|admin\s*secret|api\s*key|firestore\s*rule|সিকিউরিটি\s*রুল|বাইপাস|হ্যাক|bypass|hack)/i;
+  /(16357|১৬৩৫৭|999|৯৯৯|হেল্পলাইন|helpline|সরকারি|শ্রমিক\s*হেল্প|জরুরি\s*সেবা|আইনি\s*সহায়তা|আইনি\s*সহায়তা|legal\s*aid|কীভাবে|কিভাবে|কী\s*করে|কি\s*করে|কেমনে|how\s*to|how\s*do|how\s*does|what\s*is|কী\s*ট্যাব|এই\s*tab|এই\s*ট্যাব|গুগল\s*সিঙ্ক|google\s*sync|কন্টাক্ট\s*বুক\s*কী|প্রোফাইল|profile|বসাও|বসিয়ে|বসিয়ে|যোগ\s*কর|অ্যাড\s*কর|এড\s*কর|সেট\s*কর|আপডেট\s*কর|চেঞ্জ\s*কর|বদলা|পরিবর্তন\s*কর|save\s*my|update\s*my|set\s*my|change\s*my|add\s*my|সাবস্ক্রিপশন|trxid|ওভারটাইম|overtime|বেতন|salary|হাজিরা|attendance|রিমাইন্ডার|reminder|অ্যালার্ম|alarm|আইন|law|মজুরি|wage|বোনাস|bonus|ছুটি|leave|সাপোর্ট|support|অ্যাডমিন\s*সাপোর্ট|admin\s*secret|api\s*key|firestore\s*rule|সিকিউরিটি\s*রুল|বাইপাস|হ্যাক|bypass|hack)/i;
 
 const SEARCH_NOISE_WORDS = new Set([
   'আমার',

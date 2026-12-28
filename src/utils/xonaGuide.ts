@@ -122,16 +122,16 @@ export const XONA_OFFLINE_QUEUED_EN =
 export const XONA_RETRY_BUTTON_BN = 'আবার চেষ্টা করুন';
 export const XONA_RETRY_BUTTON_EN = 'Retry';
 
-export const XONA_PRIMARY_MODEL = 'gemini-2.5-flash';
-export const XONA_FALLBACK_MODEL = 'gemini-2.5-flash-lite';
+export const XONA_PRIMARY_MODEL = 'gemini-3-flash-preview';
+export const XONA_FALLBACK_MODEL = 'gemini-2.5-flash';
 export const XONA_WORKER_MODELS = [XONA_PRIMARY_MODEL, XONA_FALLBACK_MODEL] as const;
 export const XONA_DEFAULT_MAX_RETRIES = 2;
 export const XONA_DEFAULT_RETRY_DELAYS_MS = [450, 900] as const;
 
-// Prompt 79 fast-chat runtime tuning (server hedge skips slow loops; client retries silently 2x)
-export const XONA_MAX_HISTORY_TURNS = 6;
-export const XONA_FAST_CHAT_TIMEOUT_MS = 8000;
-export const XONA_WORKER_FAST_TIMEOUT_MS = 3500;
+// Prompt 113 bigger brain & fast-chat runtime tuning
+export const XONA_MAX_HISTORY_TURNS = 10;
+export const XONA_FAST_CHAT_TIMEOUT_MS = 9000;
+export const XONA_WORKER_FAST_TIMEOUT_MS = 5000;
 export const XONA_FAST_MAX_RETRIES = 0;
 export const XONA_CLIENT_ANSWER_RETRIES = 2;
 export const XONA_CLIENT_RETRY_DELAYS_MS = [250, 500] as const;

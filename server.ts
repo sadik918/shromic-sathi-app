@@ -600,38 +600,41 @@ async function startServer() {
     const callFastGemini = async (): Promise<{ text: string; model: string } | null> => {
       const ai = getGenAIClient();
       if (!ai) return null;
-      try {
-        const formattedHistory = history
-          .map((t) => `${t.role === 'user' ? 'User' : 'Xona'}: ${t.text}`)
-          .join('\n');
-        const promptInput = formattedHistory
-          ? `Recent conversation:\n${formattedHistory}\n\nUser now says: ${question}`
-          : question;
-        const interaction = await Promise.race([
-          ai.interactions.create({
-            model: 'gemini-3.5-flash-lite',
-            system_instruction: systemPrompt,
-            input: promptInput,
-            generation_config: {
-              max_output_tokens: maxTokens,
-              thinking_level: 'minimal',
-            } as Record<string, unknown>,
-            store: false,
-          }),
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('GEMINI_FAST_TIMEOUT')), 6000)
-          ),
-        ]);
-        let aiText = extractGeminiInteractionText(interaction);
-        if (aiText && isEnglishReplyToBanglaInput(aiText, lang)) {
-          return null;
+      const formattedHistory = history
+        .map((t) => `${t.role === 'user' ? 'User' : 'Xona'}: ${t.text}`)
+        .join('\n');
+      const promptInput = formattedHistory
+        ? `Recent conversation:\n${formattedHistory}\n\nUser now says: ${question}`
+        : question;
+      const chatModels = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'] as const;
+      for (const chatModel of chatModels) {
+        try {
+          const interaction = await Promise.race([
+            ai.interactions.create({
+              model: chatModel,
+              system_instruction: systemPrompt,
+              input: promptInput,
+              generation_config: {
+                max_output_tokens: maxTokens,
+                thinking_level: 'minimal',
+              } as Record<string, unknown>,
+              store: false,
+            }),
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error('GEMINI_FAST_TIMEOUT')), 6500)
+            ),
+          ]);
+          let aiText = extractGeminiInteractionText(interaction);
+          if (aiText && isEnglishReplyToBanglaInput(aiText, lang)) {
+            continue;
+          }
+          if (aiText) {
+            aiText = coerceShortXonaReply(aiText, detailed);
+            return { text: aiText, model: chatModel };
+          }
+        } catch {
+          // Try fallback model only on quota/error
         }
-        if (aiText) {
-          aiText = coerceShortXonaReply(aiText, detailed);
-          return { text: aiText, model: 'gemini-3.5-flash-lite' };
-        }
-      } catch {
-        // ignore
       }
       return null;
     };
@@ -694,7 +697,7 @@ async function startServer() {
         });
       };
 
-      hedgeTimer = setTimeout(startGemini, 2800);
+      hedgeTimer = setTimeout(startGemini, 1800);
 
       void workerPromise
         .then((res) => {

@@ -1000,15 +1000,15 @@ function buildProfileProposal(params: {
 function stripProfileBoilerplate(text: string): string {
   return text
     .replace(
-      /(আমার|এখানে|প্রোফাইলে|প্রোফাইলের|দয়া\s*করে|প্লিজ|জোনা|please|my|in\s+profile|profile|set\s+to|change\s+to|update\s+to|add)/gi,
+      /(আমার|এখানে|সেখানে|ওখানে|তারপর|প্রোফাইলে|প্রোফাইলের|প্রোফাইল|দয়া\s*করে|দয়া\s*করে|প্লিজ|জোনা|গিয়ে|গিয়ে|যাও|যান|খোলো|খুলুন|খুলে|চলো|চলুন|ওপেন|please|go\s*to|open|then|and|my|in\s+profile|profile|set\s+to|change\s+to|update\s+to|add)/gi,
       ' '
     )
     .replace(
-      /(জরুরি\s*যোগাযোগ(?:ের)?|জরুরী\s*যোগাযোগ(?:ের)?|জরুরি\s*নাম্বার|জরুরী\s*নাম্বার|ইমারজেন্সি\s*(?:কন্টাক্ট|যোগাযোগ|নাম্বার|নম্বর)?|emergency\s*(?:contact|number)?|মোবাইল\s*(?:নাম্বার|নম্বর)?|ফোন\s*(?:নাম্বার|নম্বর)?|mobile\s*(?:number)?|phone\s*(?:number)?|নাম্বারটা|নম্বরটা|নাম্বার|নম্বর|number|জরুরি\s*ঠিকানা|বাসার\s*ঠিকানা|ঠিকানা|address|পূর্ণ\s*নাম|নাম|full\s*name|name|কারখানার?\s*নাম|ফ্যাক্টরির?\s*নাম|factory\s*name|এলাকা|শাখা|branch|area|সেকশন|লাইন|ডিপার্টমেন্ট|department|line|পদবী|পদবি|designation|আইডি\s*(?:নম্বর|নাম্বার)?|কার্ড\s*(?:নম্বর|নাম্বার)?|employee\s*id|বেতন\s*গ্রেড|গ্রেড|salary\s*grade|grade)/gi,
+      /(জরুরি\s*যোগাযোগ(?:ের)?|জরুরী\s*যোগাযোগ(?:ের)?|জরুরি\s*নাম্বার|জরুরী\s*নাম্বার|জরুরি\s*নম্বর|জরুরী\s*নম্বর|ইমারজেন্সি\s*(?:কন্টাক্ট|যোগাযোগ|নাম্বার|নম্বর)?|emergency\s*(?:contact|number)?|মোবাইল\s*(?:নাম্বার|নম্বর)?|ফোন\s*(?:নাম্বার|নম্বর)?|mobile\s*(?:number)?|phone\s*(?:number)?|নাম্বারটা|নম্বরটা|নাম্বার|নম্বর|number|জরুরি\s*ঠিকানা|বাসার\s*ঠিকানা|ঠিকানা|address|পূর্ণ\s*নাম|নাম|full\s*name|name|কারখানার?\s*নাম|ফ্যাক্টরির?\s*নাম|factory\s*name|এলাকা|শাখা|branch|area|সেকশন|লাইন|ডিপার্টমেন্ট|department|line|পদবী|পদবি|designation|আইডি\s*(?:নম্বর|নাম্বার)?|কার্ড\s*(?:নম্বর|নাম্বার)?|employee\s*id|বেতন\s*গ্রেড|গ্রেড|salary\s*grade|grade)/gi,
       ' '
     )
     .replace(
-      /(হিসেবে|বসাও|বসিয়ে\s*দাও|বসিয়ে\s*দাও|লিখে\s*দাও|যোগ\s*করো?|যোগ\s*করুন|অ্যাড\s*করো?|এড\s*করো?|সেট\s*করো?|সেট\s*করুন|আপডেট\s*করো?|চেঞ্জ\s*করো?|বদলাও|বদলে\s*দাও|পরিবর্তন\s*করো?|করে\s*দাও|করো|করুন|দাও|হবে|হলো|টা|টি|ঃ|:|=|-)/gi,
+      /(হিসেবে|বসাও|বসিয়ে\s*দাও|বসিয়ে\s*দাও|বসিয়ে|বসিয়ে|লিখে\s*দাও|যোগ\s*করো?|যোগ\s*করুন|অ্যাড\s*করো?|এড\s*করো?|সেট\s*করো?|সেট\s*করুন|আপডেট\s*করো?|চেঞ্জ\s*করো?|বদলাও|বদলে\s*দাও|পরিবর্তন\s*করো?|করে\s*দাও|করো|করুন|দাও|হবে|হলো|টা|টি|ঃ|:|=|-|,|।|!|\.)/gi,
       ' '
     )
     .replace(/\s{2,}/g, ' ')
@@ -3512,11 +3512,22 @@ export function buildXonaUserDataSummary(
   if (activeAlarms > 0) {
     parts.push(`ActiveAlarms=${activeAlarms}`);
   }
+  // Include real saved user profile fields so Xona always knows user context accurately
+  // Privacy-safe: never leak raw phone/emergency numbers to the external Worker.
+  const p = snapshot.profile;
+  if (p?.phone) parts.push('Phone=set');
+  if (p?.emergencyContact) parts.push('EmergencyContact=set');
+  if (p?.address) parts.push(`Address=${p.address}`);
+  if (p?.factoryName) parts.push(`Factory=${p.factoryName}`);
+  if (p?.designation) parts.push(`Designation=${p.designation}`);
+  if (p?.shiftPattern) parts.push(`Shift=${p.shiftPattern}`);
+  if (p?.weeklyHolidayDay) parts.push(`WeeklyHoliday=${p.weeklyHolidayDay}`);
+  if (p?.expectedPayDay) parts.push(`PayDay=${p.expectedPayDay}`);
   const livePanel = buildPanelLiveFactsSummary(panelContext);
   if (livePanel) {
     parts.push(livePanel);
   }
-  return parts.join('; ').slice(0, 720);
+  return parts.join('; ').slice(0, 960);
 }
 
 /**

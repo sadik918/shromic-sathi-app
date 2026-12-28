@@ -1778,7 +1778,13 @@ export async function playXonaSpeechWithFallback(params: {
   playAudioBytesImpl?: (opts: PlayAudioBytesOptions) => Promise<boolean>;
   speakSynthesisImpl?: (opts: SpeakSynthesisOptions) => Promise<boolean>;
 }): Promise<XonaTtsPlaybackResult> {
-  const spokenText = prepareSpokenTextForTts(params.text, params.lang);
+  // Prompt 113 HARD RULE: NEVER route Bengali text to English device voice or English accent!
+  // Exclude currency symbol ৳ (U+09F3) so English phrases like "Your overtime pay is ৳128." stay English.
+  const hasBengaliLettersOrDigits = (s: string) => /[\u0985-\u09B9\u09CE\u09DC-\u09DF\u09E6-\u09EF]/.test(s);
+  const effectiveLang: 'bn' | 'en' = hasBengaliLettersOrDigits(params.text || '')
+    ? 'bn'
+    : params.lang;
+  const spokenText = prepareSpokenTextForTts(params.text, effectiveLang);
   if (!spokenText) {
     return { ok: false, used: 'text_only', spokenText: '', reason: 'empty' };
   }
@@ -1786,7 +1792,9 @@ export async function playXonaSpeechWithFallback(params: {
     return { ok: false, aborted: true, used: 'text_only', spokenText, reason: 'aborted' };
   }
 
-  const profileId = params.profileId || 'soft_female_bn';
+  const profileId = effectiveLang === 'bn' && params.profileId === 'warm_female_en'
+    ? 'soft_female_bn'
+    : params.profileId || 'soft_female_bn';
   const profile =
     XONA_VOICE_OPTIONS.find((v) => v.id === profileId) || XONA_VOICE_OPTIONS[0];
   const rate = clampXonaVoiceRate(params.rate ?? profile.rate);
@@ -1860,7 +1868,7 @@ export async function playXonaSpeechWithFallback(params: {
   };
 
   // English path: fast device English female voice first, then Worker/Server blob URL
-  if (params.lang === 'en') {
+  if (effectiveLang === 'en' && !hasBengaliLettersOrDigits(spokenText)) {
     const enVoices = await ensureDeviceVoicesLoaded();
     const enVoice = pickXonaFemaleVoice(
       enVoices,

@@ -2005,9 +2005,9 @@ test('Prompt 78: Worker POST /xona/tts {audio, mime: L16 PCM} wraps into playabl
 
 test('Prompt 79: fast reply constants, 6-turn history cap, zero retry loop, cache-first lookup, keep-warm health, and warm Bangla fallback', async () => {
   // 1. Constants enforce fast budget (<= 8s total, 0-retry proxy failover, 6-turn history)
-  assert.equal(XONA_MAX_HISTORY_TURNS, 6);
-  assert.equal(XONA_FAST_CHAT_TIMEOUT_MS, 8000);
-  assert.equal(XONA_WORKER_FAST_TIMEOUT_MS, 3500);
+  assert.equal(XONA_MAX_HISTORY_TURNS, 10);
+  assert.equal(XONA_FAST_CHAT_TIMEOUT_MS, 9000);
+  assert.equal(XONA_WORKER_FAST_TIMEOUT_MS, 5000);
   assert.equal(XONA_FAST_MAX_RETRIES, 0);
 
   // 2. Instant local greeting works with zero network wait
@@ -2051,7 +2051,7 @@ test('Prompt 79: fast reply constants, 6-turn history cap, zero retry loop, cach
       userId: 'u_p79',
     });
     assert.equal(fetchHits, 1, 'maxRetries:0 must not loop retrying slow Worker');
-    assert.equal(capturedHistoryLen, 6, 'Worker must receive only last 6 turns');
+    assert.equal(capturedHistoryLen, 10, 'Worker must receive only last 10 turns');
     assert.equal(res.source, 'worker_error');
   } finally {
     globalThis.fetch = origFetch;
@@ -2273,7 +2273,7 @@ test('Prompt 81: law/knowledge questions never create leave cards or deflect, fr
   assert.ok(!ttsSrc.includes('decodeAudioData'), 'Direct <audio> blob engine must not use AudioContext decodeAudioData');
   assert.ok(!widgetSrc.includes('40_000'), 'Widget must not kill long multi-chunk replies with a 40s cutoff');
   assert.ok(widgetSrc.includes('isXonaGeneralKnowledgeQuestion'), 'Widget must route general knowledge questions to local pack');
-  assert.ok(serverSrc.includes('2800') || serverSrc.includes('1500'), 'Server /api/xona/chat must hedge Worker with fast Gemini');
+  assert.ok(serverSrc.includes('2800') || serverSrc.includes('1800') || serverSrc.includes('1500'), 'Server /api/xona/chat must hedge Worker with fast Gemini');
 });
 
 test('Prompt 82: OT law gives exact 2x basic hourly rate + example, fallback never redirects general questions to tabs, TTS unlocks gesture & cools down 502, and bestMonth stays consistent', () => {
@@ -5452,5 +5452,122 @@ test('Prompt 112: আবারটাইম typo correction, Muse wait phrase, sa
   );
 });
 
+test('Prompt 113: hard Bangla TTS guard, emergency number never hijacked by contacts, clean profile fill, আবারটাইম typo, upgraded model chain, and saved profile context', async () => {
+  const {
+    clearXonaTtsCaches,
+    playXonaSpeechWithFallback,
+  } = await import('./xonaTts');
+  const {
+    buildXonaUserDataSummary,
+    parseXonaIntent,
+  } = await import('./xonaActions');
+  const { searchXonaContacts } = await import('./xonaContacts');
+  const {
+    XONA_MAX_HISTORY_TURNS,
+    XONA_MUSE_WAIT_PHRASE_BN,
+    XONA_PRIMARY_MODEL,
+    normalizeBanglaTypoAndSpacing,
+  } = await import('./xonaGuide');
 
+  // 1) Hard Bangla voice guard: Bengali script MUST never route to device_en even if caller passes lang:'en'
+  clearXonaTtsCaches();
+  const enVoice = { name: 'English Female', lang: 'en-US', localService: true, default: false, voiceURI: 'en-US' } as SpeechSynthesisVoice;
+  const bnVoice = { name: 'Bangla Female', lang: 'bn-BD', localService: true, default: false, voiceURI: 'bn-BD' } as SpeechSynthesisVoice;
+  const guardRes = await playXonaSpeechWithFallback({
+    text: 'হ্যালো, আমি জোনা।',
+    lang: 'en',
+    voices: [enVoice, bnVoice],
+    fetchImpl: async () => new Response(JSON.stringify({ error: 'down' }), { status: 502 }),
+    speakSynthesisImpl: async ({ voice }) => {
+      assert.equal(voice?.lang, 'bn-BD', 'Bengali text must NEVER use an English device voice');
+      return true;
+    },
+  });
+  assert.equal(guardRes.ok, true);
+  assert.equal(guardRes.used, 'device_bn');
 
+  // 2) Emergency number command MUST NOT leak into searchXonaContacts (no other person's number!)
+  const sampleContacts = [
+    {
+      id: 'c_emg',
+      userId: 'u1',
+      fullName: 'রহিম ভাই',
+      phone: '01811223344',
+      category: 'emergency' as const,
+      isFavorite: false,
+      isEmergency: true,
+      createdAt: '2026-01-01',
+      updatedAt: '2026-01-01',
+    },
+  ];
+  const cmdNoNum = 'আমার প্রোফাইলে যাও, প্রোফাইলে গিয়ে আমার জরুরি নাম্বারটা বসাও';
+  const contactCheck = searchXonaContacts(cmdNoNum, sampleContacts);
+  assert.equal(contactCheck.isContactQuery, false, 'Profile emergency-number edit must NEVER hijack to Contacts');
+
+  const snap = {
+    todayISO: '2026-12-28',
+    currentMonthISO: '2026-12',
+    selectedMonth: '2026-12',
+    profile: {
+      fullName: 'রফিক ইসলাম',
+      phone: '01700000000',
+      emergencyContact: '01711111111',
+      presentAddress: 'গাজীপুর',
+      factoryName: 'Demo Knit',
+      designation: 'Operator',
+      shiftPattern: 'day' as const,
+      weeklyHolidayDay: 'friday' as const,
+      expectedPayDay: 7,
+      basicSalary: 6700,
+      grossSalary: 15000,
+      otDivisor: 208,
+      otMultiplier: 2,
+      otWageBase: 'basic' as const,
+      otCalculationMode: 'auto' as const,
+    },
+    attendance: [],
+    overtime: [],
+    salaryRecords: [],
+    expenses: [],
+    payments: [],
+    savings: [],
+    loans: [],
+    reminders: [],
+    alarms: [],
+  };
+
+  const askNum = parseXonaIntent(cmdNoNum, snap as never);
+  assert.equal(askNum.type, 'clarify', `Expected clarify asking for number, got ${JSON.stringify(askNum)}`);
+  if (askNum.type === 'clarify') {
+    assert.equal(askNum.clarification.pendingKind, 'profile');
+    assert.equal(askNum.clarification.pendingProfileField, 'emergencyContact');
+  }
+
+  const withNum = parseXonaIntent(`${cmdNoNum} 01799887766`, snap as never);
+  assert.equal(withNum.type, 'action');
+  if (withNum.type === 'action') {
+    assert.equal(withNum.proposal.kind, 'profile');
+    assert.equal(withNum.proposal.profileUpdates?.emergencyContact, '01799887766', 'Must store clean number without navigation noise');
+  }
+
+  // 3) Typo tolerance: আবারটাইম যোগ করো -> overtime clarify
+  assert.equal(normalizeBanglaTypoAndSpacing('আবারটাইম যোগ করো'), 'ওভারটাইম যোগ করো');
+  const otTypo = parseXonaIntent('আবারটাইম যোগ করো', snap as never);
+  assert.equal(otTypo.type, 'clarify');
+  if (otTypo.type === 'clarify') {
+    assert.equal(otTypo.clarification.pendingKind, 'overtime');
+  }
+
+  // 4) Bigger brain defaults & Muse wait phrase
+  assert.equal(XONA_PRIMARY_MODEL, 'gemini-3-flash-preview');
+  assert.equal(XONA_MAX_HISTORY_TURNS, 10);
+  assert.equal(XONA_MUSE_WAIT_PHRASE_BN, 'একটু অপেক্ষা করুন, দেখে নিচ্ছি।');
+
+  // 5) Context summary includes saved user profile fields while staying privacy-safe (no raw phone digits)
+  const summary = buildXonaUserDataSummary(snap as never);
+  assert.ok(summary.includes('Phone=set'), 'Summary must indicate Phone is saved');
+  assert.ok(summary.includes('EmergencyContact=set'), 'Summary must indicate EmergencyContact is saved');
+  assert.ok(!summary.includes('01700000000'), 'Summary must NOT leak raw phone digits externally');
+  assert.ok(!summary.includes('01711111111'), 'Summary must NOT leak raw emergency digits externally');
+  assert.ok(summary.includes('Shift='), 'Summary must include saved Shift');
+});

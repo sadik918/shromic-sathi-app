@@ -1052,8 +1052,10 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       stopSpeaking();
       stopListening(true);
       unlockXonaAudioForGesture();
-      const targetLang: 'bn' | 'en' =
+      const rawLang: 'bn' | 'en' =
         spokenLang || detectXonaReplyLanguage(text, sessionReplyLang);
+      // Prompt 113 HARD RULE: Bengali script MUST always use Bangla voice ('bn'), never English!
+      const targetLang: 'bn' | 'en' = hasBengaliScript(text) ? 'bn' : rawLang;
 
       const chunks = buildXonaTtsChunks(text, targetLang);
       if (chunks.length === 0) {
@@ -1740,15 +1742,16 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       )
         .then(() => {
           if (q.cancelled || q.controller.signal.aborted || ttsQueueRef.current !== q) return null;
+          const chunkLang: 'bn' | 'en' = hasBengaliScript(nextSentence) ? 'bn' : q.lang;
           const effectiveProfileId =
-            q.lang === 'en'
+            chunkLang === 'en'
               ? 'warm_female_en'
               : publicConfig.voiceProfile === 'warm_female_en'
               ? 'soft_female_bn'
               : publicConfig.voiceProfile;
           return playXonaSpeechWithFallback({
             text: nextSentence,
-            lang: q.lang,
+            lang: chunkLang,
             profileId: effectiveProfileId,
             rate: userVoiceRate || profile.rate,
             preferredDeviceVoice: preferredName,
@@ -3272,8 +3275,16 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       }
 
       // RULE 1.5 (Contact search): fuzzy Bangla/English/Banglish lookup across saved & Google-synced contacts.
-      // Never hijacks govt helplines (16357/999) or guide/law questions.
-      const contactLookup = searchXonaContacts(question, data.contacts);
+      // Never hijacks govt helplines (16357/999), guide/law questions, OR profile edit / phone-entry flows!
+      const isProfileFlowOrPhoneSupply =
+        pendingClarification?.pendingKind === 'profile' ||
+        /(প্রোফাইল|profile|বসাও|বসিয়ে|বসিয়ে|জরুরি\s*নাম্বার|জরুরী\s*নাম্বার|জরুরি\s*যোগাযোগ|জরুরী\s*যোগাযোগ)/i.test(
+          question
+        ) ||
+        /(?:\+?880\s*-?\s*)?(?:01[3-9]\d{2}|০১[৩-৯][০-৯]{2})[-\s]?(?:\d{6}|[০-৯]{6})/.test(question);
+      const contactLookup = isProfileFlowOrPhoneSupply
+        ? { isContactQuery: false, matches: [], queryTerm: '' }
+        : searchXonaContacts(question, data.contacts);
       if (contactLookup.isContactQuery) {
         setPendingClarification(null);
         setPendingProposal(null);
