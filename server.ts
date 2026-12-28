@@ -556,6 +556,10 @@ async function startServer() {
         : detailed
         ? XONA_WORKER_DETAILED_MAX_TOKENS
         : XONA_WORKER_MAX_TOKENS;
+    const memoryDigest =
+      typeof body.memoryDigest === 'string' ? body.memoryDigest.trim().slice(0, 360) : '';
+    const olderSummary =
+      typeof body.olderSummary === 'string' ? body.olderSummary.trim().slice(0, 320) : '';
     const systemPrompt =
       typeof body.systemPrompt === 'string' && body.systemPrompt.trim()
         ? body.systemPrompt.trim().slice(0, 3400)
@@ -568,6 +572,8 @@ async function startServer() {
             userSummary,
             detailed,
             adminNote: xonaState.config.knowledgeNote,
+            memoryDigest,
+            olderSummary,
           }).slice(0, 3400);
     const authUser = await verifyFirebaseBearerToken(req.headers.authorization).catch(() => null);
 

@@ -668,6 +668,39 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "userMasked", "inputType", "actionCategory", "activeTab", "result", "dateISO", "monthISO", "createdAtMs", "createdAt"]
+    },
+    "XonaUserMemory": {
+      "type": "object",
+      "description": "Per-user private Xona memory: preferences, behaviour, taught facts, last topics/tabs, and rolling older conversation summary.",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "preferences": {
+          "type": "object",
+          "properties": {
+            "language": { "type": "string", "enum": ["bn", "en", "mix"] },
+            "replyLength": { "type": "string", "enum": ["short", "balanced", "detailed"] },
+            "tone": { "type": "string", "enum": ["friendly", "formal"] },
+            "soundOn": { "type": "boolean" }
+          },
+          "required": ["language", "replyLength", "tone", "soundOn"]
+        },
+        "behaviour": {
+          "type": "object",
+          "properties": {
+            "speakingStyle": { "type": "string", "maxLength": 140 },
+            "commonTasks": { "type": "array", "maxItems": 15, "items": { "type": "string", "maxLength": 80 } },
+            "workFacts": { "type": "array", "maxItems": 15, "items": { "type": "string", "maxLength": 180 } }
+          },
+          "required": ["speakingStyle", "commonTasks", "workFacts"]
+        },
+        "taughtFacts": { "type": "array", "maxItems": 40 },
+        "lastTopics": { "type": "array", "maxItems": 15, "items": { "type": "string", "maxLength": 100 } },
+        "lastTabs": { "type": "array", "maxItems": 15, "items": { "type": "string", "maxLength": 40 } },
+        "olderHistorySummary": { "type": "string", "maxLength": 320 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "preferences", "behaviour", "taughtFacts", "lastTopics", "lastTabs", "olderHistorySummary", "updatedAt"]
     }
   },
   "firestore": {
@@ -722,6 +755,10 @@
     "/users/{userId}/alarms/{alarmId}": {
       "schema": "AlarmItem",
       "description": "Personal duty alarms owned by the worker."
+    },
+    "/users/{userId}/xonaMemory/{memoryId}": {
+      "schema": "XonaUserMemory",
+      "description": "Private per-user Xona memory (preferences, behaviour, taught facts, last topics/tabs, rolling summary) strictly owned by userId."
     },
     "/feedback/{feedbackId}": {
       "schema": "SupportFeedback",

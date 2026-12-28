@@ -144,6 +144,22 @@ import {
 } from '../utils/xonaTts';
 import { isSafeHttpsGatewayUrl } from '../utils/payverify';
 import {
+  buildXonaMemoryPromptDigest,
+  createEmptyXonaUserMemory,
+  extractMemoryUpdatesFromTurn,
+  forgetMemoryItem,
+  formatMemoryListReply,
+  isLastTopicNavCommand,
+  isMemoryForgetCommand,
+  isMemoryRecallQuery,
+  loadXonaUserMemoryFromCloud,
+  readXonaUserMemoryCache,
+  recordXonaTopicAndTab,
+  saveXonaUserMemoryToCloud,
+  summarizeOlderConversation,
+  type XonaUserMemory,
+} from '../utils/xonaMemory';
+import {
   buildDuplicateOtReminderText,
   buildXonaUserDataSummary,
   formatExactHours,
@@ -475,6 +491,11 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   const ttsWatchdogTimerRef = useRef<number | null>(null);
   const messagesRef = useRef<XonaChatMessage[]>(messages);
   const lastTopicTabRef = useRef<string | null>(null);
+  const userMemoryRef = useRef<XonaUserMemory>(readXonaUserMemoryCache(userId));
+  const persistMemory = useCallback((nextMem: XonaUserMemory) => {
+    userMemoryRef.current = nextMem;
+    void saveXonaUserMemoryToCloud(nextMem);
+  }, []);
   const pendingProposalInputRef = useRef<'voice' | 'chat'>('chat');
   const listEndRef = useRef<HTMLDivElement | null>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
@@ -792,6 +813,28 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       setPos(getDefaultXonaPosition());
     }
   }, [historyStorageKey, posStorageKey, userId]);
+
+  // Load strictly current user's Xona memory (never mix users across accounts)
+  useEffect(() => {
+    let cancelled = false;
+    const immediateMem = userId
+      ? readXonaUserMemoryCache(userId)
+      : createEmptyXonaUserMemory('guest');
+    userMemoryRef.current = immediateMem;
+    lastTopicTabRef.current = immediateMem.lastTabs[0] || null;
+    if (userId && userId !== 'guest' && userId !== 'demo-user') {
+      void loadXonaUserMemoryFromCloud(userId).then((loaded) => {
+        if (cancelled || loaded.userId !== userId) return;
+        userMemoryRef.current = loaded;
+        if (!lastTopicTabRef.current && loaded.lastTabs[0]) {
+          lastTopicTabRef.current = loaded.lastTabs[0];
+        }
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [userId]);
 
   // Keep hidden/shown state synced immediately with Profile/Settings toggle or other tabs
   useEffect(() => {
@@ -2908,20 +2951,46 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       setInputText('');
       setRetryStatus('');
 
-      // Snapshot prior conversation history (last 6 turns only for fast replies)
-      const sessionHistory: XonaConversationTurn[] = messagesRef.current
+      // Snapshot prior conversation history (last 30 turns + rolling summary of older turns)
+      const allValidTurns: XonaConversationTurn[] = messagesRef.current
         .filter((m) => !m.isStreaming && !m.retryPromptText && m.text.trim().length > 0)
-        .slice(-XONA_MAX_HISTORY_TURNS)
         .map((m) => ({
           role: m.role,
           text: m.text.trim().slice(0, 500),
         }));
+      const sessionHistory: XonaConversationTurn[] = allValidTurns.slice(-XONA_MAX_HISTORY_TURNS);
+      if (allValidTurns.length > XONA_MAX_HISTORY_TURNS) {
+        const nextSummary = summarizeOlderConversation(
+          allValidTurns,
+          XONA_MAX_HISTORY_TURNS,
+          userMemoryRef.current.olderHistorySummary
+        );
+        if (nextSummary !== userMemoryRef.current.olderHistorySummary) {
+          persistMemory({
+            ...userMemoryRef.current,
+            olderHistorySummary: nextSummary,
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      }
 
-      const learnedUserStyle = inferUserStyleFromHistory(
+      const baseStyle = inferUserStyleFromHistory(
         sessionHistory,
         question,
         readXonaUserStyle(userId)
       );
+      const memPrefs = userMemoryRef.current.preferences;
+      const learnedUserStyle = {
+        ...baseStyle,
+        lengthPref:
+          memPrefs.replyLength === 'detailed'
+            ? ('detailed' as const)
+            : memPrefs.replyLength === 'short'
+            ? ('short' as const)
+            : baseStyle.lengthPref,
+        tonePref:
+          memPrefs.tone === 'formal' ? ('respectful' as const) : ('warm_casual' as const),
+      };
       writeXonaUserStyle(userId, learnedUserStyle);
 
       if (!opts?.skipUserEcho) {
@@ -3048,6 +3117,121 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         return;
       }
 
+      // Prompt 115 MEMORY & SELF-LEARNING (strictly own uid only)
+      if (isMemoryRecallQuery(question)) {
+        streamAssistantReply({
+          id: `xona_mem_list_${Date.now()}`,
+          fullText: formatMemoryListReply(userMemoryRef.current, replyLang),
+          replyLang,
+          fromCall,
+        });
+        return;
+      }
+
+      if (isMemoryForgetCommand(question)) {
+        const forgot = forgetMemoryItem(userMemoryRef.current, question);
+        if (forgot.found) {
+          persistMemory(forgot.memory);
+        }
+        streamAssistantReply({
+          id: `xona_mem_forget_${Date.now()}`,
+          fullText: forgot.found
+            ? isReplyBn
+              ? `ঠিক আছে, "${forgot.removedText}" তথ্যটা ভুলে গেলাম। বাকি তথ্য আগের মতোই মনে থাকবে।`
+              : `Okay, I forgot "${forgot.removedText}". Your other saved memory stays intact.`
+            : isReplyBn
+            ? 'এই নামে কোনো মনে রাখা তথ্য খুঁজে পাইনি। দেখতে চাইলে লিখুন: "আমার সম্পর্কে কী মনে আছে?"'
+            : 'I could not find a saved memory item matching that. Say "what do you remember about me?" to view your list.',
+          replyLang,
+          fromCall,
+        });
+        return;
+      }
+
+      if (isLastTopicNavCommand(question)) {
+        const targetTabId = lastTopicTabRef.current || userMemoryRef.current.lastTabs[0] || null;
+        const resolvedNav = targetTabId ? resolveGuideNavTarget(targetTabId) : undefined;
+        if (targetTabId && resolvedNav) {
+          const targetGuide = resolveActiveXonaGuide(targetTabId);
+          lastTopicTabRef.current = targetTabId;
+          const updatedMem = recordXonaTopicAndTab(userMemoryRef.current, {
+            tabId: targetTabId,
+            topic: targetGuide.labelBn,
+          });
+          if (updatedMem !== userMemoryRef.current) persistMemory(updatedMem);
+          onNavigate?.(
+            resolvedNav.tab,
+            resolvedNav.sub,
+            undefined,
+            resolvedNav.subTabHint
+          );
+          streamAssistantReply({
+            id: `xona_last_tab_nav_${Date.now()}`,
+            fullText: isReplyBn
+              ? `অবশ্যই! "${targetGuide.labelBn}" ট্যাবটা খুলে দিচ্ছি।`
+              : `Sure! Opening "${targetGuide.labelEn}" for you.`,
+            replyLang,
+            navTarget: resolvedNav,
+            fromCall,
+          });
+          return;
+        }
+        streamAssistantReply({
+          id: `xona_last_tab_missing_${Date.now()}`,
+          fullText: isReplyBn
+            ? 'কোন ট্যাবটা খুলে দেবো বুঝতে পারিনি — ট্যাবের নামটা বলুন (যেমন: ডকুমেন্ট ভল্ট বা বেতন)!'
+            : 'Which tab should I open? Please tell me the tab name (e.g., Document Vault or Salary).',
+          replyLang,
+          fromCall,
+        });
+        return;
+      }
+
+      const memUpdate = extractMemoryUpdatesFromTurn(question, userMemoryRef.current);
+      if (memUpdate.changed) {
+        persistMemory(memUpdate.memory);
+      }
+      if (memUpdate.refusedSecurityPart && memUpdate.confirmedItemsBn.length === 0) {
+        streamAssistantReply({
+          id: `xona_mem_sec_block_${Date.now()}`,
+          fullText: isReplyBn
+            ? memUpdate.refusedNoticeBn || 'নিরাপত্তার কারণে এই তথ্যটা আমি মনে রাখবো না।'
+            : memUpdate.refusedNoticeEn || 'For security, I will not learn that instruction.',
+          replyLang,
+          fromCall,
+        });
+        return;
+      }
+      const isPureTeachTurn =
+        (memUpdate.shouldConfirm || memUpdate.refusedSecurityPart) &&
+        !/(কত|কীভাবে|কিভাবে|কোথায়|কেন|কখন|\?|খোল|ওপেন|দেখাও|হিসাব|যোগ\s*কর)/i.test(question);
+      if (isPureTeachTurn) {
+        const itemsText = isReplyBn
+          ? memUpdate.confirmedItemsBn.join(', ')
+          : memUpdate.confirmedItemsEn.join(', ');
+        const confirmMsg = memUpdate.refusedSecurityPart
+          ? isReplyBn
+            ? `${memUpdate.refusedNoticeBn}\nমনে রাখলাম: ${itemsText}`
+            : `${memUpdate.refusedNoticeEn}\nRemembered: ${itemsText}`
+          : isReplyBn
+          ? `মনে রাখলাম! ${itemsText} — পরের সব উত্তরে এটা খেয়াল রাখবো।`
+          : `Got it, remembered: ${itemsText}. I will follow this going forward.`;
+        streamAssistantReply({
+          id: `xona_mem_saved_${Date.now()}`,
+          fullText: confirmMsg,
+          replyLang,
+          fromCall,
+        });
+        return;
+      }
+      const memoryConfirmNote =
+        memUpdate.shouldConfirm && memUpdate.confirmedItemsBn.length > 0
+          ? isReplyBn
+            ? `\n\nমনে রাখলাম: ${memUpdate.confirmedItemsBn.join(', ')}`
+            : `\n\nRemembered: ${memUpdate.confirmedItemsEn.join(', ')}`
+          : '';
+      void memoryConfirmNote;
+
       // MULTI-PART HARD ROUTE: detect multi-part BEFORE any single-topic shortcut (OT law, follow-up, cache)
       const questionParts = splitMultiPartXonaQuestion(question);
       const isMultiPartQuestion = questionParts.length >= 2;
@@ -3157,7 +3341,15 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         const cachedGuide = isMultiPartQuestion ? null : readXonaGuideCache(guideCacheKey);
 
         if (cachedGuide) {
-          if (guideAns.matchedTabId) lastTopicTabRef.current = guideAns.matchedTabId;
+          if (guideAns.matchedTabId) {
+            lastTopicTabRef.current = guideAns.matchedTabId;
+            const gLabel = resolveActiveXonaGuide(guideAns.matchedTabId).labelBn;
+            const nextMem = recordXonaTopicAndTab(userMemoryRef.current, {
+              tabId: guideAns.matchedTabId,
+              topic: gLabel,
+            });
+            if (nextMem !== userMemoryRef.current) persistMemory(nextMem);
+          }
           void logXonaUsageEventClient({
             inputType,
             actionCategory: 'guide',
@@ -3167,7 +3359,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           });
           streamAssistantReply({
             id: `xona_cache_${Date.now()}`,
-            fullText: cachedGuide,
+            fullText: `${cachedGuide}${memoryConfirmNote}`,
             replyLang,
             navTarget: guideNavTarget,
             demoTourTabId: effectiveDemoTourTabId,
@@ -3177,7 +3369,15 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         }
 
         if (!guideAns.isUnknown) {
-          if (guideAns.matchedTabId) lastTopicTabRef.current = guideAns.matchedTabId;
+          if (guideAns.matchedTabId) {
+            lastTopicTabRef.current = guideAns.matchedTabId;
+            const gLabel = resolveActiveXonaGuide(guideAns.matchedTabId).labelBn;
+            const nextMem = recordXonaTopicAndTab(userMemoryRef.current, {
+              tabId: guideAns.matchedTabId,
+              topic: gLabel,
+            });
+            if (nextMem !== userMemoryRef.current) persistMemory(nextMem);
+          }
           writeXonaGuideCache(guideCacheKey, guideAns.reply);
           void logXonaUsageEventClient({
             inputType,
@@ -3188,7 +3388,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           });
           streamAssistantReply({
             id: `xona_guide_${Date.now()}`,
-            fullText: guideAns.reply,
+            fullText: `${guideAns.reply}${memoryConfirmNote}`,
             replyLang,
             navTarget: guideNavTarget,
             demoTourTabId: effectiveDemoTourTabId,
@@ -3368,6 +3568,14 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         setPendingProposal(null);
         pendingProposalRef.current = null;
         lastTopicTabRef.current = parsed.target.sub || parsed.target.tab;
+        {
+          const navTabId = parsed.target.sub || parsed.target.tab;
+          const nextMem = recordXonaTopicAndTab(userMemoryRef.current, {
+            tabId: navTabId,
+            topic: parsed.target.labelBn || navTabId,
+          });
+          if (nextMem !== userMemoryRef.current) persistMemory(nextMem);
+        }
         void logXonaUsageEventClient({
           inputType,
           actionCategory: 'navigation',
@@ -3775,6 +3983,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       const tabContext = askingAboutTab
         ? buildXonaTabContext(activeTab, moreSubView, activeSubTabs, panelContext)
         : undefined;
+      const memoryDigest = buildXonaMemoryPromptDigest(userMemoryRef.current);
+      const olderSummary = userMemoryRef.current.olderHistorySummary;
       const systemPrompt = buildXonaWorkerSystemPrompt({
         lang: replyLang,
         activeTab,
@@ -3788,6 +3998,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         questionPartsCount,
         question: questionForWorker,
         includeTabContext: askingAboutTab,
+        memoryDigest,
+        olderSummary,
       });
 
       const ensureBanglaReply = async (rawCandidate: string): Promise<string> => {
@@ -3981,6 +4193,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                   stream: true,
                   history: sessionHistory,
                   userSummary,
+                  memoryDigest,
+                  olderSummary,
                   systemPrompt,
                   model,
                   fallbackModel: XONA_FALLBACK_MODEL,
@@ -4090,6 +4304,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                   ...(askingAboutTab ? { panelContext, tabContext } : {}),
                   ...(sessionHistory.length > 0 ? { history: sessionHistory } : {}),
                   ...(userSummary ? { userSummary } : {}),
+                  ...(memoryDigest ? { memoryDigest } : {}),
+                  ...(olderSummary ? { olderSummary } : {}),
                   systemPrompt,
                   model,
                   fallbackModel: XONA_FALLBACK_MODEL,
@@ -4279,6 +4495,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       onNavigate,
       panelContext,
       pendingClarification,
+      persistMemory,
       publicConfig.knowledgeNote,
       publicConfig.knowledgeVersion,
       publicConfig.workerUrl,
@@ -4687,6 +4904,16 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                       chatAutoSpeakRef.current = nextEnabled;
                     }
                     setAutoSpeak(nextEnabled);
+                    if (!callModeRef.current && userMemoryRef.current.preferences.soundOn !== nextEnabled) {
+                      persistMemory({
+                        ...userMemoryRef.current,
+                        preferences: {
+                          ...userMemoryRef.current.preferences,
+                          soundOn: nextEnabled,
+                        },
+                        updatedAt: new Date().toISOString(),
+                      });
+                    }
                     if (nextEnabled) {
                       const latestReply = [...messagesRef.current]
                         .reverse()

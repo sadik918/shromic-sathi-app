@@ -719,6 +719,37 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidXonaUserMemory(data) {
+      return data.keys().hasAll([
+          'userId', 'preferences', 'behaviour', 'taughtFacts',
+          'lastTopics', 'lastTabs', 'olderHistorySummary', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId', 'preferences', 'behaviour', 'taughtFacts',
+          'lastTopics', 'lastTabs', 'olderHistorySummary', 'createdAt', 'updatedAt'
+        ]) &&
+        data.userId is string && data.userId == request.auth.uid &&
+        data.preferences is map &&
+        data.preferences.keys().hasAll(['language', 'replyLength', 'tone', 'soundOn']) &&
+        data.preferences.keys().hasOnly(['language', 'replyLength', 'tone', 'soundOn']) &&
+        data.preferences.language is string && data.preferences.language in ['bn', 'en', 'mix'] &&
+        data.preferences.replyLength is string && data.preferences.replyLength in ['short', 'balanced', 'detailed'] &&
+        data.preferences.tone is string && data.preferences.tone in ['friendly', 'formal'] &&
+        data.preferences.soundOn is bool &&
+        data.behaviour is map &&
+        data.behaviour.keys().hasAll(['speakingStyle', 'commonTasks', 'workFacts']) &&
+        data.behaviour.keys().hasOnly(['speakingStyle', 'commonTasks', 'workFacts']) &&
+        data.behaviour.speakingStyle is string && data.behaviour.speakingStyle.size() <= 140 &&
+        data.behaviour.commonTasks is list && data.behaviour.commonTasks.size() <= 15 &&
+        data.behaviour.workFacts is list && data.behaviour.workFacts.size() <= 15 &&
+        data.taughtFacts is list && data.taughtFacts.size() <= 40 &&
+        data.lastTopics is list && data.lastTopics.size() <= 15 &&
+        data.lastTabs is list && data.lastTabs.size() <= 15 &&
+        data.olderHistorySummary is string && data.olderHistorySummary.size() <= 320 &&
+        (!('createdAt' in data) || data.createdAt is timestamp) &&
+        data.updatedAt is timestamp;
+    }
+
     // 4. Collection Rules
     match /admins/{adminId} {
       allow get: if isValidId(adminId) && (isOwner(adminId) || (isAllowlistedOwner() && request.auth.uid == adminId));
@@ -1059,6 +1090,27 @@ service cloud.firestore {
           ]) &&
           hasParentProfile(userId);
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(alarmId) && hasParentProfile(userId);
+      }
+
+      // Subcollection: Private per-user Xona Memory (strictly own uid only, never cross-user)
+      match /xonaMemory/{memoryId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(memoryId) && hasParentProfile(userId);
+        allow list: if isOwner(userId) && existing().userId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(userId) && isValidId(memoryId) &&
+          isValidXonaUserMemory(incoming()) &&
+          incoming().createdAt == request.time && incoming().updatedAt == request.time &&
+          hasParentProfile(userId);
+        allow update: if isOwner(userId) && isValidId(userId) && isValidId(memoryId) &&
+          isValidXonaUserMemory(incoming()) &&
+          incoming().userId == existing().userId &&
+          (!('createdAt' in existing()) || !(existing().createdAt is timestamp) || incoming().createdAt == existing().createdAt) &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'preferences', 'behaviour', 'taughtFacts', 'lastTopics',
+            'lastTabs', 'olderHistorySummary', 'updatedAt'
+          ]) &&
+          hasParentProfile(userId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(memoryId) && hasParentProfile(userId);
       }
     }
 

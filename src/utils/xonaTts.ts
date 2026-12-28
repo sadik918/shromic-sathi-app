@@ -1198,6 +1198,11 @@ export async function fetchXonaTtsAudio(params: {
             if (decoded) {
               serverTtsCooldownUntil = 0;
               saveCachedAudio(cacheKey, spokenText, decoded);
+              recordXonaTtsAdminStatus(
+                'server',
+                resp.status,
+                `ok lang=${params.lang} ${decoded.mimeType} (${decoded.bytes.byteLength}B)`
+              );
               return {
                 ok: true,
                 bytes: decoded.bytes,

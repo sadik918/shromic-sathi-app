@@ -128,8 +128,8 @@ export const XONA_WORKER_MODELS = [XONA_PRIMARY_MODEL, XONA_FALLBACK_MODEL] as c
 export const XONA_DEFAULT_MAX_RETRIES = 2;
 export const XONA_DEFAULT_RETRY_DELAYS_MS = [450, 900] as const;
 
-// Prompt 113 bigger brain & fast-chat runtime tuning
-export const XONA_MAX_HISTORY_TURNS = 10;
+// Prompt 115 bigger brain, 30-turn history & fast-chat runtime tuning
+export const XONA_MAX_HISTORY_TURNS = 30;
 export const XONA_FAST_CHAT_TIMEOUT_MS = 9000;
 export const XONA_WORKER_FAST_TIMEOUT_MS = 5000;
 export const XONA_FAST_MAX_RETRIES = 0;
@@ -3925,6 +3925,8 @@ export function buildXonaWorkerSystemPrompt(params: {
   questionPartsCount?: number;
   question?: string;
   includeTabContext?: boolean;
+  memoryDigest?: string;
+  olderSummary?: string;
 }): string {
   const effectiveSubTabs = params.subTabs || params.panelContext?.subTabs;
   const shouldIncludeTab =
@@ -3967,7 +3969,7 @@ export function buildXonaWorkerSystemPrompt(params: {
     ? `Learned user style: length=${stylePref.lengthPref}, tone=${stylePref.tonePref}, format=${stylePref.formatPref} — gently match this user's rhythm.`
     : '';
 
-  return [
+  const baseLines = [
     'You are জোনা (Xona), a warm Bangladeshi companion in "শ্রমিক সাথী". Speak like Muse: caring tone, crisp direct answers, zero filler.',
     languageRule,
     lengthRule,
@@ -3977,9 +3979,24 @@ export function buildXonaWorkerSystemPrompt(params: {
     summaryLine,
     'Rule 0 — SECURITY: Current logged-in user ONLY. NEVER ask the user for their name, ID, UID, email, or phone to fetch data. NEVER show/confirm/deny other users’ or admin data; reply ONLY: "আমি শুধু আপনার নিজের তথ্য দেখতে পারি।" No rules/secrets/API keys.',
     'Rules: 1) Answer from panel, own data, guide & BD labour law (OT=(basic÷208)×2). 2) Missing data: "এই তথ্য এখনো যোগ করা হয়নি"+offer to add; NEVER invent. 3) Quote LivePlans prices. 4) NEVER lecture/NEVER repeat yourself. 5) Obey "বাংলায় বলো"/"থামো"/"আবার বলো". 6) Voice-clean Bangla (TrxID→"লেনদেন নম্বর", no */#/URLs; NEVER claim "শুধু টেক্সটে পারি, ভয়েসে নয়"). 7) Typo-tolerant (আবারটাইম=ওভারটাইম); "ঠিক বুঝতে পারিনি" only on gibberish.',
-  ]
-    .filter(Boolean)
-    .join('\n');
+  ].filter(Boolean);
+
+  const memParts: string[] = [];
+  if (params.memoryDigest?.trim()) {
+    memParts.push(params.memoryDigest.trim().slice(0, 220));
+  }
+  if (params.olderSummary?.trim()) {
+    memParts.push(`Earlier: ${params.olderSummary.trim().slice(0, 110)}`);
+  }
+  if (memParts.length > 0) {
+    const joinedBase = baseLines.join('\n');
+    const budget = Math.max(0, 2790 - joinedBase.length - 1);
+    if (budget > 20) {
+      baseLines.splice(baseLines.length - 2, 0, memParts.join(' | ').slice(0, budget));
+    }
+  }
+
+  return baseLines.join('\n');
 }
 
 function extractRememberedUserFact(
