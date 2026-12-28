@@ -4190,8 +4190,8 @@ test('Prompt 100: direct <audio> blob URL playback on user tap unlock (zero Audi
     const elapsed = Date.now() - t0;
     assert.equal(bnFallbackRes.ok, true);
     assert.equal(bnFallbackRes.used, 'device_bn');
-    assert.equal(fetchCalls, 2, 'Must NOT sleep/retry 502 or SPA HTML fallback a second time');
-    assert.ok(elapsed < 180, `Device Bangla fallback must run immediately without retry stall (${elapsed}ms)`);
+    assert.equal(fetchCalls, 3, 'Prompt 118: Worker retries once on 502 before /api/xona/tts fallback');
+    assert.ok(elapsed < 1800, `Device Bangla fallback must run promptly after single 1s 502 retry (${elapsed}ms)`);
     assert.equal(spokenBn.length, 1);
     assert.equal(spokenBn[0].lang, 'bn-BD');
     assert.equal(spokenBn[0].volume, 1);
@@ -4645,7 +4645,7 @@ test('Prompt 102: continuous 2s/manual-stop full long speech, wrapping live tran
     assert.equal(firstRes.ok, true);
     assert.equal(firstRes.used, 'device_bn');
     assert.equal(spokenLangs[0], 'bn-BD');
-    assert.equal(remoteHits, 2);
+    assert.equal(remoteHits, 3);
 
     // Next Call Mode chunk skips cooled-down Worker & Server completely (0 remote hits, instant audible device_bn)
     const secondRes = await playXonaSpeechWithFallback({
@@ -4658,7 +4658,7 @@ test('Prompt 102: continuous 2s/manual-stop full long speech, wrapping live tran
     });
     assert.equal(secondRes.ok, true);
     assert.equal(secondRes.used, 'device_bn');
-    assert.equal(remoteHits, 2, 'Cooled-down Call Mode must jump straight to device Bangla TTS with 0 stalled remote calls');
+    assert.equal(remoteHits, 3, 'Cooled-down Call Mode must jump straight to device Bangla TTS with 0 stalled remote calls');
     assert.ok(
       getXonaTtsAdminLogs().some((l) => l.stage === 'playback' && l.status === 'device_fallback' && /device_fallback/.test(l.reason)),
       'Real audible device_fallback playback must be logged in Admin log'
@@ -5946,7 +5946,10 @@ test('Prompt 116: Worker /xona/tts FIRST (8s timeout), skip /api/xona/tts on Fir
   assert.equal(fallbackRes.ok, true);
   assert.equal(fallbackRes.used, 'device_bn');
   assert.ok(orderOnFail[0].includes('/xona/tts'), 'Worker MUST be tried before /api/xona/tts');
-  assert.ok(orderOnFail[1].includes('/api/xona/tts'), '/api/xona/tts runs LAST only');
+  assert.ok(
+    orderOnFail[orderOnFail.length - 1].includes('/api/xona/tts'),
+    '/api/xona/tts runs LAST only (after Worker retry on 502)'
+  );
 });
 
 test('Prompt 117: real birthday calendar save + yearly repeat + duplicate check + memory anti-hijack + English TTS & debug status', async () => {
@@ -6153,6 +6156,112 @@ test('Prompt 117: real birthday calendar save + yearly repeat + duplicate check 
   assert.ok(dashSrc.includes('lastHighlightTokenRef'));
   assert.ok(appSrc.includes('highlightTarget={xonaHighlight}'));
 });
+
+test('Prompt 118: exact Worker TTS URL/headers/{text,lang} payload, request logging, single 502 retry before fallback', async () => {
+  const {
+    clearXonaTtsAdminLogs,
+    getXonaTtsAdminLogs,
+    getXonaTtsDebugSnapshot,
+    normalizeXonaWorkerBaseUrl,
+    resetXonaAudioPlaybackForTest,
+  } = await import('./xonaTts.ts');
+
+  // 1) Worker URL normalization prevents /api prefix, /xona duplication, and trailing slashes
+  assert.equal(
+    normalizeXonaWorkerBaseUrl('https://shromik-sathi.sadikulislam45974.workers.dev///'),
+    'https://shromik-sathi.sadikulislam45974.workers.dev'
+  );
+  assert.equal(
+    normalizeXonaWorkerBaseUrl('https://shromik-sathi.sadikulislam45974.workers.dev/api/'),
+    'https://shromik-sathi.sadikulislam45974.workers.dev'
+  );
+  assert.equal(
+    normalizeXonaWorkerBaseUrl('https://shromik-sathi.sadikulislam45974.workers.dev/xona/tts/'),
+    'https://shromik-sathi.sadikulislam45974.workers.dev'
+  );
+  assert.equal(
+    normalizeXonaWorkerBaseUrl('https://shromik-sathi.sadikulislam45974.workers.dev/xona'),
+    'https://shromik-sathi.sadikulislam45974.workers.dev'
+  );
+
+  // 2) Exact request URL, Content-Type-only header (no extra Accept/Auth), exact {text,lang} keys, and 502->200 retry once
+  clearXonaTtsCaches();
+  clearXonaTtsAdminLogs();
+  resetXonaAudioPlaybackForTest();
+
+  const wavBytes = new Uint8Array(128);
+  wavBytes.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
+  wavBytes.set([0x57, 0x41, 0x56, 0x45], 8); // WAVE
+  const wavB64 = Buffer.from(wavBytes).toString('base64');
+
+  const captured: Array<{ url: string; method: string; headers: Record<string, string>; body: Record<string, unknown> }> = [];
+  let attemptCount = 0;
+
+  const retryOkRes = await fetchXonaTtsAudio({
+    text: 'হ্যালো অনেকদিন! আমি জোনা। কেমন আছেন আপনি?',
+    lang: 'bn',
+    workerUrl: 'https://shromik-sathi.sadikulislam45974.workers.dev/api/',
+    retry502DelayMs: 5,
+    fetchImpl: async (url, init) => {
+      attemptCount += 1;
+      const hdrs = (init?.headers || {}) as Record<string, string>;
+      captured.push({
+        url: String(url),
+        method: String(init?.method || 'GET'),
+        headers: { ...hdrs },
+        body: JSON.parse(String(init?.body || '{}')),
+      });
+      if (attemptCount === 1) {
+        return new Response(JSON.stringify({ error: 'voice তৈরি হয়নি' }), {
+          status: 502,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ audio: wavB64, mimeType: 'audio/wav' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    },
+  });
+
+  assert.equal(retryOkRes.ok, true);
+  assert.equal(retryOkRes.source, 'worker');
+  assert.equal(captured.length, 2, 'Worker MUST retry exactly once on HTTP 502');
+  for (const req of captured) {
+    assert.equal(req.url, 'https://shromik-sathi.sadikulislam45974.workers.dev/xona/tts');
+    assert.equal(req.method, 'POST');
+    assert.deepEqual(Object.keys(req.headers), ['Content-Type']);
+    assert.equal(req.headers['Content-Type'], 'application/json');
+    assert.deepEqual(Object.keys(req.body), ['text', 'lang']);
+    assert.equal(req.body.lang, 'bn');
+    assert.ok(typeof req.body.text === 'string' && req.body.text.length > 0);
+  }
+
+  const snap = getXonaTtsDebugSnapshot();
+  assert.equal(snap.source, 'worker');
+  assert.equal(snap.httpStatus, 200);
+  assert.equal(snap.audioBytes, 128);
+  assert.equal(snap.requestUrl, 'https://shromik-sathi.sadikulislam45974.workers.dev/xona/tts');
+  assert.deepEqual(snap.bodyKeys, ['text', 'lang']);
+  assert.ok(typeof snap.textLength === 'number' && snap.textLength > 0);
+
+  const logs = getXonaTtsAdminLogs();
+  assert.ok(
+    logs.some((l) => l.stage === 'worker' && l.status === 'req' && l.reason.includes('keys=[text,lang]')),
+    'Admin TTS logs must record exact request URL, body keys, text length, and lang'
+  );
+
+  // 3) UI & server proxy checks
+  const widgetSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/components/XonaAssistantWidget.tsx'),
+    'utf8'
+  );
+  const serverSrc = fs.readFileSync(path.join(process.cwd(), 'src/utils/xonaServer.ts'), 'utf8');
+  assert.ok(widgetSrc.includes('ttsDebugSnapshot.requestUrl'));
+  assert.ok(widgetSrc.includes('ttsDebugSnapshot.bodyKeys'));
+  assert.ok(!serverSrc.includes("Accept: 'application/json, audio/wav, audio/mpeg'"));
+});
+
 
 
 

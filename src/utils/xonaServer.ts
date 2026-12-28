@@ -989,7 +989,14 @@ export async function synthesizeXonaSpeech(
 
   const rawWorker = (input.workerUrl || state.config.apiBaseUrl || XONA_DEFAULT_WORKER_URL).trim();
   const cleanWorker =
-    rawWorker && isSafeHttpsGatewayUrl(rawWorker) ? rawWorker.replace(/\/+$/, '') : '';
+    rawWorker && isSafeHttpsGatewayUrl(rawWorker)
+      ? rawWorker
+          .replace(/\/+$/, '')
+          .replace(/\/xona\/tts$/i, '')
+          .replace(/\/xona$/i, '')
+          .replace(/\/api$/i, '')
+          .replace(/\/+$/, '')
+      : '';
   let lastFailureReason = '';
 
   // Step 1: Try Cloudflare Worker POST /xona/tts { text, lang }
@@ -997,16 +1004,11 @@ export async function synthesizeXonaSpeech(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 1200);
     try {
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        Accept: 'application/json, audio/wav, audio/mpeg',
-      };
-      if (state.config.connectionKey) {
-        headers.Authorization = `Bearer ${state.config.connectionKey}`;
-      }
       const resp = await fetch(`${cleanWorker}/xona/tts`, {
         method: 'POST',
-        headers,
+        headers: {
+          'Content-Type': 'application/json',
+        },
         body: JSON.stringify({ text: spokenText, lang: input.lang }),
         signal: controller.signal,
       });

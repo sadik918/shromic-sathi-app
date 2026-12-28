@@ -747,8 +747,8 @@ export const AdminXonaIntegrationTab: React.FC<AdminXonaIntegrationTabProps> = (
                 </button>
               </div>
             </div>
-            <div className="space-y-1 max-h-28 overflow-y-auto text-[11.5px] font-mono text-amber-950 dark:text-amber-100">
-              {[...ttsLogs].reverse().slice(0, 5).map((entry, idx) => (
+            <div className="space-y-1 max-h-36 overflow-y-auto text-[11.5px] font-mono text-amber-950 dark:text-amber-100">
+              {[...ttsLogs].reverse().slice(0, 8).map((entry, idx) => (
                 <div key={`${entry.at}_${idx}`} className="flex items-center justify-between gap-2">
                   <span className="truncate">
                     [{entry.stage}] {String(entry.status)} · {entry.reason}

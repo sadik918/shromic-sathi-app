@@ -5122,15 +5122,26 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                 ttsDebugSnapshot.httpStatus !== null ? String(ttsDebugSnapshot.httpStatus) : '-';
               const bytesLabel =
                 ttsDebugSnapshot.audioBytes !== null ? `${ttsDebugSnapshot.audioBytes}B` : '-';
+              const reqMeta = ttsDebugSnapshot.requestUrl
+                ? `POST ${ttsDebugSnapshot.requestUrl} keys=[${ttsDebugSnapshot.bodyKeys.join(',')}] len=${ttsDebugSnapshot.textLength ?? '-'}`
+                : '';
               return (
                 <div
                   data-testid="xona-tts-debug-status"
-                  className={`px-3 py-1 border-b flex items-center gap-1.5 text-[10px] font-mono shrink-0 overflow-hidden ${toneClass}`}
+                  title={reqMeta || undefined}
+                  className={`px-3 py-1 border-b flex flex-col justify-center gap-0.5 text-[10px] font-mono shrink-0 overflow-hidden ${toneClass}`}
                 >
-                  <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotClass}`} aria-hidden="true" />
-                  <span className="truncate">
-                    TTS {ttsDebugSnapshot.lang.toUpperCase()} · src:{ttsDebugSnapshot.source} · HTTP {httpLabel} · {bytesLabel} · play:{ttsDebugSnapshot.playResult}
-                  </span>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotClass}`} aria-hidden="true" />
+                    <span className="truncate">
+                      TTS {ttsDebugSnapshot.lang.toUpperCase()} · src:{ttsDebugSnapshot.source} · HTTP {httpLabel} · {bytesLabel} · play:{ttsDebugSnapshot.playResult}
+                    </span>
+                  </div>
+                  {reqMeta && (
+                    <span className="truncate opacity-75 text-[9.5px] pl-3">
+                      {reqMeta}
+                    </span>
+                  )}
                 </div>
               );
             })()}

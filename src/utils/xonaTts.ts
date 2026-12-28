@@ -75,9 +75,25 @@ const SESSION_CACHE_INDEX_KEY = 'shromik_xona_tts_v2_index';
 const MAX_SESSION_CACHE_ITEMS = 12;
 const MAX_SESSION_CACHE_BYTES = 64 * 1024;
 const WORKER_TTS_TIMEOUT_MS = 8_000;
+const WORKER_TTS_502_RETRY_DELAY_MS = 1_000;
 const SERVER_TTS_TIMEOUT_MS = 3_000;
 /** Allow verified remote soft female Bangla audio enough time to arrive (up to 8s); fallback immediately on error/block/timeout. */
 const CALL_REMOTE_TTS_BUDGET_MS = 8_000;
+
+/**
+ * Normalizes any admin-supplied Cloudflare Worker base URL so POST target is ALWAYS
+ * `${base}/xona/tts` with zero trailing slash duplication and zero accidental /api or /xona suffix.
+ */
+export function normalizeXonaWorkerBaseUrl(rawUrl?: string): string {
+  const trimmed = (rawUrl || XONA_DEFAULT_WORKER_URL).trim();
+  if (!trimmed || !isSafeHttpsGatewayUrl(trimmed)) return '';
+  return trimmed
+    .replace(/\/+$/, '')
+    .replace(/\/xona\/tts$/i, '')
+    .replace(/\/xona$/i, '')
+    .replace(/\/api$/i, '')
+    .replace(/\/+$/, '');
+}
 const XONA_TTS_ADMIN_LOGS_KEY = 'shromik_xona_tts_admin_logs_v1';
 const MAX_ADMIN_TTS_LOGS = 15;
 // Valid 44-byte silent 16-bit mono WAV used strictly to unlock HTMLAudioElement inside user gesture
@@ -634,6 +650,9 @@ export interface XonaTtsDebugSnapshot {
   audioBytes: number | null;
   playResult: string;
   lang: 'bn' | 'en';
+  requestUrl: string | null;
+  bodyKeys: string[];
+  textLength: number | null;
   at: number;
 }
 
@@ -643,6 +662,9 @@ const createEmptyTtsDebugSnapshot = (): XonaTtsDebugSnapshot => ({
   audioBytes: null,
   playResult: 'idle',
   lang: 'bn',
+  requestUrl: null,
+  bodyKeys: [],
+  textLength: null,
   at: 0,
 });
 
@@ -710,11 +732,17 @@ export function recordXonaTtsAdminStatus(
   const entry: XonaTtsAdminStatusLog = { stage, status, reason, at: Date.now() };
   lastXonaTtsAdminStatus = entry;
   if (stage === 'worker') {
-    updateXonaTtsDebugSnapshot({
-      source: 'worker',
-      httpStatus: status,
-      ...(typeof status === 'number' && status >= 400 ? { audioBytes: 0, playResult: reason } : {}),
-    });
+    if (status === 'req') {
+      updateXonaTtsDebugSnapshot({
+        source: 'worker',
+      });
+    } else {
+      updateXonaTtsDebugSnapshot({
+        source: 'worker',
+        httpStatus: status,
+        ...(typeof status === 'number' && status >= 400 ? { audioBytes: 0, playResult: reason } : {}),
+      });
+    }
   } else if (stage === 'server') {
     updateXonaTtsDebugSnapshot({
       source: 'server',
@@ -1058,6 +1086,7 @@ export async function fetchXonaTtsAudio(params: {
   fetchImpl?: typeof fetch;
   isOnline?: boolean;
   bypassWorkerCooldown?: boolean;
+  retry502DelayMs?: number;
 }): Promise<
   | ({ ok: true } & XonaTtsAudioPayload)
   | {
@@ -1099,9 +1128,11 @@ export async function fetchXonaTtsAudio(params: {
   }
 
   const doFetch = params.fetchImpl || fetch;
-  const rawWorker = (params.workerUrl || XONA_DEFAULT_WORKER_URL).trim();
-  const cleanWorker =
-    rawWorker && isSafeHttpsGatewayUrl(rawWorker) ? rawWorker.replace(/\/+$/, '') : '';
+  const cleanWorker = normalizeXonaWorkerBaseUrl(params.workerUrl);
+  const retry502DelayMs =
+    typeof params.retry502DelayMs === 'number' && params.retry502DelayMs >= 0
+      ? params.retry502DelayMs
+      : WORKER_TTS_502_RETRY_DELAY_MS;
 
   const runCoreFetch = async (
     effectiveSignal?: AbortSignal
@@ -1117,113 +1148,157 @@ export async function fetchXonaTtsAudio(params: {
   > => {
     let lastDetailReason = 'worker_unreachable';
 
-    // Prompt 116: Always try admin-configured Cloudflare Worker /xona/tts FIRST (up to 8s timeout).
-    // Never let /api/xona/tts run before Worker or block/delay audio.
+    // Prompt 118: Call Cloudflare Worker FIRST with exact URL, header, and { text, lang } body:
+    // POST {workerUrl}/xona/tts, Content-Type: application/json, body {"text": spokenText, "lang": "bn"|"en"}
+    // No extra Accept header (matches Worker CORS allow-headers), no /api prefix, no trailing slash duplication.
+    // Retry once on HTTP 502 after 1s before cooldown/fallback (Gemini TTS intermittent).
     if (
       cleanWorker &&
       (params.bypassWorkerCooldown || Date.now() > directWorkerTtsCooldownUntil)
     ) {
-      const linked = linkTimeoutSignal(effectiveSignal, WORKER_TTS_TIMEOUT_MS);
-      try {
-        const resp = await doFetch(`${cleanWorker}/xona/tts`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Accept: 'application/json, audio/wav, audio/mpeg',
-          },
-          body: JSON.stringify({ text: spokenText, lang: params.lang }),
-          signal: linked.signal,
-        });
+      const workerTtsUrl = `${cleanWorker}/xona/tts`;
+      const workerPayload = { text: spokenText, lang: params.lang };
+      const workerBodyKeys = Object.keys(workerPayload);
+      const workerBodyJson = JSON.stringify(workerPayload);
+
+      updateXonaTtsDebugSnapshot({
+        source: 'worker',
+        lang: params.lang,
+        requestUrl: workerTtsUrl,
+        bodyKeys: workerBodyKeys,
+        textLength: spokenText.length,
+      });
+      recordXonaTtsAdminStatus(
+        'worker',
+        'req',
+        `POST ${workerTtsUrl} keys=[${workerBodyKeys.join(',')}] len=${spokenText.length} lang=${params.lang}`
+      );
+
+      for (let attempt = 0; attempt < 2; attempt += 1) {
         if (effectiveSignal?.aborted) {
           return { ok: false, aborted: true, reason: 'aborted', detailReason: 'aborted', spokenText };
         }
-        if (resp.ok) {
-          const decoded = await decodeTtsAudioResponse(resp.clone(), doFetch);
-          if (decoded) {
-            directWorkerTtsCooldownUntil = 0;
-            saveCachedAudio(cacheKey, spokenText, decoded);
+        const linked = linkTimeoutSignal(effectiveSignal, WORKER_TTS_TIMEOUT_MS);
+        let shouldRetry502 = false;
+        try {
+          const resp = await doFetch(workerTtsUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: workerBodyJson,
+            signal: linked.signal,
+          });
+          if (effectiveSignal?.aborted) {
+            return { ok: false, aborted: true, reason: 'aborted', detailReason: 'aborted', spokenText };
+          }
+          if (resp.ok) {
+            const decoded = await decodeTtsAudioResponse(resp.clone(), doFetch);
+            if (decoded) {
+              directWorkerTtsCooldownUntil = 0;
+              saveCachedAudio(cacheKey, spokenText, decoded);
+              updateXonaTtsDebugSnapshot({
+                source: 'worker',
+                httpStatus: resp.status,
+                audioBytes: decoded.bytes.byteLength,
+              });
+              recordXonaTtsAdminStatus(
+                'worker',
+                resp.status,
+                `worker_ok ${decoded.mimeType} (${decoded.bytes.byteLength}B) try=${attempt + 1}`
+              );
+              return {
+                ok: true,
+                bytes: decoded.bytes,
+                mimeType: decoded.mimeType,
+                source: 'worker',
+                spokenText,
+              };
+            }
+            // Inspect non-audio JSON keys/error gracefully without exposing raw text to user UI
+            let reasonSlug = 'invalid_audio_payload';
+            let diagDetail = '';
+            try {
+              const parsedErr = (await resp.json()) as Record<string, unknown>;
+              if (parsedErr && typeof parsedErr === 'object') {
+                const keys = Object.keys(parsedErr).slice(0, 5).join(',');
+                if (typeof parsedErr.error === 'string' && parsedErr.error.trim()) {
+                  reasonSlug = 'worker_error_json';
+                  diagDetail = `keys:${keys} (${parsedErr.error.trim().slice(0, 48)})`;
+                } else if (parsedErr.ok === false) {
+                  reasonSlug = 'worker_error_json';
+                  diagDetail = keys ? `keys:${keys}` : '';
+                } else if (keys) {
+                  diagDetail = `keys:${keys}`;
+                }
+              }
+            } catch {
+              // ignore non-JSON
+            }
             recordXonaTtsAdminStatus(
               'worker',
               resp.status,
-              `worker_ok ${decoded.mimeType} (${decoded.bytes.byteLength}B)`
+              diagDetail ? `${reasonSlug} [${diagDetail}]` : reasonSlug
             );
-            return {
-              ok: true,
-              bytes: decoded.bytes,
-              mimeType: decoded.mimeType,
-              source: 'worker',
-              spokenText,
-            };
-          }
-          // Inspect non-audio JSON keys/error gracefully without exposing raw text to user UI
-          let reasonSlug = 'invalid_audio_payload';
-          let diagDetail = '';
-          try {
-            const parsedErr = (await resp.json()) as Record<string, unknown>;
-            if (parsedErr && typeof parsedErr === 'object') {
-              const keys = Object.keys(parsedErr).slice(0, 5).join(',');
-              if (typeof parsedErr.error === 'string' && parsedErr.error.trim()) {
-                reasonSlug = 'worker_error_json';
-                diagDetail = `keys:${keys} (${parsedErr.error.trim().slice(0, 48)})`;
-              } else if (parsedErr.ok === false) {
-                reasonSlug = 'worker_error_json';
-                diagDetail = keys ? `keys:${keys}` : '';
-              } else if (keys) {
-                diagDetail = `keys:${keys}`;
-              }
-            }
-          } catch {
-            // ignore non-JSON
-          }
-          recordXonaTtsAdminStatus(
-            'worker',
-            resp.status,
-            diagDetail ? `${reasonSlug} [${diagDetail}]` : reasonSlug
-          );
-          lastDetailReason = reasonSlug;
-          directWorkerTtsCooldownUntil = Date.now() + 60_000;
-        } else {
-          let errSnippet = '';
-          try {
-            const ctErr = (resp.headers.get('content-type') || '').toLowerCase();
-            if (ctErr.includes('application/json')) {
-              const parsedErr = (await resp.json()) as { error?: unknown; detail?: unknown };
-              const rawMsg =
-                typeof parsedErr?.detail === 'string' && parsedErr.detail.trim()
-                  ? parsedErr.detail.trim()
-                  : typeof parsedErr?.error === 'string'
-                  ? parsedErr.error.trim()
-                  : '';
-              if (rawMsg) errSnippet = `: ${rawMsg.slice(0, 64)}`;
-            }
-          } catch {
-            // ignore error body read failure
-          }
-          recordXonaTtsAdminStatus('worker', resp.status, `worker_http_${resp.status}${errSnippet}`);
-          lastDetailReason = `worker_http_${resp.status}`;
-          if (
-            resp.status === 404 ||
-            resp.status === 405 ||
-            resp.status === 501 ||
-            resp.status === 502 ||
-            resp.status === 503 ||
-            resp.status === 504
-          ) {
+            lastDetailReason = reasonSlug;
             directWorkerTtsCooldownUntil = Date.now() + 60_000;
+          } else {
+            let errSnippet = '';
+            try {
+              const ctErr = (resp.headers.get('content-type') || '').toLowerCase();
+              if (ctErr.includes('application/json')) {
+                const parsedErr = (await resp.json()) as { error?: unknown; detail?: unknown };
+                const rawMsg =
+                  typeof parsedErr?.detail === 'string' && parsedErr.detail.trim()
+                    ? parsedErr.detail.trim()
+                    : typeof parsedErr?.error === 'string'
+                    ? parsedErr.error.trim()
+                    : '';
+                if (rawMsg) errSnippet = `: ${rawMsg.slice(0, 64)}`;
+              }
+            } catch {
+              // ignore error body read failure
+            }
+            const retrySuffix = attempt === 0 && resp.status === 502 ? ' (retry_1)' : ` (try=${attempt + 1})`;
+            recordXonaTtsAdminStatus(
+              'worker',
+              resp.status,
+              `worker_http_${resp.status}${errSnippet}${retrySuffix}`
+            );
+            lastDetailReason = `worker_http_${resp.status}`;
+            if (resp.status === 502 && attempt === 0 && !effectiveSignal?.aborted) {
+              shouldRetry502 = true;
+            } else if (
+              resp.status === 404 ||
+              resp.status === 405 ||
+              resp.status === 501 ||
+              resp.status === 502 ||
+              resp.status === 503 ||
+              resp.status === 504
+            ) {
+              directWorkerTtsCooldownUntil = Date.now() + 60_000;
+            }
           }
+        } catch {
+          if (effectiveSignal?.aborted) {
+            return { ok: false, aborted: true, reason: 'aborted', detailReason: 'aborted', spokenText };
+          }
+          const didTimeOut = linked.didTimeout();
+          lastDetailReason = didTimeOut ? 'worker_timeout' : 'network_or_cors';
+          if (didTimeOut) {
+            directWorkerTtsCooldownUntil = Date.now() + 30_000;
+          }
+          recordXonaTtsAdminStatus('worker', 'network', lastDetailReason);
+        } finally {
+          linked.cleanup();
         }
-      } catch {
-        if (effectiveSignal?.aborted) {
-          return { ok: false, aborted: true, reason: 'aborted', detailReason: 'aborted', spokenText };
+        if (shouldRetry502) {
+          if (retry502DelayMs > 0) {
+            await new Promise((resolve) => setTimeout(resolve, retry502DelayMs));
+          }
+          continue;
         }
-        const didTimeOut = linked.didTimeout();
-        lastDetailReason = didTimeOut ? 'worker_timeout' : 'network_or_cors';
-        if (didTimeOut) {
-          directWorkerTtsCooldownUntil = Date.now() + 30_000;
-        }
-        recordXonaTtsAdminStatus('worker', 'network', lastDetailReason);
-      } finally {
-        linked.cleanup();
+        break;
       }
     }
 
