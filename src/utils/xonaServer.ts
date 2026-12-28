@@ -39,6 +39,7 @@ import {
   isEnglishReplyToBanglaInput,
   isRawXonaTechError,
   isXonaDetailedRequest,
+  isXonaQuestionAboutTab,
   normalizeTextForXonaTts,
   sanitizeXonaErrorForUser,
   sanitizeXonaWorkerReply,
@@ -642,6 +643,12 @@ export async function generateXonaReply(
     const maxTokens = detailed ? XONA_WORKER_DETAILED_MAX_TOKENS : XONA_WORKER_MAX_TOKENS;
     const safeUserSummary =
       typeof input.userSummary === 'string' ? input.userSummary.trim().slice(0, 720) : '';
+    const askingAboutTab = isXonaQuestionAboutTab(
+      input.question,
+      input.activeTab,
+      input.moreSubView,
+      input.subTabs
+    );
     const safeSystemPrompt =
       typeof input.systemPrompt === 'string' && input.systemPrompt.trim()
         ? input.systemPrompt.trim().slice(0, 3400)
@@ -650,18 +657,22 @@ export async function generateXonaReply(
             activeTab: input.activeTab,
             moreSubView: input.moreSubView,
             subTabs: input.subTabs,
-            panelContext: input.panelContext,
+            panelContext: askingAboutTab ? input.panelContext : undefined,
             userSummary: safeUserSummary,
             detailed,
             adminNote: state.config.knowledgeNote,
+            question: input.question,
+            includeTabContext: askingAboutTab,
           }).slice(0, 3400);
 
-    const tabContext = buildXonaTabContext(
-      input.activeTab,
-      input.moreSubView,
-      input.subTabs,
-      input.panelContext
-    );
+    const tabContext = askingAboutTab
+      ? buildXonaTabContext(
+          input.activeTab,
+          input.moreSubView,
+          input.subTabs,
+          input.panelContext
+        )
+      : undefined;
 
     const fetchRes = await fetchWithXonaRetry({
       url: `${workerUrl}/xona/chat`,
@@ -685,8 +696,8 @@ export async function generateXonaReply(
           activeTab: input.activeTab,
           ...(input.moreSubView ? { moreSubView: input.moreSubView } : {}),
           ...(input.subTabs ? { subTabs: input.subTabs } : {}),
-          ...(input.panelContext ? { panelContext: input.panelContext } : {}),
-          tabContext,
+          ...(askingAboutTab && input.panelContext ? { panelContext: input.panelContext } : {}),
+          ...(askingAboutTab && tabContext ? { tabContext } : {}),
           ...(sanitizedHistory.length > 0 ? { history: sanitizedHistory } : {}),
           ...(safeUserSummary ? { userSummary: safeUserSummary } : {}),
           systemPrompt: safeSystemPrompt,

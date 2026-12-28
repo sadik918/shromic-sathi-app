@@ -795,7 +795,7 @@ function emphasizeStepLead(step: string): string {
 /** True when the user explicitly requests detailed steps ("বিস্তারিত", "detail", etc.). */
 export function isXonaDetailedRequest(question: string): boolean {
   const q = String(question || '').trim().toLowerCase();
-  return /(বিস্তারিত|বিস্তর|পুরোটা|পুরো\s*বল|সব\s*ধাপ|সব\s*বলে\s*দাও|ডিটেইল|detail|details|full\s*guide|more\s*info)/i.test(
+  return /(বিস্তারিত|বিস্তর|বড়\s*করে|বড়\s*করে|লম্বা\s*করে|বেশি\s*করে|দীর্ঘ|পুরোটা|পুরো\s*বল|সব\s*ধাপ|সব\s*বলে\s*দাও|ডিটেইল|detail|details|in\s*detail|long\s*(?:reply|answer)|full\s*(?:guide|answer|reply)|more\s*info)/i.test(
     q
   );
 }
@@ -3474,8 +3474,47 @@ export function buildXonaTabContext(
   };
 }
 
-export const XONA_WORKER_MAX_TOKENS = 280;
+export const XONA_WORKER_MAX_TOKENS = 160;
 export const XONA_WORKER_DETAILED_MAX_TOKENS = 560;
+
+/**
+ * True ONLY when the user explicitly asks about the current tab/screen or how to use it.
+ * Prevents Xona from lecturing about the active tab on unrelated questions.
+ */
+export function isXonaQuestionAboutTab(
+  question: string,
+  activeTab?: string,
+  moreSubView?: string,
+  subTabs?: XonaActiveSubTabs
+): boolean {
+  const q = String(question || '').trim().toLowerCase();
+  if (!q) return false;
+  if (
+    /(এই\s*(ট্যাব|পাতা|পেজ|স্ক্রিন)|এইটা\s*কী|এটার?\s*কাজ|এখানে\s*(কী|কি)|ট্যাব\s*(সম্পর্কে|ব্যবহার|কাজ|কী|কি)|কীভাবে\s*ব্যবহার|কিভাবে\s*ব্যবহার|গাইড|শেখাও|শিখাও|টিউটোরিয়াল|this\s*(tab|page|screen)|about\s*this\s*(tab|page|screen)|how\s*(?:to|do\s*i)\s*use|what\s+is\s+this\s*(tab|page|screen)?|guide|tutorial)/i.test(
+      q
+    )
+  ) {
+    return true;
+  }
+  const guide = resolveActiveXonaGuide(activeTab || 'dashboard', moreSubView, subTabs);
+  const hasHelpCue = /(সম্পর্কে|কাজ\s*(কী|কি)|কোথায়|কোথায়|কীভাবে|কিভাবে|ব্যবহার|বুঝাও|দেখাও|about|how|where|what\s+is|help)/i.test(
+    q
+  );
+  if (hasHelpCue) {
+    const bnName = guide.labelBn.toLowerCase();
+    const enName = guide.labelEn.toLowerCase();
+    if ((bnName.length >= 2 && q.includes(bnName)) || (enName.length >= 3 && q.includes(enName))) {
+      return true;
+    }
+  }
+  if (
+    guide.id === 'subscriptions' &&
+    /(কত\s*টাকা|দাম\s*কত|মেয়াদ|মেয়াদ|সাবস্ক্রিপশন|প্ল্যান|price|cost|plan|subscription)/i.test(q)
+  ) {
+    return true;
+  }
+  return false;
+}
 
 /**
  * Detects when an LLM/Worker reply came back in English despite expected Bangla ('bn').
@@ -3736,11 +3775,14 @@ export function coerceShortXonaReply(reply: string, detailed = false): string {
     .filter(Boolean);
   const numberedLinesCount = lines.filter((l) => /^[০-৯\d]+[.)]\s+/.test(l)).length;
   if (numberedLinesCount >= 2) return lines.slice(0, 8).join('\n');
-  if (lines.length <= 4 && clean.length <= 360) return clean;
-  const sliced = lines.slice(0, 4).join('\n');
-  if (sliced.length <= 380) return sliced;
-  const sentences = sliced.split(/(?<=[।!?\.])\s+/);
-  return sentences.slice(0, 3).join(' ').trim() || sliced.slice(0, 340).trim();
+  if (lines.length <= 2 && clean.length <= 220) return clean;
+  const sliced = lines.slice(0, 2).join('\n');
+  if (sliced.length <= 220) return sliced;
+  const sentences = sliced.split(/(?<=[।!?\.])\s+/).filter(Boolean);
+  const twoSentences = sentences.slice(0, 2).join(' ').trim();
+  if (twoSentences && twoSentences.length <= 230) return twoSentences;
+  const base = twoSentences || sliced;
+  return `${base.slice(0, 210).trim()}…`;
 }
 
 /**
@@ -3801,8 +3843,13 @@ export function buildXonaBanglaFallback(
     return `${guide.labelBn} পাতায় ${guide.whatIsBn}\nআরও ধাপ জানতে "বিস্তারিত বলো" লিখুন।`;
   }
 
-  // 3) Warm, helpful response grounded in active panel & capabilities (NEVER "দুঃখিত, উত্তর আনা যায়নি")
-  return `আমি শুনছি! "${guide.labelBn}" পাতায় ${guide.whatIsBn} যেমন: «${guide.exampleBn}»।\n\nহাজিরা, ওভারটাইম, বেতন, বাজার খরচ, সাবস্ক্রিপশন বা শ্রম আইন নিয়ে যেকোনো কথা বলুন — আমি সাথে সাথে সাহায্য করছি।`;
+  // 3) Only describe the current tab when the user actually asked about it!
+  if (isXonaQuestionAboutTab(question, activeTab, moreSubView, subTabs || panelContext?.subTabs)) {
+    return `${guide.labelBn} পাতায় ${guide.whatIsBn}\nআরও ধাপ জানতে "বিস্তারিত বলো" লিখুন।`;
+  }
+
+  // Warm, short, direct Bangla reply with zero unasked tab lecture
+  return 'আমি শুনছি! আপনার প্রশ্নটা আরেকটু স্পষ্ট করে বলবেন? সংক্ষেপে উত্তর দেবো।';
 }
 
 /**
@@ -3819,13 +3866,21 @@ export function buildXonaWorkerSystemPrompt(params: {
   adminNote?: string;
   userStyle?: XonaUserStyleProfile;
   questionPartsCount?: number;
+  question?: string;
+  includeTabContext?: boolean;
 }): string {
   const effectiveSubTabs = params.subTabs || params.panelContext?.subTabs;
+  const shouldIncludeTab =
+    typeof params.includeTabContext === 'boolean'
+      ? params.includeTabContext
+      : params.question !== undefined
+      ? isXonaQuestionAboutTab(params.question, params.activeTab, params.moreSubView, effectiveSubTabs)
+      : true;
   const guide = resolveActiveXonaGuide(params.activeTab, params.moreSubView, effectiveSubTabs);
   const summaryLine = params.userSummary?.trim()
     ? `Saved summary: ${params.userSummary.trim()}`
     : '';
-  const livePanelLine = buildPanelLiveFactsSummary(params.panelContext);
+  const livePanelLine = shouldIncludeTab ? buildPanelLiveFactsSummary(params.panelContext) : '';
   const knowledgeDigest = buildXonaKnowledgeSummaryForPrompt({
     lang: params.lang,
     adminNote: params.adminNote,
@@ -3833,37 +3888,37 @@ export function buildXonaWorkerSystemPrompt(params: {
 
   const languageRule =
     params.lang === 'bn'
-      ? 'STRICT BANGLA-FIRST RULE: Always reply in warm, natural everyday Bangladeshi Bangla ("আপনি", caring female tone like Muse). NEVER reply in English for Bangla, Banglish, mixed text, abbreviations, or short queries.'
-      : 'Reply in warm, concise conversational English (2-4 short sentences max).';
+      ? 'STRICT BANGLA-FIRST RULE: Always reply in warm, natural everyday Bangladeshi Bangla ("আপনি", caring female tone). NEVER reply in English for Bangla, Banglish, mixed text, abbreviations, or short queries.'
+      : 'Reply in warm, concise conversational English (1-2 short sentences max).';
 
   const partsCount = Math.max(1, Math.floor(params.questionPartsCount || 1));
   const stylePref = params.userStyle;
-  const wantsDetailed = Boolean(params.detailed || stylePref?.lengthPref === 'detailed');
+  const wantsDetailed = Boolean(params.detailed);
 
   const lengthRule =
     partsCount >= 2
-      ? `MULTI-PART QUESTION (${partsCount} parts): Answer EVERY single part cleanly numbered (১., ২., ৩....), 1-2 short clear sentences per point. NEVER skip any part or merge parts into one vague paragraph.`
+      ? `MULTI-PART QUESTION (${partsCount} parts): Answer EVERY single part cleanly numbered (১., ২., ৩....), 1 short clear sentence per point. NEVER skip any part or merge parts into one vague paragraph.`
       : wantsDetailed
-      ? 'Give a clear, organised, beautiful step-by-step explanation in easy Bangla with a practical example and a gentle follow-up offer.'
-      : 'Organise replies cleanly & keep them SHORT and pleasant (1-3 crisp lines; simple confirmations 1 sentence). Use short numbered/bullet points only when comparing steps/prices. Give long explanations ONLY when the user asks "বিস্তারিত". Never annoy with filler.';
+      ? 'Give a clear, organised, helpful detailed explanation in easy Bangla with a practical example.'
+      : 'Organise replies cleanly & keep them SHORT and pleasant — 1 to 2 crisp sentences max (under 180 characters). NEVER write long paragraphs, filler, or extra lectures. Give a longer reply ONLY when the user explicitly asks "বিস্তারিত" or "বড় করে".';
+
+  const tabRule = shouldIncludeTab
+    ? `Screen: "${guide.labelBn}" (${guide.whatIsBn}) | Steps: ${(params.lang === 'bn' ? guide.stepsBn : guide.stepsEn).slice(0, wantsDetailed || partsCount >= 2 ? 4 : 2).join(' ; ')}${livePanelLine ? ` | ${livePanelLine}` : ''}`
+    : 'STRICT NO-UNASKED-TAB RULE: Answer ONLY what the user asked. NEVER explain, describe, or talk about any app tab/screen unless the user specifically asks about that tab.';
 
   const userStyleLine = stylePref
-    ? `Learned user style: length=${stylePref.lengthPref}, tone=${stylePref.tonePref}, format=${stylePref.formatPref} — gently match this user's rhythm so they feel comfortable and heard.`
+    ? `Learned user style: length=${stylePref.lengthPref}, tone=${stylePref.tonePref}, format=${stylePref.formatPref} — gently match this user's rhythm.`
     : '';
 
-  const stepSnippet = (params.lang === 'bn' ? guide.stepsBn : guide.stepsEn)
-    .slice(0, wantsDetailed || partsCount >= 2 ? 4 : 2)
-    .join(' ; ');
-
   return [
-    'You are জোনা (Xona), a warm Bangladeshi companion in "শ্রমিক সাথী". Speak like Muse: caring tone, clear steps, real examples, soft follow-up offer — short on confirmations.',
+    'You are জোনা (Xona), a warm Bangladeshi companion in "শ্রমিক সাথী". Speak like Muse: caring tone, crisp direct answers, zero filler.',
     languageRule,
     lengthRule,
     userStyleLine,
-    `Screen: "${guide.labelBn}" (${guide.whatIsBn}) | Steps: ${stepSnippet}${livePanelLine ? ` | ${livePanelLine}` : ''}`,
+    tabRule,
     knowledgeDigest,
     summaryLine,
-    'Rules: 1) Resolve short queries/abbreviations ("কত টাকা", "দাম কত", "মেয়াদ", OT/sub/att/exp) from Screen+History first; NEVER ask "কোন টাকা?" when obvious. 2) On Subscription, quote exact LivePlans prices/durations. 3) Remember turns; NEVER lecture or NEVER repeat yourself. 4) Obey "বাংলায় বলো"/"থামো"/"আবার বলো". 5) Clean spoken Bangla only for voice/TTS: NEVER write TrxID, English codes, *, #, or URLs (write "লেনদেন নম্বর" instead of TrxID; spell amounts/dates naturally when speaking) and NEVER claim "শুধু টেক্সটে পারি, ভয়েসে নয়". 6) NEVER invent facts; say "ঠিক বুঝতে পারিনি" only when genuinely gibberish.',
+    'Rules: 1) Answer directly; NEVER ask "কোন টাকা?" when obvious. 2) On Subscription questions, quote exact LivePlans prices/durations. 3) Remember turns; NEVER lecture or NEVER repeat yourself. 4) Obey "বাংলায় বলো"/"থামো"/"আবার বলো". 5) Clean spoken Bangla only for voice/TTS: NEVER write TrxID, English codes, *, #, or URLs (write "লেনদেন নম্বর" instead of TrxID; spell amounts/dates naturally when speaking) and NEVER claim "শুধু টেক্সটে পারি, ভয়েসে নয়". 6) NEVER invent facts; say "ঠিক বুঝতে পারিনি" only when genuinely gibberish.',
   ]
     .filter(Boolean)
     .join('\n');

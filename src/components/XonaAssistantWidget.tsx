@@ -87,12 +87,14 @@ import {
   formatXonaGuideReply,
   getXonaVoicePrefsStorageKey,
   hasBengaliScript,
+  isBanglaVoiceAvailable,
   isEnglishReplyToBanglaInput,
   isRawXonaTechError,
   isXonaDetailedRequest,
   isXonaGeneralKnowledgeQuestion,
   isXonaGuideQuestion,
   isXonaNavStubReply,
+  isXonaQuestionAboutTab,
   cleanBanglaCallTranscript,
   evaluateCallTranscriptClarity,
   isXonaUnintelligibleInput,
@@ -1076,8 +1078,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         setCallPhase('speaking');
       }
 
-      // Prefetch chunk 1 and chunk 2 immediately so long replies play gapless (short replies = 1 call)
-      if (targetLang === 'bn') {
+      // Prefetch remote TTS chunks only when device has no Bangla voice (keeps Call Mode instant & avoids wasted 502s)
+      if (targetLang === 'bn' && !isBanglaVoiceAvailable(availableVoices)) {
         for (const ahead of chunks.slice(0, 2)) {
           void prefetchXonaTtsAudio({
             text: ahead,
@@ -1099,8 +1101,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
               if (controller.signal.aborted || ttsSessionRef.current !== sessionToken) break;
             }
           }
-          // Keep prefetching 2 chunks ahead while current chunk plays
-          if (targetLang === 'bn') {
+          // Keep prefetching 2 chunks ahead only when device lacks a Bangla voice
+          if (targetLang === 'bn' && !isBanglaVoiceAvailable(availableVoices)) {
             for (const ahead of chunks.slice(idx + 1, idx + 3)) {
               void prefetchXonaTtsAudio({
                 text: ahead,
@@ -1674,6 +1676,13 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   const pumpTtsQueue = useCallback(() => {
     const prefetchAhead = (q: NonNullable<typeof ttsQueueRef.current>) => {
       if (q.lang !== 'bn' || q.cancelled || q.controller.signal.aborted) return;
+      const knownVoices =
+        voicesRef.current.length > 0
+          ? voicesRef.current
+          : typeof window !== 'undefined' && 'speechSynthesis' in window
+          ? window.speechSynthesis.getVoices() || []
+          : [];
+      if (isBanglaVoiceAvailable(knownVoices)) return;
       for (const ahead of q.items.slice(0, 2)) {
         void prefetchXonaTtsAudio({
           text: ahead,
@@ -3651,22 +3660,32 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       const detailed = isXonaDetailedRequest(questionForWorker);
       const questionPartsCount = splitMultiPartXonaQuestion(questionForWorker).length;
       const maxTokens =
-        detailed || questionPartsCount >= 2 || learnedUserStyle.lengthPref === 'detailed'
+        detailed || questionPartsCount >= 2
           ? XONA_WORKER_DETAILED_MAX_TOKENS
           : XONA_WORKER_MAX_TOKENS;
+      const askingAboutTab = isXonaQuestionAboutTab(
+        questionForWorker,
+        activeTab,
+        moreSubView,
+        activeSubTabs
+      );
       const userSummary = buildXonaUserDataSummary(snapshot, panelContext);
-      const tabContext = buildXonaTabContext(activeTab, moreSubView, activeSubTabs, panelContext);
+      const tabContext = askingAboutTab
+        ? buildXonaTabContext(activeTab, moreSubView, activeSubTabs, panelContext)
+        : undefined;
       const systemPrompt = buildXonaWorkerSystemPrompt({
         lang: replyLang,
         activeTab,
         moreSubView,
         subTabs: activeSubTabs,
-        panelContext,
+        panelContext: askingAboutTab ? panelContext : undefined,
         userSummary,
         detailed,
         adminNote: publicConfig.knowledgeNote || readCachedXonaKnowledgeNote(),
         userStyle: learnedUserStyle,
         questionPartsCount,
+        question: questionForWorker,
+        includeTabContext: askingAboutTab,
       });
 
       const ensureBanglaReply = async (rawCandidate: string): Promise<string> => {
@@ -3847,8 +3866,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                   activeTab,
                   moreSubView,
                   subTabs: activeSubTabs,
-                  panelContext,
-                  tabContext,
+                  ...(askingAboutTab ? { panelContext, tabContext } : {}),
                   workerVersion: 3,
                   lang: replyLang,
                   strictBangla: replyLang === 'bn',
@@ -3966,8 +3984,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
                   activeTab,
                   ...(moreSubView ? { moreSubView } : {}),
                   subTabs: activeSubTabs,
-                  panelContext,
-                  tabContext,
+                  ...(askingAboutTab ? { panelContext, tabContext } : {}),
                   ...(sessionHistory.length > 0 ? { history: sessionHistory } : {}),
                   ...(userSummary ? { userSummary } : {}),
                   systemPrompt,

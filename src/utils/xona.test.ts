@@ -1150,7 +1150,7 @@ test('Prompt 69: Worker v3 receives tabContext, workerVersion=3, 5-turn history,
 
     const state = createXonaRuntimeState();
     const res = await generateXonaReply(state, {
-      question: 'আগামী মাসে সঞ্চয়ের ভালো উপায় কী?',
+      question: 'এই বেতন ট্যাব সম্পর্কে বলো',
       activeTab: 'salary',
       lang: 'bn',
       skipLocalGuide: true,
@@ -1596,7 +1596,7 @@ test('Prompt 73: voice text strips /, *, #, -, URLs, markdown cleanly; replies s
   assert.ok((hiRes?.reply.split('\n').length || 0) <= 3);
 
   const bloated = ['লাইন ১।', 'লাইন ২।', 'লাইন ৩।', 'লাইন ৪।', 'লাইন ৫।', 'লাইন ৬।'].join('\n');
-  assert.equal(coerceShortXonaReply(bloated, false).split('\n').length, 4);
+  assert.equal(coerceShortXonaReply(bloated, false).split('\n').length, 2);
   assert.equal(coerceShortXonaReply(bloated, true).split('\n').length, 6);
 
   // 4. Worker payload sends compact maxTokens (220 normal / 420 detailed) & short system prompt
@@ -4639,9 +4639,9 @@ test('Prompt 102: continuous 2s/manual-stop full long speech, wrapping live tran
     assert.equal(firstRes.ok, true);
     assert.equal(firstRes.used, 'device_bn');
     assert.equal(spokenLangs[0], 'bn-BD');
-    assert.equal(remoteHits, 2);
+    assert.equal(remoteHits, 0);
 
-    // Next Call Mode chunk skips cooled-down Worker & Server completely (0 remote hits, instant audible device_bn)
+    // Next Call Mode chunk also speaks directly via device Bangla TTS (0 remote hits, instant audible device_bn)
     const secondRes = await playXonaSpeechWithFallback({
       text: 'দ্বিতীয় বাক্যটি সাথে সাথেই শোনা যাবে।',
       lang: 'bn',
@@ -4652,7 +4652,7 @@ test('Prompt 102: continuous 2s/manual-stop full long speech, wrapping live tran
     });
     assert.equal(secondRes.ok, true);
     assert.equal(secondRes.used, 'device_bn');
-    assert.equal(remoteHits, 2, 'Cooled-down Call Mode must jump straight to device Bangla TTS with 0 stalled remote calls');
+    assert.equal(remoteHits, 0, 'Real-time Call Mode must jump straight to device Bangla TTS with 0 stalled remote calls');
     assert.ok(
       getXonaTtsAdminLogs().some((l) => l.stage === 'playback' && l.status === 'ok' && /device_bn/.test(l.reason)),
       'Real audible device_bn playback must be logged in Admin log'
@@ -5297,4 +5297,98 @@ test('Prompt 111: Chat sound defaults OFF (silent text), speaker toggle turns Ch
   assert.ok(ttsSrc.includes('let triedListedBnVoice = false;'));
   assert.ok(ttsSrc.includes("(availableVoices.length === 0 || params.allowNativeBnWithoutListedVoice || triedListedBnVoice)"));
 });
+
+test('User fix: device-first instant Bangla TTS (mirrors English path), no unasked tab lectures, and short replies by default', async () => {
+  const { isXonaQuestionAboutTab, buildXonaWorkerSystemPrompt, buildXonaBanglaFallback, coerceShortXonaReply, isXonaDetailedRequest, XONA_WORKER_MAX_TOKENS } =
+    await import('./xonaGuide');
+  const { playXonaSpeechWithFallback, clearXonaTtsCaches } = await import('./xonaTts');
+
+  // 1) Tab gating: only mention current tab when user actually asks about it
+  assert.equal(isXonaQuestionAboutTab('ওভারটাইম রেট কত?', 'dashboard'), false);
+  assert.equal(isXonaQuestionAboutTab('আজকে মন খারাপ', 'attendance'), false);
+  assert.equal(isXonaQuestionAboutTab('এই ট্যাব সম্পর্কে বলো', 'attendance'), true);
+  assert.equal(isXonaQuestionAboutTab('এখানে কীভাবে ব্যবহার করব?', 'salary'), true);
+  assert.equal(isXonaQuestionAboutTab('how to use this page?', 'expenses'), true);
+
+  const nonTabPrompt = buildXonaWorkerSystemPrompt({
+    lang: 'bn',
+    activeTab: 'attendance',
+    question: 'আজকে শরীর ভালো লাগছে না',
+  });
+  assert.ok(!nonTabPrompt.includes('Screen:'), 'System prompt must NOT inject Screen/Steps on unrelated questions');
+  assert.ok(nonTabPrompt.includes('STRICT NO-UNASKED-TAB RULE'));
+
+  const tabPrompt = buildXonaWorkerSystemPrompt({
+    lang: 'bn',
+    activeTab: 'attendance',
+    question: 'এই ট্যাব সম্পর্কে বলো',
+  });
+  assert.ok(tabPrompt.includes('Screen:'), 'System prompt MUST include Screen when user asks about the tab');
+
+  const nonTabFallback = buildXonaBanglaFallback('একটা অজানা প্রশ্ন বললাম', 'attendance');
+  assert.ok(!nonTabFallback.includes('হাজিরা'), `Fallback must NOT lecture about active tab when unasked: ${nonTabFallback}`);
+
+  // 2) Short replies by default, long only when user asks
+  assert.equal(XONA_WORKER_MAX_TOKENS, 160);
+  assert.equal(isXonaDetailedRequest('বড় করে বুঝিয়ে বলো'), true);
+  assert.equal(isXonaDetailedRequest('লম্বা করে বলো'), true);
+  assert.equal(isXonaDetailedRequest('কী খবর?'), false);
+  const longParagraph = ('এটি প্রথম বাক্য। এটি দ্বিতীয় বাক্য। এটি তৃতীয় বাক্য। এটি চতুর্থ বাক্য। ' + 'অতিরিক্ত কথা '.repeat(25)).trim();
+  const shortened = coerceShortXonaReply(longParagraph, false);
+  assert.ok(shortened.length <= 235, `Normal reply must stay short (got ${shortened.length})`);
+  assert.equal(coerceShortXonaReply(longParagraph, true), longParagraph, 'Detailed request must keep full reply');
+
+  // 3) Real-time Bangla playback (preferFastDeviceFallback: true, no bypassWorkerCooldown) speaks via device Bangla FIRST with ZERO network fetch!
+  clearXonaTtsCaches();
+  let fetchCalled = false;
+  let spokeText = '';
+  const bnVoice = {
+    name: 'Google বাংলা (বাংলাদেশ)',
+    lang: 'bn-BD',
+    voiceURI: 'bn-bd-local',
+    localService: true,
+    default: false,
+  } as unknown as SpeechSynthesisVoice;
+
+  const fastRes = await playXonaSpeechWithFallback({
+    text: 'বলুন, আমি শুনছি।',
+    lang: 'bn',
+    voices: [bnVoice],
+    preferFastDeviceFallback: true,
+    fetchImpl: async () => {
+      fetchCalled = true;
+      return new Response('should not run', { status: 500 });
+    },
+    speakSynthesisImpl: async ({ text }) => {
+      spokeText = text;
+      return true;
+    },
+  });
+  assert.equal(fastRes.ok, true);
+  assert.equal(fastRes.used, 'device_bn');
+  assert.equal(fetchCalled, false, 'Device Bangla voice must fire FIRST before any slow network fetch');
+  assert.ok(spokeText.includes('বলুন'));
+
+  // 4) If device Bangla fails, it cleanly falls back to Worker audio
+  clearXonaTtsCaches();
+  let fallbackFetchCalled = false;
+  const fakeWav = new Uint8Array(256);
+  fakeWav.set([0x52, 0x49, 0x46, 0x46, 0xf8, 0x00, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45], 0);
+  const workerFallbackRes = await playXonaSpeechWithFallback({
+    text: 'হ্যালো, আমি জোনা।',
+    lang: 'bn',
+    voices: [bnVoice],
+    preferFastDeviceFallback: true,
+    speakSynthesisImpl: async () => false,
+    fetchImpl: async () => {
+      fallbackFetchCalled = true;
+      return new Response(fakeWav, { status: 200, headers: { 'Content-Type': 'audio/wav' } });
+    },
+    playAudioBytesImpl: async () => true,
+  });
+  assert.equal(fallbackFetchCalled, true, 'Must fall back to remote audio when device Bangla fails');
+  assert.equal(workerFallbackRes.ok, true);
+  assert.equal(workerFallbackRes.used, 'worker');
+});
+
 

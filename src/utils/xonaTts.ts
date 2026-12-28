@@ -1674,6 +1674,7 @@ async function speakViaDeviceSynthesisDetailed(
 
       const beginSpeak = () => {
         if (settled || opts.signal?.aborted) return;
+        const startGuardMs = opts.lang === 'bn' ? 1800 : 4500;
         startGuardTimer = window.setTimeout(() => {
           if (!started && !settled) {
             try {
@@ -1683,7 +1684,7 @@ async function speakViaDeviceSynthesisDetailed(
             }
             finish(false, 'start_timeout');
           }
-        }, 4500);
+        }, startGuardMs);
 
         resumeUnstickTimer = window.setTimeout(() => {
           try {
@@ -1795,8 +1796,9 @@ export async function playXonaSpeechWithFallback(params: {
           window.speechSynthesis.removeEventListener?.('voiceschanged', finishWait);
           resolve();
         };
+        const waitMs = params.preferFastDeviceFallback ? 120 : 250;
         window.speechSynthesis.addEventListener?.('voiceschanged', finishWait, { once: true });
-        setTimeout(finishWait, 250);
+        setTimeout(finishWait, waitMs);
       });
       list = window.speechSynthesis.getVoices() || [];
     }
@@ -1904,7 +1906,101 @@ export async function playXonaSpeechWithFallback(params: {
   }
 
   // Bangla path:
-  // In Call Mode, if Worker/Server TTS already failed/timed out recently, jump straight to device Bangla TTS immediately (<50ms)
+  let failureReason: string | undefined;
+  let exactError: string | undefined;
+
+  const trySpeakDeviceBangla = async (): Promise<XonaTtsPlaybackResult | null> => {
+    const availableVoices = await ensureDeviceVoicesLoaded();
+    let triedListedBnVoice = false;
+    if (isBanglaVoiceAvailable(availableVoices)) {
+      const bnVoice = pickXonaFemaleVoice(
+        availableVoices,
+        profileId,
+        'bn',
+        params.preferredDeviceVoice
+      );
+      if (bnVoice) {
+        triedListedBnVoice = true;
+        const spoke = await trySpeakSynth({
+          text: spokenText,
+          lang: 'bn',
+          voice: bnVoice,
+          rate,
+          pitch: 1.05,
+          signal: params.signal,
+          onStart: params.onAudioStart,
+        });
+        if (params.signal?.aborted) {
+          return { ok: false, aborted: true, used: 'device_bn', spokenText, reason: 'aborted' };
+        }
+        if (spoke.ok) {
+          if (!customSpeakSynth) {
+            recordXonaTtsAdminStatus('playback', 'ok', `device_bn (${bnVoice.lang})`);
+          }
+          return { ok: true, used: 'device_bn', spokenText };
+        }
+        if (spoke.errorCode === 'not-allowed') {
+          failureReason = 'playback_blocked';
+          exactError = `speechSynthesis: ${spoke.errorCode}`;
+          recordXonaTtsAdminStatus('playback', 'blocked', exactError);
+        } else if (spoke.errorCode) {
+          exactError = exactError || `speechSynthesis: ${spoke.errorCode}`;
+          recordXonaTtsAdminStatus('playback', 'synth_err', exactError);
+        }
+      }
+    }
+    if (
+      !params.signal?.aborted &&
+      failureReason !== 'playback_blocked' &&
+      (availableVoices.length === 0 || params.allowNativeBnWithoutListedVoice || triedListedBnVoice) &&
+      typeof window !== 'undefined' &&
+      'speechSynthesis' in window &&
+      typeof SpeechSynthesisUtterance === 'function'
+    ) {
+      const spokeNative = await trySpeakSynth({
+        text: spokenText,
+        lang: 'bn',
+        voice: null,
+        rate,
+        pitch: 1.05,
+        signal: params.signal,
+        onStart: params.onAudioStart,
+      });
+      if (params.signal?.aborted) {
+        return { ok: false, aborted: true, used: 'device_bn', spokenText, reason: 'aborted' };
+      }
+      if (spokeNative.ok) {
+        if (!customSpeakSynth) {
+          recordXonaTtsAdminStatus('playback', 'ok', 'device_bn (native bn-BD)');
+        }
+        return { ok: true, used: 'device_bn', spokenText };
+      }
+      if (spokeNative.errorCode === 'not-allowed') {
+        failureReason = 'playback_blocked';
+        exactError = `speechSynthesis: ${spokeNative.errorCode}`;
+        recordXonaTtsAdminStatus('playback', 'blocked', exactError);
+      } else if (spokeNative.errorCode) {
+        exactError = exactError || `speechSynthesis: ${spokeNative.errorCode}`;
+        recordXonaTtsAdminStatus('playback', 'synth_err', exactError);
+      }
+    }
+    return null;
+  };
+
+  // Real-time Call Mode & Chat-with-sound-ON: speak via device Bangla speechSynthesis FIRST
+  // (mirrors the instant working English path so mobile gesture activation never expires during fetch).
+  // Falls back immediately to Worker/Server audio ONLY if device Bangla cannot speak.
+  const deviceFirstForBn =
+    Boolean(params.preferFastDeviceFallback) && !params.bypassWorkerCooldown;
+  if (deviceFirstForBn) {
+    const quickDeviceRes = await trySpeakDeviceBangla();
+    if (quickDeviceRes) return quickDeviceRes;
+    if (params.signal?.aborted) {
+      return { ok: false, aborted: true, used: 'text_only', spokenText, reason: 'aborted' };
+    }
+  }
+
+  // If Worker/Server TTS already failed/timed out recently in fast mode, skip remote retry completely
   const skipSlowRemoteForCall =
     Boolean(params.preferFastDeviceFallback) &&
     !params.bypassWorkerCooldown &&
@@ -2043,10 +2139,9 @@ export async function playXonaSpeechWithFallback(params: {
     return { ok: false, aborted: true, used: 'text_only', spokenText, reason: 'aborted' };
   }
 
-  let failureReason: string | undefined = fetchedBn.ok
-    ? undefined
-    : fetchedBn.detailReason || fetchedBn.reason;
-  let exactError: string | undefined;
+  failureReason = fetchedBn.ok
+    ? failureReason
+    : fetchedBn.detailReason || fetchedBn.reason || failureReason;
 
   if (fetchedBn.ok) {
     const played = await tryPlayFetchedAudio(fetchedBn.bytes, fetchedBn.mimeType);
@@ -2061,80 +2156,11 @@ export async function playXonaSpeechWithFallback(params: {
     exactError = played.exactError;
   }
 
-  // 2) If worker/server audio failed, timed out, or was blocked, speak immediately via device speechSynthesis Bangla
-  const availableVoices = await ensureDeviceVoicesLoaded();
-  let triedListedBnVoice = false;
-  if (isBanglaVoiceAvailable(availableVoices)) {
-    const bnVoice = pickXonaFemaleVoice(
-      availableVoices,
-      profileId,
-      'bn',
-      params.preferredDeviceVoice
-    );
-    if (bnVoice) {
-      triedListedBnVoice = true;
-      const spoke = await trySpeakSynth({
-        text: spokenText,
-        lang: 'bn',
-        voice: bnVoice,
-        rate,
-        pitch: 1.05,
-        signal: params.signal,
-        onStart: params.onAudioStart,
-      });
-      if (params.signal?.aborted) {
-        return { ok: false, aborted: true, used: 'device_bn', spokenText, reason: 'aborted' };
-      }
-      if (spoke.ok) {
-        if (!customSpeakSynth) {
-          recordXonaTtsAdminStatus('playback', 'ok', `device_bn (${bnVoice.lang})`);
-        }
-        return { ok: true, used: 'device_bn', spokenText };
-      }
-      if (spoke.errorCode === 'not-allowed') {
-        failureReason = 'playback_blocked';
-        exactError = `speechSynthesis: ${spoke.errorCode}`;
-        recordXonaTtsAdminStatus('playback', 'blocked', exactError);
-      } else if (spoke.errorCode) {
-        exactError = exactError || `speechSynthesis: ${spoke.errorCode}`;
-        recordXonaTtsAdminStatus('playback', 'synth_err', exactError);
-      }
-    }
-  }
-  if (
-    !params.signal?.aborted &&
-    failureReason !== 'playback_blocked' &&
-    (availableVoices.length === 0 || params.allowNativeBnWithoutListedVoice || triedListedBnVoice) &&
-    typeof window !== 'undefined' &&
-    'speechSynthesis' in window &&
-    typeof SpeechSynthesisUtterance === 'function'
-  ) {
-    const spokeNative = await trySpeakSynth({
-      text: spokenText,
-      lang: 'bn',
-      voice: null,
-      rate,
-      pitch: 1.05,
-      signal: params.signal,
-      onStart: params.onAudioStart,
-    });
-    if (params.signal?.aborted) {
-      return { ok: false, aborted: true, used: 'device_bn', spokenText, reason: 'aborted' };
-    }
-    if (spokeNative.ok) {
-      if (!customSpeakSynth) {
-        recordXonaTtsAdminStatus('playback', 'ok', 'device_bn (native bn-BD)');
-      }
-      return { ok: true, used: 'device_bn', spokenText };
-    }
-    if (spokeNative.errorCode === 'not-allowed') {
-      failureReason = 'playback_blocked';
-      exactError = `speechSynthesis: ${spokeNative.errorCode}`;
-      recordXonaTtsAdminStatus('playback', 'blocked', exactError);
-    } else if (spokeNative.errorCode) {
-      exactError = exactError || `speechSynthesis: ${spokeNative.errorCode}`;
-      recordXonaTtsAdminStatus('playback', 'synth_err', exactError);
-    }
+  // 2) If worker/server audio failed, timed out, or was blocked (and we didn't already try device first),
+  //    speak immediately via device speechSynthesis Bangla
+  if (!deviceFirstForBn) {
+    const fallbackDeviceRes = await trySpeakDeviceBangla();
+    if (fallbackDeviceRes) return fallbackDeviceRes;
   }
 
   // 3) Text-only with explicit diagnostic reason & exact browser error if blocked
