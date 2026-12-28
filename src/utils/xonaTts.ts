@@ -74,9 +74,9 @@ const SESSION_CACHE_INDEX_KEY = 'shromik_xona_tts_v2_index';
 const MAX_SESSION_CACHE_ITEMS = 12;
 const MAX_SESSION_CACHE_BYTES = 64 * 1024;
 const WORKER_TTS_TIMEOUT_MS = 2_200;
-const SERVER_TTS_TIMEOUT_MS = 5_000;
-/** Fast Call Mode budget before falling back immediately to audible device Bangla TTS (~1s total start). */
-const CALL_REMOTE_TTS_BUDGET_MS = 800;
+const SERVER_TTS_TIMEOUT_MS = 11_000;
+/** Allow verified remote soft female Bangla audio enough time to arrive; fallback immediately on error/block/timeout. */
+const CALL_REMOTE_TTS_BUDGET_MS = 9_000;
 const XONA_TTS_ADMIN_LOGS_KEY = 'shromik_xona_tts_admin_logs_v1';
 const MAX_ADMIN_TTS_LOGS = 15;
 // Valid 44-byte silent 16-bit mono WAV used strictly to unlock HTMLAudioElement inside user gesture
@@ -1037,8 +1037,19 @@ export async function fetchXonaTtsAudio(params: {
   > => {
     let lastDetailReason = 'worker_unreachable';
 
+    // Skip CORS-blocked direct Worker TTS on same-origin app hosts (localhost / *.run.app)
+    // where Express /api/xona/tts returns verified 200 OK audio/wav without CORS failures.
+    const preferSameOrigin =
+      !params.fetchImpl &&
+      typeof window !== 'undefined' &&
+      Boolean(window.location?.hostname) &&
+      (window.location.hostname === 'localhost' ||
+        window.location.hostname === '127.0.0.1' ||
+        window.location.hostname.endsWith('.run.app'));
+
     // 1. Worker route POST /xona/tts { text, lang }
     if (
+      !preferSameOrigin &&
       cleanWorker &&
       (params.bypassWorkerCooldown || Date.now() > directWorkerTtsCooldownUntil)
     ) {
@@ -1497,8 +1508,13 @@ async function playAudioBytesDetailed(
         }
       };
 
-      // Assign blob URL directly without resetting media state so user-tap gesture activation stays intact
+      // Assign blob URL and reset position without calling load() so mobile gesture unlock stays intact
       audio.src = objectUrl;
+      try {
+        if (Number.isFinite(audio.currentTime)) audio.currentTime = 0;
+      } catch {
+        // ignore reset errors before metadata ready
+      }
 
       const estMs = Math.min(
         90_000,
@@ -1987,20 +2003,12 @@ export async function playXonaSpeechWithFallback(params: {
     return null;
   };
 
-  // Real-time Call Mode & Chat-with-sound-ON: speak via device Bangla speechSynthesis FIRST
-  // (mirrors the instant working English path so mobile gesture activation never expires during fetch).
-  // Falls back immediately to Worker/Server audio ONLY if device Bangla cannot speak.
-  const deviceFirstForBn =
-    Boolean(params.preferFastDeviceFallback) && !params.bypassWorkerCooldown;
-  if (deviceFirstForBn) {
-    const quickDeviceRes = await trySpeakDeviceBangla();
-    if (quickDeviceRes) return quickDeviceRes;
-    if (params.signal?.aborted) {
-      return { ok: false, aborted: true, used: 'text_only', spokenText, reason: 'aborted' };
-    }
-  }
+  // Always try real soft female Bangla audio FIRST (cache -> /api/xona/tts or Worker /xona/tts)
+  // so users hear a natural Bangladeshi female voice instead of harsh/missing/English-accented voices.
+  // Any remote error, timeout, or <audio> block immediately falls back to device Bangla speechSynthesis!
+  const deviceFirstForBn = false;
 
-  // If Worker/Server TTS already failed/timed out recently in fast mode, skip remote retry completely
+  // If Worker/Server TTS already failed/timed out recently in fast mode, jump straight to device Bangla TTS (<50ms)
   const skipSlowRemoteForCall =
     Boolean(params.preferFastDeviceFallback) &&
     !params.bypassWorkerCooldown &&

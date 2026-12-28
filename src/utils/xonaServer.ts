@@ -995,7 +995,7 @@ export async function synthesizeXonaSpeech(
   // Step 1: Try Cloudflare Worker POST /xona/tts { text, lang }
   if (cleanWorker && (input.bypassCooldown || Date.now() > workerTtsNotImplementedUntil)) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2500);
+    const timer = setTimeout(() => controller.abort(), 1200);
     try {
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
@@ -1194,7 +1194,7 @@ export async function synthesizeXonaSpeech(
         return;
       }
 
-      hedgeTimer = setTimeout(startFallback, 3800);
+      hedgeTimer = setTimeout(startFallback, 1000);
 
       void callContentTtsModel(XONA_TTS_CONTENT_PRIMARY_MODEL).then((res) => {
         primaryDone = true;

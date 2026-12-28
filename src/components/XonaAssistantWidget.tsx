@@ -40,6 +40,7 @@ import { getConfiguredPaymentMethods, hasPaidPlansLive } from '../utils/subscrip
 import {
   XONA_ASSISTANT_NAME_BN,
   XONA_CALL_ACK_TEXT_BN,
+  XONA_MUSE_WAIT_PHRASE_BN,
   XONA_CALL_ACK_TEXT_EN,
   XONA_CALL_FINAL_REPLY_SILENCE_MS,
   XONA_CALL_SENTENCE_SILENCE_MS,
@@ -87,7 +88,6 @@ import {
   formatXonaGuideReply,
   getXonaVoicePrefsStorageKey,
   hasBengaliScript,
-  isBanglaVoiceAvailable,
   isEnglishReplyToBanglaInput,
   isRawXonaTechError,
   isXonaDetailedRequest,
@@ -95,6 +95,7 @@ import {
   isXonaGuideQuestion,
   isXonaNavStubReply,
   isXonaQuestionAboutTab,
+  normalizeBanglaTypoAndSpacing,
   cleanBanglaCallTranscript,
   evaluateCallTranscriptClarity,
   isXonaUnintelligibleInput,
@@ -1078,8 +1079,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         setCallPhase('speaking');
       }
 
-      // Prefetch remote TTS chunks only when device has no Bangla voice (keeps Call Mode instant & avoids wasted 502s)
-      if (targetLang === 'bn' && !isBanglaVoiceAvailable(availableVoices)) {
+      // Prefetch soft female remote Bangla audio immediately so chunks play gaplessly
+      if (targetLang === 'bn') {
         for (const ahead of chunks.slice(0, 2)) {
           void prefetchXonaTtsAudio({
             text: ahead,
@@ -1101,8 +1102,8 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
               if (controller.signal.aborted || ttsSessionRef.current !== sessionToken) break;
             }
           }
-          // Keep prefetching 2 chunks ahead only when device lacks a Bangla voice
-          if (targetLang === 'bn' && !isBanglaVoiceAvailable(availableVoices)) {
+          // Keep prefetching 2 chunks ahead while current chunk plays
+          if (targetLang === 'bn') {
             for (const ahead of chunks.slice(idx + 1, idx + 3)) {
               void prefetchXonaTtsAudio({
                 text: ahead,
@@ -1676,13 +1677,6 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
   const pumpTtsQueue = useCallback(() => {
     const prefetchAhead = (q: NonNullable<typeof ttsQueueRef.current>) => {
       if (q.lang !== 'bn' || q.cancelled || q.controller.signal.aborted) return;
-      const knownVoices =
-        voicesRef.current.length > 0
-          ? voicesRef.current
-          : typeof window !== 'undefined' && 'speechSynthesis' in window
-          ? window.speechSynthesis.getVoices() || []
-          : [];
-      if (isBanglaVoiceAvailable(knownVoices)) return;
       for (const ahead of q.items.slice(0, 2)) {
         void prefetchXonaTtsAudio({
           text: ahead,
@@ -2058,6 +2052,11 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
     setViewMode(initialMode);
     setIsOpen(true);
     pingXonaKeepWarmHealth();
+    void prefetchXonaTtsAudio({
+      text: XONA_MUSE_WAIT_PHRASE_BN,
+      lang: 'bn',
+      workerUrl: publicConfig.workerUrl,
+    });
     setMessages((prev) => {
       if (prev.length > 0) return prev;
       const introText = buildXonaGreeting({
@@ -2896,7 +2895,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
       // Prompt 108: Reply mirrors English only when user writes/speaks English; UI chrome stays Bangla.
       let replyLang: 'bn' | 'en' = detectXonaReplyLanguage(question, 'bn');
       let isReplyBn = replyLang === 'bn';
-      let questionForWorker = question;
+      let questionForWorker = normalizeBanglaTypoAndSpacing(question) || question;
 
       // Instant user commands ("থামো", "আবার বলো", "বাংলায় বলো") obey immediately — never "বুঝতে পারিনি"!
       const instantCmd = detectXonaInstantCommand(question);
@@ -3646,6 +3645,22 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           playXonaCallAckTone();
         }
       }
+      // Muse-like instant spoken wait cue if the answer takes >1.15s while voice is ON (Call or Chat)
+      let museWaitTimer: number | null = null;
+      const clearMuseWaitTimer = () => {
+        if (museWaitTimer !== null) {
+          window.clearTimeout(museWaitTimer);
+          museWaitTimer = null;
+        }
+      };
+      if (autoSpeakRef.current && isReplyBn) {
+        museWaitTimer = window.setTimeout(() => {
+          museWaitTimer = null;
+          if (!controller.signal.aborted && !streamStoppedRef.current && autoSpeakRef.current) {
+            speakText(`xona_wait_${Date.now()}`, XONA_MUSE_WAIT_PHRASE_BN, 'bn');
+          }
+        }, 1150);
+      }
       let replyText = '';
       let isUnknown = false;
       let outcome: 'success' | 'failed' | 'unknown' = 'failed';
@@ -3748,6 +3763,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
         streamMsgIdRef.current = assistantMsgId;
 
         const pushPartial = (textNow: string, done: boolean) => {
+          clearMuseWaitTimer();
           if (!createdBubble) {
             createdBubble = true;
             setRetryStatus('');
@@ -4093,6 +4109,7 @@ export const XonaAssistantWidget: React.FC<XonaAssistantWidgetProps> = ({
           outcome = 'failed';
         }
       } finally {
+        clearMuseWaitTimer();
         if (streamAbortRef.current === controller) {
           streamAbortRef.current = null;
           setRetryStatus('');

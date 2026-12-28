@@ -4509,7 +4509,7 @@ test('Prompt 102: continuous 2s/manual-stop full long speech, wrapping live tran
     widgetSrc.includes('splitReadySentences(safeText, 0, true, replyLang)'),
     'Call Mode must split first sentence for immediate audible TTS playback'
   );
-  assert.ok(ttsSrc.includes('const SERVER_TTS_TIMEOUT_MS = 5_000;'), 'Server TTS timeout must be short so device fallback runs fast');
+  assert.ok(ttsSrc.includes('const SERVER_TTS_TIMEOUT_MS = 11_000;'), 'Server TTS timeout must allow soft female WAV while still capping hangs');
 
   // 3. Ack chime generates valid RIFF/WAV bytes (no AudioContext)
   const chimeWav = buildXonaAckChimeWav();
@@ -4639,9 +4639,9 @@ test('Prompt 102: continuous 2s/manual-stop full long speech, wrapping live tran
     assert.equal(firstRes.ok, true);
     assert.equal(firstRes.used, 'device_bn');
     assert.equal(spokenLangs[0], 'bn-BD');
-    assert.equal(remoteHits, 0);
+    assert.equal(remoteHits, 2);
 
-    // Next Call Mode chunk also speaks directly via device Bangla TTS (0 remote hits, instant audible device_bn)
+    // Next Call Mode chunk skips cooled-down Worker & Server completely (0 remote hits, instant audible device_bn)
     const secondRes = await playXonaSpeechWithFallback({
       text: 'দ্বিতীয় বাক্যটি সাথে সাথেই শোনা যাবে।',
       lang: 'bn',
@@ -4652,7 +4652,7 @@ test('Prompt 102: continuous 2s/manual-stop full long speech, wrapping live tran
     });
     assert.equal(secondRes.ok, true);
     assert.equal(secondRes.used, 'device_bn');
-    assert.equal(remoteHits, 0, 'Real-time Call Mode must jump straight to device Bangla TTS with 0 stalled remote calls');
+    assert.equal(remoteHits, 2, 'Cooled-down Call Mode must jump straight to device Bangla TTS with 0 stalled remote calls');
     assert.ok(
       getXonaTtsAdminLogs().some((l) => l.stage === 'playback' && l.status === 'ok' && /device_bn/.test(l.reason)),
       'Real audible device_bn playback must be logged in Admin log'
@@ -5338,7 +5338,7 @@ test('User fix: device-first instant Bangla TTS (mirrors English path), no unask
   assert.ok(shortened.length <= 235, `Normal reply must stay short (got ${shortened.length})`);
   assert.equal(coerceShortXonaReply(longParagraph, true), longParagraph, 'Detailed request must keep full reply');
 
-  // 3) Real-time Bangla playback (preferFastDeviceFallback: true, no bypassWorkerCooldown) speaks via device Bangla FIRST with ZERO network fetch!
+  // 3) Real-time Bangla playback tries soft female remote audio FIRST, then immediately falls back to device Bangla if remote fails
   clearXonaTtsCaches();
   let fetchCalled = false;
   let spokeText = '';
@@ -5357,38 +5357,100 @@ test('User fix: device-first instant Bangla TTS (mirrors English path), no unask
     preferFastDeviceFallback: true,
     fetchImpl: async () => {
       fetchCalled = true;
-      return new Response('should not run', { status: 500 });
+      return new Response('down', { status: 502 });
     },
     speakSynthesisImpl: async ({ text }) => {
       spokeText = text;
       return true;
     },
   });
+  assert.equal(fetchCalled, true, 'Must try soft female remote Bangla audio first');
   assert.equal(fastRes.ok, true);
-  assert.equal(fastRes.used, 'device_bn');
-  assert.equal(fetchCalled, false, 'Device Bangla voice must fire FIRST before any slow network fetch');
+  assert.equal(fastRes.used, 'device_bn', 'Must immediately fall back to device Bangla voice when remote returns 502');
   assert.ok(spokeText.includes('বলুন'));
 
-  // 4) If device Bangla fails, it cleanly falls back to Worker audio
+  // 4) When remote returns valid RIFF/WAVE audio, it plays that soft female audio (does NOT downgrade to device voice)
   clearXonaTtsCaches();
-  let fallbackFetchCalled = false;
+  let synthCalled = false;
   const fakeWav = new Uint8Array(256);
   fakeWav.set([0x52, 0x49, 0x46, 0x46, 0xf8, 0x00, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45], 0);
-  const workerFallbackRes = await playXonaSpeechWithFallback({
+  const workerOkRes = await playXonaSpeechWithFallback({
     text: 'হ্যালো, আমি জোনা।',
     lang: 'bn',
     voices: [bnVoice],
     preferFastDeviceFallback: true,
-    speakSynthesisImpl: async () => false,
-    fetchImpl: async () => {
-      fallbackFetchCalled = true;
-      return new Response(fakeWav, { status: 200, headers: { 'Content-Type': 'audio/wav' } });
+    speakSynthesisImpl: async () => {
+      synthCalled = true;
+      return true;
     },
+    fetchImpl: async () =>
+      new Response(fakeWav, { status: 200, headers: { 'Content-Type': 'audio/wav' } }),
     playAudioBytesImpl: async () => true,
   });
-  assert.equal(fallbackFetchCalled, true, 'Must fall back to remote audio when device Bangla fails');
-  assert.equal(workerFallbackRes.ok, true);
-  assert.equal(workerFallbackRes.used, 'worker');
+  assert.equal(workerOkRes.ok, true);
+  assert.equal(workerOkRes.used, 'worker');
+  assert.equal(synthCalled, false, 'Soft female remote audio must play when available');
 });
+
+test('Prompt 112: আবারটাইম typo correction, Muse wait phrase, same-origin /api/xona/tts routing, audio.load(), and immediate device_bn fallback', async () => {
+  const fs = await import('node:fs');
+  const { normalizeBanglaTypoAndSpacing, XONA_MUSE_WAIT_PHRASE_BN } = await import('./xonaGuide');
+  const { parseXonaIntent } = await import('./xonaActions');
+
+  // 1) Bengali typo tolerance (আবারটাইম = ওভারটাইম, inflected suffixes too)
+  assert.equal(normalizeBanglaTypoAndSpacing('আবারটাইম'), 'ওভারটাইম');
+  assert.equal(normalizeBanglaTypoAndSpacing('আবারটাইমের রেট কত?'), 'ওভারটাইমের রেট কত?');
+  assert.equal(normalizeBanglaTypoAndSpacing('আবার টাইম ২ ঘণ্টা'), 'ওভারটাইম ২ ঘণ্টা');
+  assert.equal(normalizeBanglaTypoAndSpacing('মাতৃত্বকালিন ছুটি'), 'মাতৃত্বকালীন ছুটি');
+  const typoIntent = parseXonaIntent(
+    'আজ ২ ঘণ্টা আবারটাইম করেছি',
+    {
+      todayISO: '2026-12-28',
+      currentMonthISO: '2026-12',
+      selectedMonth: '2026-12',
+      profile: {
+        userId: 'u1',
+        fullName: 'রফিক',
+        photoUrl: '',
+        language: 'bn',
+        factoryName: 'Demo',
+        designation: 'Operator',
+        employeeId: 'E1',
+        joiningDate: '2025-01-01',
+        basicSalary: 12000,
+        grossSalary: 18000,
+        workingDaysPerMonth: 26,
+        workingHoursPerDay: 8,
+        expectedPayDay: 7,
+        weekendDay: 'Friday',
+        overtimeRatePerHour: 115,
+        overtimeMultiplier: 2,
+      } as never,
+      attendance: [],
+      overtime: [],
+      salaryRecords: [],
+      payments: [],
+      expenses: [],
+      loans: [],
+      reminders: [],
+      alarms: [],
+    }
+  );
+  assert.equal(typoIntent.type, 'action');
+  assert.equal(typoIntent.proposal.kind, 'overtime');
+
+  // 2) Muse wait phrase & same-origin /api/xona/tts routing + audio.load() wired
+  assert.equal(XONA_MUSE_WAIT_PHRASE_BN, 'একটু অপেক্ষা করুন, দেখে নিচ্ছি।');
+  const widgetSrc = fs.readFileSync(new URL('../components/XonaAssistantWidget.tsx', import.meta.url), 'utf8');
+  const ttsSrc = fs.readFileSync(new URL('./xonaTts.ts', import.meta.url), 'utf8');
+  assert.ok(widgetSrc.includes('XONA_MUSE_WAIT_PHRASE_BN'), 'Widget must pre-warm and speak Muse wait phrase on slow replies');
+  assert.ok(widgetSrc.includes('normalizeBanglaTypoAndSpacing(question)'), 'Widget must normalize Bengali typos before Worker calls');
+  assert.ok(ttsSrc.includes("window.location.hostname.endsWith('.run.app')"), 'Must skip CORS-blocked direct Worker TTS on same-origin hosts');
+  assert.ok(
+    ttsSrc.includes('audio.src = objectUrl;') && ttsSrc.includes('audio.currentTime = 0'),
+    'Must reset currentTime when replacing silent priming WAV with real blob audio without calling load()'
+  );
+});
+
 
 

@@ -2030,7 +2030,7 @@ function resolveFuzzyLatinToken(
   return { replacement: word, isBanglish: BANGLISH_WORDS.has(low) };
 }
 
-function normalizeBanglaTypoAndSpacing(text: string): string {
+export function normalizeBanglaTypoAndSpacing(text: string): string {
   let out = String(text || '')
     .normalize('NFC')
     .replace(/[\u200B-\u200D\uFEFF]/g, '');
@@ -2055,13 +2055,13 @@ function normalizeBanglaTypoAndSpacing(text: string): string {
   // Common Bangla script spelling mistakes & Voice STT errors with strict Bengali word boundaries
   // (NEVER touch inflected verbs like "করছে", nouns like "পতাকা", or "হাজার"!)
   out = out
-    .replace(/(?<![\u0980-\u09FF])(?:অভার\s*টাইম|ওভার\s*টাইম|অভারটাইম|ওভার্টিম|অভার্টিম|ওভারটাই্ম|ওবার\s*টাইম|ওবারটাইম|ওভাটাইম)(?![\u0980-\u09FF])/g, 'ওভারটাইম')
+    .replace(/(?<![\u0980-\u09FF])(?:অভার\s*টাইম|ওভার\s*টাইম|অভারটাইম|ওভার্টিম|অভার্টিম|ওভারটাই্ম|ওবার\s*টাইম|ওবারটাইম|ওভাটাইম|আবার\s*টাইম|আবারটাইম|আভার\s*টাইম|আভারটাইম|আবারটাই্ম|ওভারটারম|ওভারটেম|ওবারটারম|ওবারটেম)(?=(?:ের|ে|টা|টি|গুলো)?(?![\u0980-\u09FF]))/g, 'ওভারটাইম')
     .replace(/(?<![\u0980-\u09FF])ও\s*[-]?\s*টি(?![\u0980-\u09FF])/g, 'ওটি')
     .replace(/(?<![\u0980-\u09FF])(?:গন্টা|গণ্টা|ঘন্টা)(?![\u0980-\u09FF])/g, 'ঘণ্টা')
     .replace(/(?<![\u0980-\u09FF])(?:বেতণ|বেতোন|বেতনন)(?![\u0980-\u09FF])/g, 'বেতন')
     .replace(/(?<![\u0980-\u09FF])(?:সালারি|সেলারি|স্যালারী|সেলারী)(?![\u0980-\u09FF])/g, 'স্যালারি')
     .replace(/(?<![\u0980-\u09FF])(?:পাইছি|পাইসি|পেয়েসি|পাইলাম)(?![\u0980-\u09FF])/g, 'পেয়েছি')
-    .replace(/(?<![\u0980-\u09FF])(?:হাজি্রা|হাজিরাা|হাজিরাহ)(?![\u0980-\u09FF])/g, 'হাজিরা')
+    .replace(/(?<![\u0980-\u09FF])(?:হাজি্রা|হাজিরাা|হাজিরাহ|হাজিড়া)(?![\u0980-\u09FF])/g, 'হাজিরা')
     .replace(/(?<![\u0980-\u09FF])(?:উপস্তিত|উপস্থীত)(?![\u0980-\u09FF])/g, 'উপস্থিত')
     .replace(/(?<![\u0980-\u09FF])(?:অনুপস্তিত|অনুপস্থীত|অনপস্থিত|অনুউপস্থিত)(?![\u0980-\u09FF])/g, 'অনুপস্থিত')
     .replace(/(?<![\u0980-\u09FF])(?:অ্যাবসেন্ট|এ্যাবসেন্ট|এবসেন্ট|আবসেন্ট)(?![\u0980-\u09FF])/g, 'absent')
@@ -2083,6 +2083,11 @@ function normalizeBanglaTypoAndSpacing(text: string): string {
     .replace(/(?<![\u0980-\u09FF])(?:রিপোট|রির্পোট)(?![\u0980-\u09FF])/g, 'রিপোর্ট')
     .replace(/(?<![\u0980-\u09FF])(?:ক্যাল্কুলেটর|কেলকুলেটর)(?![\u0980-\u09FF])/g, 'ক্যালকুলেটর')
     .replace(/(?<![\u0980-\u09FF])(?:সাবসক্রিপশন|সাবস্ক্রিপসন)(?![\u0980-\u09FF])/g, 'সাবস্ক্রিপশন')
+    .replace(/(?<![\u0980-\u09FF])(?:মাতৃত্বকালিন|মাতিত্বকালীন|মাত্বিকালীন)(?![\u0980-\u09FF])/g, 'মাতৃত্বকালীন')
+    .replace(/(?<![\u0980-\u09FF])(?:অরজিত|অর্জীত)(?![\u0980-\u09FF])/g, 'অর্জিত')
+    .replace(/(?<![\u0980-\u09FF])(?:নটিশ|নোটিস)(?![\u0980-\u09FF])/g, 'নোটিশ')
+    .replace(/(?<![\u0980-\u09FF])(?:পাওণা|পওনা)(?![\u0980-\u09FF])/g, 'পাওনা')
+    .replace(/(?<![\u0980-\u09FF])(?:সাপ্তাহীক|সাপতাহিক)(?![\u0980-\u09FF])/g, 'সাপ্তাহিক')
     .replace(/(?<![\u0980-\u09FF])(?:জনা|সনা)(?![\u0980-\u09FF])/g, 'জোনা')
     .replace(/\s+/g, ' ')
     .trim();
@@ -4467,6 +4472,7 @@ export const XONA_CALL_SENTENCE_SILENCE_MS = 2000;
 export const XONA_CALL_FINAL_REPLY_SILENCE_MS = 950;
 
 export const XONA_CALL_ACK_TEXT_BN = 'হুম, শুনছি — উত্তর তৈরি করছি…';
+export const XONA_MUSE_WAIT_PHRASE_BN = 'একটু অপেক্ষা করুন, দেখে নিচ্ছি।';
 export const XONA_CALL_ACK_TEXT_EN = 'Got it — preparing your answer…';
 
 /**
