@@ -4022,7 +4022,7 @@ export function parseXonaPendingProposalDecision(
 
   // Keep / Cancel (না, রাখুন, থাক, বাদ দাও, বাতিল, দরকার নেই, no, cancel, keep)
   if (
-    /^(?:না|নাহ|না\s+থাক|না\s+রাখুন|না\s+রাখো|না\s+দরকার\s+নেই|না\s+চাই|চাই\s+না|হবে\s+না|লাগবে\s+না|দরকার\s+নেই|রাখুন|রাখো|রাখি|আগেরটা\s+রাখুন|আগেরটাই\s+রাখুন|আগেরটাই\s+থাক|আগেরটা\s+থাক|থাক|থাকুক|বাদ|বাদ\s+দাও|বাদ\s+দিন|বাতিল|বাতিল\s+করুন|বাতিল\s+করো|ক্যান্সেল|স্কিপ|no|nope|nah|cancel|keep|keep\s+it|leave\s+it|dont\s+change|don't\s+change|skip|na|nah|rakho|rakhun|thak|bad\s+dao|batil|agerta\s+thak)$/i.test(
+    /^(?:না|নাহ|না\s+করো\s+না|না\s+করবেন\s+না|না\s+থাক|না\s+রাখুন|না\s+রাখো|না\s+দরকার\s+নেই|না\s+চাই|চাই\s+না|হবে\s+না|লাগবে\s+না|দরকার\s+নেই|রাখুন|রাখো|রাখি|আগেরটা\s+রাখুন|আগেরটাই\s+রাখুন|আগেরটাই\s+থাক|আগেরটা\s+থাক|থাক|থাকুক|বাদ|বাদ\s+দাও|বাদ\s+দিন|বাতিল|বাতিল\s+করুন|বাতিল\s+করো|ক্যান্সেল|স্কিপ|no|nope|nah|cancel|keep|keep\s+it|leave\s+it|dont\s+change|don't\s+change|skip|na|nah|rakho|rakhun|thak|bad\s+dao|batil|agerta\s+thak)$/i.test(
       cleaned
     )
   ) {
@@ -4031,16 +4031,16 @@ export function parseXonaPendingProposalDecision(
 
   // Add / Combine (যোগ করুন, যোগ করো, যোগ, অ্যাড, একসাথে, add, combine, plus)
   if (
-    /^(?:যোগ|যোগ\s+করুন|যোগ\s+করো|যোগ\s+কর|হ্যাঁ\s+যোগ\s+করুন|হ্যাঁ\s+যোগ|একসাথে\s+করুন|মিলিয়ে\s+দিন|অ্যাড|এড|প্লাস|add|add\s+it|combine|plus|jog|jog\s+korun|jog\s+koro|yes\s+add)$/i.test(
+    /^(?:যোগ|যোগ\s+করুন|যোগ\s+করো|যোগ\s+কর|হ্যাঁ\s+যোগ\s+করুন|হ্যাঁ\s+যোগ\s+করো|হ্যাঁ\s+যোগ|অ্যাড\s+করো|অ্যাড\s+করুন|একসাথে\s+করুন|মিলিয়ে\s+দিন|অ্যাড|এড|প্লাস|add|add\s+it|combine|plus|jog|jog\s+korun|jog\s+koro|yes\s+add)$/i.test(
       cleaned
     )
   ) {
     return 'add';
   }
 
-  // Replace / Update / Confirm (বদলান, বদলে দাও, আপডেট, হ্যাঁ, জি, ঠিক আছে, replace, update, yes, ok, confirm)
+  // Replace / Update / Confirm (বদলান, বদলে দাও, আপডেট, হ্যাঁ, হাঁ, জি, ঠিক আছে, করো, ওকে, yes, ok, confirm)
   if (
-    /^(?:বদলান|বদলাও|বদলে\s+দাও|বদলে\s+দিন|হ্যাঁ\s+বদলান|আপডেট|আপডেট\s+করুন|রিপ্লেস|পরিবর্তন\s+করুন|হ্যাঁ|হ্যা|হা|জি|জ্বি|হুম|ঠিক\s+আছে|কনফার্ম|কনফার্ম\s+করুন|সেভ|সেভ\s+করুন|সেভ\s+করো|রাখো\s+এটা|replace|update|change|change\s+it|overwrite|yes|yep|yeah|ok|okay|confirm|save|save\s+it|sure|bodlan|bodlao|bodle\s+dao|yes\s+replace|ha|hya|ji|thik\s+ache)$/i.test(
+    /^(?:বদলান|বদলাও|বদলে\s+দাও|বদলে\s+দিন|হ্যাঁ\s+বদলান|আপডেট|আপডেট\s+করুন|রিপ্লেস|পরিবর্তন\s+করুন|হ্যাঁ|হ্যা|হাঁ|হ্যঁ|হা|হে|জি|জ্বি|হুম|করো|করুন|কর|হ্যাঁ\s+করো|হ্যাঁ\s+করুন|হ্যাঁ\s+ঠিক\s+আছে|হ্যাঁ\s+সেভ\s+করো|হ্যাঁ\s+সেভ\s+করুন|হ্যাঁ\s+কনফার্ম|হ্যাঁ\s+দাও|ঠিক\s+আছে|ঠিক\s+আছে\s+করো|ঠিক\s+আছে\s+করুন|ঠিক\s+আছে\s+সেভ\s+করো|আচ্ছা|আচ্ছা\s+করো|আচ্ছা\s+ঠিক\s+আছে|করে\s+দাও|করে\s+দিন|দিয়ে\s+দাও|দিয়ে\s+দাও|ওকে|ওকে\s+করো|ওকে\s+সেভ\s+করো|কনফার্ম|কনফার্ম\s+করুন|কনফার্ম\s+করো|সেভ|সেভ\s+করুন|সেভ\s+করো|রাখো\s+এটা|replace|update|change|change\s+it|overwrite|yes|yep|yeah|yes\s+confirm|yes\s+do\s+it|yes\s+please|ok|okay|ok\s+confirm|ok\s+save|do\s+it|go\s+ahead|confirm|confirmed|save|save\s+it|sure|bodlan|bodlao|bodle\s+dao|yes\s+replace|ha|hya|ji|koro|korun|thik\s+ache|accha)$/i.test(
       cleaned
     )
   ) {

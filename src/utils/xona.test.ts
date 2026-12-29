@@ -3366,7 +3366,7 @@ test('Prompt 96: Call Mode speaks greeting FIRST before mic listens, Chat & Call
   // Prevent mic/TTS overlap across askXona, speakText, initStreamingTts, and stale rec callbacks
   assert.ok(widgetSrc.includes('if (recognitionRef.current !== rec) return;'));
   assert.ok(widgetSrc.includes('voices: availableVoices.length > 0 ? availableVoices : undefined'));
-  assert.ok(widgetSrc.includes('if (autoSpeakRef.current) {\n          speakText(parsed.proposal.id, speakPrompt, replyLang);'));
+  assert.ok(widgetSrc.includes('if (autoSpeakRef.current) {\n          speakText(parsed.proposal.id, speakPrompt, replyLang'));
   assert.ok(widgetSrc.includes('const shouldSpeak = autoSpeakRef.current;'));
   assert.ok(!widgetSrc.includes('bypassWorkerCooldown: true'), 'Widget must keep worker cooldown guard intact');
 });
@@ -6261,6 +6261,115 @@ test('Prompt 118: exact Worker TTS URL/headers/{text,lang} payload, request logg
   assert.ok(widgetSrc.includes('ttsDebugSnapshot.bodyKeys'));
   assert.ok(!serverSrc.includes("Accept: 'application/json, audio/wav, audio/mpeg'"));
 });
+
+test('Prompt 119: long Bangla voice chunks full text without truncation, text/voice sync reveal, chunk X/Y debug badge, and spoken হ্যাঁ confirm', async () => {
+  const {
+    XONA_TTS_DEBUG_EVENT,
+    clearXonaTtsAdminLogs,
+    getXonaTtsDebugSnapshot,
+    prepareSpokenTextForTts,
+    reportXonaTtsChunkProgress,
+  } = await import('./xonaTts.ts');
+  const { parseXonaPendingProposalDecision } = await import('./xonaActions.ts');
+
+  // 1) Long Home explanation (> 900 chars) is NOT truncated at 750 chars and splits cleanly into <=180-char chunks
+  const tailMarker = 'শেষে ক্যালেন্ডারের নিচে সব জন্মদিন ও রিমাইন্ডার দেখতে পাবেন।';
+  const longHomeExplanation =
+    'হোম পাতায় হোম হলো আপনার পুরো মাসের কাজের সহজ সারসংক্ষেপ। ' +
+    'এখানে সবার উপরে আপনি আজকের মোট হাজিরা, এই মাসের ওভারটাইম ঘণ্টা, আনুমানিক মোট বেতন এবং মাসের বাকি কত দিন আছে তা এক নজরে দেখতে পাবেন। ' +
+    'নিচে নামলে বেতন ও খরচের তুলনামূলক চার্ট, ঈদ বোনাস প্ল্যানার এবং প্রতিদিনের লাইভ আয়ের হিসাব দেখতে পাবেন। ' +
+    'যদি কোনো দিন ওভারটাইম বা বাজার খরচ যোগ করতে চান, তাহলে সরাসরি নিচের প্লাস বাটনে চাপুন অথবা আমাকে বলুন। ' +
+    'হোম ক্যালেন্ডারে যেকোনো তারিখে চাপ দিলে সেই দিনের হাজিরা, ওভারটাইম, ছুটি এবং সেভ করা রিমাইন্ডার একসাথে দেখাবে। ' +
+    'আর কোনো ভুল তথ্য থাকলে সাথে সাথে এডিট বা ডিলিট করতে পারবেন। ' +
+    'এছাড়া ডানদিকের মেনু থেকে প্রোফাইল, ডকুমেন্ট ভল্ট, জরুরি যোগাযোগ ও মাসিক রিপোর্ট PDF আকারে বের করতে পারবেন। ' +
+    'আপনি চাইলে ভয়েস বা চ্যাটে যেকোনো সময় আমাকে বলতে পারেন আজ কত ঘণ্টা ওভারটাইম করেছি, এই মাসে কত খরচ হয়েছে বা কোনো জরুরি তারিখ মনে রাখতে। ' +
+    'সব তথ্য আপনার নিজের অ্যাকাউন্টেই নিরাপদে সংরক্ষিত থাকে এবং অন্য কারও কাছে দেখা যায় না। ' +
+    tailMarker;
+  assert.ok(longHomeExplanation.length > 750, 'Test fixture must exceed old 750-char truncation cap');
+
+  const preparedLong = prepareSpokenTextForTts(longHomeExplanation, 'bn');
+  assert.ok(preparedLong.length > 750, 'prepareSpokenTextForTts must NOT truncate at 750 chars');
+  assert.ok(preparedLong.includes('জন্মদিন'), 'Tail text must remain intact after TTS preparation');
+
+  const homeChunks = buildXonaTtsChunks(longHomeExplanation, 'bn');
+  assert.ok(homeChunks.length >= 4, `Expected >=4 chunks for long Home text, got ${homeChunks.length}`);
+  for (const chunk of homeChunks) {
+    assert.ok(chunk.length <= 185, `Chunk exceeded ~180-char limit (${chunk.length}): ${chunk}`);
+  }
+  const joinedChunks = homeChunks.join(' ');
+  assert.ok(joinedChunks.includes('জন্মদিন'), 'Final chunk must include tail sentence (no drop)');
+
+  // 2) Long comma-free Bangla sentence still splits at word boundaries cleanly
+  const commaFreeLong = 'আজকে কারখানায় সকাল থেকে অনেক কাজের চাপ ছিল তাই সবাই মিলে দুপুরের আগে সব অর্ডার শেষ করে তারপর বিকেলে ওভারটাইম ডিউটি শুরু করলাম এবং রাত আটটায় বাসায় ফিরলাম কারণ আগামীকাল সকালে আবার নতুন শিপমেন্ট আছে';
+  const wordSplitChunks = buildXonaTtsChunks(commaFreeLong, 'bn', 180);
+  assert.ok(wordSplitChunks.length >= 2, 'Comma-free long sentence must split into multiple chunks');
+  for (const chunk of wordSplitChunks) {
+    assert.ok(chunk.length <= 180, `Word-split chunk exceeded 180 chars (${chunk.length})`);
+  }
+  assert.ok(wordSplitChunks.join(' ').includes('শিপমেন্ট'));
+
+  // 3) Spoken Bangla yes/no variations map accurately while refusing real questions
+  for (const yes of ['হ্যাঁ', 'হ্যাঁ করো', 'হাঁ', 'ঠিক আছে', 'করো', 'করুন', 'ওকে', 'আচ্ছা ঠিক আছে', 'হ্যাঁ সেভ করো', 'দিয়ে দাও']) {
+    assert.equal(parseXonaPendingProposalDecision(yes), 'replace', `Expected confirm for "${yes}"`);
+  }
+  for (const no of ['না', 'বাতিল', 'না করো না', 'বাদ দাও', 'cancel', 'no']) {
+    assert.equal(parseXonaPendingProposalDecision(no), 'keep', `Expected cancel for "${no}"`);
+  }
+  assert.equal(parseXonaPendingProposalDecision('না, আমার বেতন কত?'), null);
+
+  // 4) Live chunk X/Y progress & syncDeltaMs update snapshot + emit debug event
+  clearXonaTtsAdminLogs();
+  const prevWin = (globalThis as any).window;
+  const fired: any[] = [];
+  (globalThis as any).window = {
+    dispatchEvent: (ev: any) => {
+      fired.push(ev);
+      return true;
+    },
+  };
+  try {
+    reportXonaTtsChunkProgress(2, 4, 140);
+    const snap = getXonaTtsDebugSnapshot();
+    assert.equal(snap.chunkIndex, 2);
+    assert.equal(snap.chunkTotal, 4);
+    assert.equal(snap.syncDeltaMs, 140);
+    assert.ok(
+      fired.some((e) => e?.type === XONA_TTS_DEBUG_EVENT && e?.detail?.snapshot?.chunkTotal === 4),
+      'XONA_TTS_DEBUG_EVENT must carry chunk progress snapshot'
+    );
+  } finally {
+    if (prevWin === undefined) delete (globalThis as any).window;
+    else (globalThis as any).window = prevWin;
+  }
+
+  // 5) Widget wiring: sync reveal, chunk badge, Call Mode confirming mic resume, top-priority spoken confirm
+  const widgetSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/components/XonaAssistantWidget.tsx'),
+    'utf8'
+  );
+  assert.ok(widgetSrc.includes('reportXonaTtsChunkProgress'));
+  assert.ok(widgetSrc.includes('onFirstAudioStart'));
+  assert.ok(widgetSrc.includes('speakSlowTtsWaitAck'));
+  assert.ok(widgetSrc.includes('cancelWaitAckOnly'));
+  assert.ok(widgetSrc.includes('[xona/sync]'));
+  assert.ok(widgetSrc.includes('ttsDebugSnapshot.chunkTotal'));
+  assert.ok(widgetSrc.includes("setCallPhase(isConfirming ? 'confirming' : 'idle');"));
+  assert.ok(
+    widgetSrc.includes('speakText(parsed.proposal.id, speakPrompt, replyLang, () => {'),
+    'Call Mode confirm card MUST pass onFinished callback to resume mic for spoken হ্যাঁ/না'
+  );
+  assert.ok(
+    widgetSrc.includes('const activeProposal = pendingProposalRef.current || pendingProposal;'),
+    'handleCancelProposal MUST read live pendingProposalRef to avoid stale closure'
+  );
+  const fastDecisionIdx = widgetSrc.indexOf('const fastDecision = parseXonaPendingProposalDecision(question);');
+  const memRecallIdx = widgetSrc.indexOf('if (isMemoryRecallQuery(question))');
+  assert.ok(
+    fastDecisionIdx > 0 && memRecallIdx > fastDecisionIdx,
+    'Spoken হ্যাঁ/না confirm fast-path MUST run BEFORE memory/guide/small-talk checks'
+  );
+});
+
 
 
 

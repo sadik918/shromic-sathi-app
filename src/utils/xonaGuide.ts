@@ -2650,7 +2650,30 @@ export function splitReadySentences(
         ? formatXonaVoiceSpeechBn(rawSlice)
         : normalizeTextForXonaTts(rawSlice, spokenLang);
     if (cleaned.length < 2) return;
-    // Break overly long sentences at commas/semicolons so TTS breathes naturally
+
+    const pushWordBounded = (segment: string, maxLen = 155) => {
+      const s = segment.trim();
+      if (!s) return;
+      if (s.length <= maxLen) {
+        ready.push(s);
+        return;
+      }
+      const words = s.split(/\s+/);
+      let wBuf = '';
+      for (const word of words) {
+        if (!wBuf) {
+          wBuf = word;
+        } else if ((wBuf + ' ' + word).length <= maxLen) {
+          wBuf = `${wBuf} ${word}`;
+        } else {
+          ready.push(wBuf);
+          wBuf = word;
+        }
+      }
+      if (wBuf) ready.push(wBuf);
+    };
+
+    // Break overly long sentences at commas/semicolons first, then word boundaries so zero text is dropped
     if (cleaned.length <= 155) {
       ready.push(cleaned);
       return;
@@ -2663,11 +2686,11 @@ export function splitReadySentences(
       } else if ((buf + ' ' + part).length <= 145) {
         buf = `${buf} ${part}`;
       } else {
-        ready.push(buf);
+        pushWordBounded(buf, 155);
         buf = part;
       }
     }
-    if (buf) ready.push(buf);
+    if (buf) pushWordBounded(buf, 155);
   };
 
   // Match sentence-ending punctuation (।, ., !, ?) followed by whitespace/newline, or a blank/newline break
@@ -2693,9 +2716,9 @@ export const XONA_TTS_SINGLE_CALL_MAX_CHARS = 220;
 
 /**
  * Prepares a complete reply for TTS playback:
- * - Short replies (<= 220 chars) -> ONE single chunk (one TTS call, zero gap).
- * - Long replies (> 220 chars) -> clean sentence chunks merged up to ~200 chars
- *   so chunk 1 starts playing immediately while chunk 2+ prefetch in parallel.
+ * - Short replies (<= singleCallMaxChars) -> ONE single chunk (one TTS call, zero gap).
+ * - Long replies (> singleCallMaxChars) -> clean sentence/word chunks merged up to targetMax (~160-180 chars)
+ *   so chunk 1 starts playing immediately while chunk 2+ prefetch in parallel without ever truncating.
  */
 export function buildXonaTtsChunks(
   fullText: string,
@@ -2714,7 +2737,7 @@ export function buildXonaTtsChunks(
 
   const merged: string[] = [];
   let buf = '';
-  const targetMax = Math.max(160, singleCallMaxChars - 20);
+  const targetMax = Math.max(120, Math.min(singleCallMaxChars, 180));
   for (const part of ready) {
     if (!buf) {
       buf = part;

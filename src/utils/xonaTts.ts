@@ -30,7 +30,7 @@ export function prepareSpokenTextForTts(text: string, lang: 'bn' | 'en'): string
     lang === 'bn'
       ? formatXonaVoiceSpeechBn(text)
       : normalizeTextForXonaTts(text, 'en');
-  return cleaned.slice(0, 750);
+  return cleaned.slice(0, 4000);
 }
 
 export interface XonaTtsAudioPayload {
@@ -653,6 +653,9 @@ export interface XonaTtsDebugSnapshot {
   requestUrl: string | null;
   bodyKeys: string[];
   textLength: number | null;
+  chunkIndex: number | null;
+  chunkTotal: number | null;
+  syncDeltaMs: number | null;
   at: number;
 }
 
@@ -665,6 +668,9 @@ const createEmptyTtsDebugSnapshot = (): XonaTtsDebugSnapshot => ({
   requestUrl: null,
   bodyKeys: [],
   textLength: null,
+  chunkIndex: null,
+  chunkTotal: null,
+  syncDeltaMs: null,
   at: 0,
 });
 
@@ -687,6 +693,38 @@ function updateXonaTtsDebugSnapshot(patch: Partial<XonaTtsDebugSnapshot>): XonaT
     at: Date.now(),
   };
   return { ...lastXonaTtsDebugSnapshot };
+}
+
+/** Reports active/completed TTS chunk progress (e.g. chunk 1/3) and optional text/audio sync delta. */
+export function reportXonaTtsChunkProgress(
+  chunkIndex: number | null,
+  chunkTotal: number | null,
+  syncDeltaMs?: number | null
+): void {
+  const snapshot = updateXonaTtsDebugSnapshot({
+    chunkIndex,
+    chunkTotal,
+    ...(syncDeltaMs !== undefined ? { syncDeltaMs } : {}),
+  });
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(
+        new CustomEvent(XONA_TTS_DEBUG_EVENT, {
+          detail: {
+            ...(lastXonaTtsAdminStatus || {
+              stage: 'playback' as const,
+              status: 'chunk',
+              reason: chunkIndex && chunkTotal ? `chunk ${chunkIndex}/${chunkTotal}` : 'idle',
+              at: Date.now(),
+            }),
+            snapshot,
+          },
+        })
+      );
+    }
+  } catch {
+    // ignore event dispatch errors in non-DOM envs
+  }
 }
 
 export function getXonaTtsAdminLogs(): XonaTtsAdminStatusLog[] {
